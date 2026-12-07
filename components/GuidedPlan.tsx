@@ -25,11 +25,13 @@ import { buildChecklist } from "@/lib/checklist";
 import { ltcgZeroCeiling, arbitrageCeiling, ordinaryBracketCeiling } from "@/lib/tax/engine";
 import { FILING_CONSTANTS, FilingStatus } from "@/lib/tax/constants";
 import { projectLifetime, ProjectionAssumptions } from "@/lib/projection";
-import { recommendPlan, planGist, configMatches, GOAL_META } from "@/lib/goals";
+import { recommendPlan, planGist, configMatches, GOAL_META, metricsOf } from "@/lib/goals";
+import { conversionTradeoff } from "@/lib/recommendationWhy";
 import { MonteCarloResult } from "@/lib/monteCarlo";
 import { computeMonteCarlo, computeMostMoney } from "@/lib/mcClient";
 import { safeSpendFor, keepBalanceFor, recordLevels, type LevelCache, type KeepBalanceResult } from "@/components/spendingOdds";
 import { KeepBalanceBlock } from "@/components/KeepBalance";
+import { useApplyRecommendation, useRecommendation } from "@/components/useRecommendation";
 import { MostMoneyStat, MostMoneyMetric, argmaxByMetric } from "@/lib/recommendMonteCarlo";
 import { planAssumptions } from "@/lib/scenarioLab";
 import { returnModel } from "@/lib/returns";
@@ -651,15 +653,6 @@ export function GuidedPlan({ onSeeDetails }: { onSeeDetails: () => void }) {
     return () => clearTimeout(t);
   }, [localSpend, household.annualSpending, updateHousehold]);
 
-  const inputs = {
-    returnRate: settings.returnRate,
-    inflationRate: settings.inflationRate,
-    endAge: settings.endAge,
-    convertUntilAge: settings.convertUntilAge,
-    survivor: survivorFromSettings(settings),
-    heirTaxRate: settings.heirTaxRate,
-    dividendMode: settings.dividendMode,
-  };
   const activeAssumptions = useMemo(
     () => ({
       strategy: settings.strategy,
@@ -874,119 +867,22 @@ export function GuidedPlan({ onSeeDetails }: { onSeeDetails: () => void }) {
     household.brokerageDividendsAnnual, household.ordinaryDividendsAnnual, household.taxableInterestAnnual,
     household.taxExemptInterestAnnual, household.state, household.priorMagi, activeAssumptions,
   ]);
-  // The plan-type recommendation (withdrawal order, bracket target, whether/how to
-  // roll over) is chosen at a STABLE reference spending — the ~4% pace, NOT the live
-  // slider value. Otherwise dragging the spend slider silently re-optimizes the
-  // WHOLE plan: at low spend it aggressively fills the 24% bracket (huge conversion →
-  // big tax + a high IRMAA tier), and at high spend it turns rollovers off entirely.
-  // That made this year's tax/Medicare read-outs lurch and run BACKWARDS as you
-  // spent more, and the quick-amount chips appear and vanish. The plan is a property
-  // of the household, not of the spend you're trying on; the user explores spending
-  // against a FIXED plan, and tunes the rollover on its own step.
-  const recRefSpend = useMemo(() => {
-    const total = household.accounts.reduce((s, a) => s + a.balance, 0);
-    return total > 0 ? Math.min(SPEND_MAX, Math.round(0.04 * total)) : household.annualSpending;
-  }, [household.accounts, household.annualSpending]);
+  // The recommended plan — the SAME one the Plan and Compare tabs show (see
+  // components/useRecommendation). It is chosen at the ACTUAL spending, but that
+  // spending is held fixed while the user is on the spending step, so dragging the
+  // slider never re-optimizes the whole plan mid-drag (which made this year's
+  // tax/Medicare read-outs lurch). It updates once they move on.
+  const [onSpendStep, setOnSpendStep] = useState(false);
+  const [planSpend, setPlanSpend] = useState(household.annualSpending);
+  useEffect(() => {
+    if (!onSpendStep) setPlanSpend(household.annualSpending);
+  }, [onSpendStep, household.annualSpending]);
   // The household's stock/bond/cash mix + the return cards derived from it —
   // the markets step renders these instead of hardcoded rates.
   const rmLive = useMemo(() => returnModel(household.accounts), [household.accounts]);
-  // Pinned-spending households for the recommender, keyed on the household's
-  // STRUCTURAL facts (accounts, people, fixed income) so a spend change neither
-  // changes the recommendation nor re-runs the search.
-  const recHousehold = useMemo(
-    () => ({ ...household, annualSpending: recRefSpend }),
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-    [household.accounts, household.self, household.spouse, household.pensionAnnual, household.otherIncome, household.brokerageDividendsAnnual, household.ordinaryDividendsAnnual, household.taxableInterestAnnual, household.taxExemptInterestAnnual, household.state, recRefSpend],
-  );
-  const dRecHousehold = useMemo(
-    () => ({ ...dHousehold, annualSpending: recRefSpend }),
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-    [dHousehold.accounts, dHousehold.self, dHousehold.spouse, dHousehold.pensionAnnual, dHousehold.otherIncome, dHousehold.brokerageDividendsAnnual, dHousehold.ordinaryDividendsAnnual, dHousehold.taxableInterestAnnual, dHousehold.taxExemptInterestAnnual, dHousehold.state, recRefSpend],
-  );
-  // Re-run when any ASSUMPTION the recommender scores with changes (return,
-  // inflation, horizon, survivor, heir rate, dividends) — not just the household.
-  // Keyed on the household alone, the plan was picked at whatever return rate was
-  // live when the walkthrough first mounted (the 5% default, before the mix-based
-  // reconciler moved it) and never re-picked when the Markets step changed it.
-  // convertUntilAge is deliberately NOT a key: the recommender searches the window
-  // and writes it back, so keying on it would re-trigger itself.
-  const assumptionKey = [
-    settings.returnRate,
-    settings.inflationRate,
-    settings.endAge,
-    settings.survivorModel,
-    settings.firstDeathAge,
-    settings.heirTaxRate,
-    settings.dividendMode,
-  ].join("|");
-  const rec = useMemo(() => recommendPlan(recHousehold, inputs, settings.goal), [recHousehold, settings.goal, assumptionKey]); // eslint-disable-line react-hooks/exhaustive-deps
-
-  // ── "Most money" by PROBABILITY across simulated markets ──────────────────
-  // For the maxCapital goal, "best" isn't the single-path winner — it's the plan
-  // most likely to leave you the most. We curate a few DISTINCT candidate plans
-  // (so the odds aren't diluted across near-duplicates), then run them all through
-  // the SAME simulated markets on the worker and rank by the user's chosen metric
-  // (win-rate / median / mean). The winner becomes the recommended plan.
-  const finalists = useMemo(() => {
-    if (settings.goal !== "maxCapital") return [];
-    const seen = new Set<string>();
-    const out: typeof rec.ranked = [];
-    for (const c of rec.ranked) {
-      if (c.metrics.depleted) continue;
-      const sig = `${c.config.strategy}|${c.config.bracketTarget}|${c.config.useConversions ? c.config.convertMode : "none"}`;
-      if (seen.has(sig)) continue;
-      // Also drop plans that land on effectively the SAME outcome as one already
-      // kept (e.g. rate-smart vs bracket-fill to the same bracket converge when the
-      // future rate sits at that bracket) — otherwise two identical-looking cards.
-      if (out.some((k) => Math.abs(k.metrics.netWealth - c.metrics.netWealth) < 2000)) continue;
-      seen.add(sig);
-      out.push(c);
-      if (out.length >= 4) break;
-    }
-    return out;
-  }, [rec, settings.goal]);
-  const finalistSig = finalists.map((f) => f.label).join("|");
-  const labBase = useMemo(
-    () => ({ ...inputs, convertUntilAge: rec.chosenConvertUntilAge, spendingStrategy: settings.spendingStrategy }),
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-    [inputs.returnRate, inputs.inflationRate, inputs.endAge, rec.chosenConvertUntilAge, settings.spendingStrategy, settings.survivorModel, settings.firstDeathAge, settings.heirTaxRate],
-  );
-  const [mostMoney, setMostMoney] = useState<MostMoneyStat[] | null>(null);
-  const [mostMoneyFor, setMostMoneyFor] = useState<string | null>(null);
-  useEffect(() => {
-    if (settings.goal !== "maxCapital" || finalists.length < 2) {
-      setMostMoney(null);
-      setMostMoneyFor(null);
-      return;
-    }
-    let cancelled = false;
-    const candidates = finalists.map((f) => planAssumptions(labBase, f.config));
-    computeMostMoney({
-      kind: "mostMoney",
-      household: dHousehold,
-      candidates,
-      model: returnModel(dHousehold.accounts),
-      runs: 400,
-      seed: 424242,
-    })
-      .then((stats) => {
-        if (!cancelled) {
-          setMostMoney(stats);
-          setMostMoneyFor(finalistSig);
-        }
-      })
-      .catch(() => {
-        if (!cancelled) setMostMoney(null);
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [finalistSig, dHousehold, labBase, settings.goal]); // eslint-disable-line react-hooks/exhaustive-deps
-  // The probability winner under the user's chosen metric (only when fresh stats
-  // match the current finalist set — otherwise we're mid-recompute).
-  const mmFresh = mostMoney && mostMoneyFor === finalistSig && mostMoney.length === finalists.length;
-  const winnerIdx = mmFresh ? argmaxByMetric(mostMoney!, settings.mostMoneyMetric) : -1;
-  const probWinner = winnerIdx >= 0 ? finalists[winnerIdx] : null;
+  const recState = useRecommendation(household, settings, { spend: planSpend });
+  const { rec, finalists, mostMoney, mmFresh, recHousehold, inputs } = recState;
+  const dRecHousehold = useDeferredValue(recHousehold);
 
   // What plan EACH goal would pick — so the goal step can show the tradeoff (or
   // reassure when all three agree). Deferred + display-only, and run in LIGHT mode
@@ -999,7 +895,7 @@ export function GuidedPlan({ onSeeDetails }: { onSeeDetails: () => void }) {
       lowestTax: recommendPlan(dRecHousehold, inputs, "lowestTax", LIGHT).best.config,
       lowestRate: recommendPlan(dRecHousehold, inputs, "lowestRate", LIGHT).best.config,
     }),
-    [dRecHousehold, assumptionKey], // eslint-disable-line react-hooks/exhaustive-deps
+    [dRecHousehold, inputs], // eslint-disable-line react-hooks/exhaustive-deps
   );
   const goalsAgree =
     configMatches(recAll.maxCapital, recAll.lowestTax) && configMatches(recAll.maxCapital, recAll.lowestRate);
@@ -1018,10 +914,12 @@ export function GuidedPlan({ onSeeDetails }: { onSeeDetails: () => void }) {
     const mk = (over: Partial<ProjectionAssumptions>) => projectLifetime(dHousehold, { ...dAssumptions, ...over });
     return {
       none: mk({ convert: null }),
-      smooth: mk({ convert: { untilAge: settings.convertUntilAge, mode: "recommended" } }),
+      // The plan's OWN conversion setup (without this year's custom pick), so the
+      // "smooth" row is the plan the panel is explaining.
+      smooth: mk({ convert: { untilAge: settings.convertUntilAge, mode: settings.convertMode } }),
       aggressive: mk({ convert: { untilAge: settings.convertUntilAge, mode: "fillBracket" }, bracketTarget: 0.32 }),
     };
-  }, [dHousehold, dAssumptions, settings.convertUntilAge]);
+  }, [dHousehold, dAssumptions, settings.convertUntilAge, settings.convertMode]);
   // Same household, three WITHDRAWAL ORDERS side by side — to show (and prove) why
   // the plan pulls where it does, rather than just asserting it. After-tax estate
   // is the apples-to-apples yardstick (it already accounts for the step-up and the
@@ -1133,18 +1031,19 @@ export function GuidedPlan({ onSeeDetails }: { onSeeDetails: () => void }) {
 
   const applyGoal = (goal: GoalId) => {
     startTransition(() => {
-      // Recommend at the stable reference spending (see recHousehold) so picking a
-      // goal never bakes in the spend the slider happens to sit at.
-      const r = recommendPlan(recHousehold, inputs, goal);
+      // Same household/spending/inputs as the shared recommendation. For "most
+      // money", the simulated-markets pick then replaces this once it finishes.
+      const r = goal === settings.goal ? null : recommendPlan(recHousehold, inputs, goal);
+      const c = r ? r.best.config : recState.targetConfig;
       updateSettings({
         goal,
         planCustomized: false, // picking a goal = use its recommended plan
-        strategy: r.best.config.strategy,
-        bracketTarget: r.best.config.bracketTarget,
-        useConversions: r.best.config.useConversions,
-        convertMode: r.best.config.convertMode,
+        strategy: c.strategy,
+        bracketTarget: c.bracketTarget,
+        useConversions: c.useConversions,
+        convertMode: c.convertMode,
         conversionPick: null,
-        convertUntilAge: r.chosenConvertUntilAge,
+        convertUntilAge: r ? r.chosenConvertUntilAge : recState.targetWindow,
       });
     });
   };
@@ -1158,39 +1057,7 @@ export function GuidedPlan({ onSeeDetails }: { onSeeDetails: () => void }) {
   // For maxCapital, the target is the PROBABILITY winner (once the worker MC lands);
   // until then — and for the tax/rate goals — it's the deterministic best. One target,
   // one effect, so the two never fight.
-  const rc = probWinner ? probWinner.config : rec.best.config;
-  const recWindow = rec.chosenConvertUntilAge;
-  useEffect(() => {
-    if (settings.planCustomized) return;
-    if (
-      settings.strategy !== rc.strategy ||
-      settings.bracketTarget !== rc.bracketTarget ||
-      settings.useConversions !== rc.useConversions ||
-      settings.convertMode !== rc.convertMode ||
-      (rc.useConversions && settings.convertUntilAge !== recWindow)
-    ) {
-      updateSettings({
-        strategy: rc.strategy,
-        bracketTarget: rc.bracketTarget,
-        useConversions: rc.useConversions,
-        convertMode: rc.convertMode,
-        ...(rc.useConversions ? { convertUntilAge: recWindow } : {}),
-      });
-    }
-  }, [
-    rc.strategy,
-    rc.bracketTarget,
-    rc.useConversions,
-    rc.convertMode,
-    recWindow,
-    settings.planCustomized,
-    settings.strategy,
-    settings.bracketTarget,
-    settings.useConversions,
-    settings.convertMode,
-    settings.convertUntilAge,
-    updateSettings,
-  ]);
+  useApplyRecommendation(recState, settings, updateSettings);
 
   // ---- Steps ----
   type Step = { key: string; chapter: ChapterId; render: () => ReactNode };
@@ -3439,8 +3306,23 @@ export function GuidedPlan({ onSeeDetails }: { onSeeDetails: () => void }) {
                   </>
                 ) : (
                   <p className="text-[12px] leading-relaxed text-foreground/70">
-                    Because your goal is <strong>{GOAL_META[settings.goal].short.toLowerCase()}</strong>, the plan pulls in the
-                    order that best serves it. The order below explains the general trade-off.
+                    On a side-by-side of the three orders (counted conservatively, without relying on the step-up),{" "}
+                    <strong>{ranked[0].name.toLowerCase()}</strong> keeps about{" "}
+                    <strong>{moneyCompact(ranked[0].v - chosen.v)}</strong> more than{" "}
+                    <strong>{chosen.name.toLowerCase()}</strong>, which your plan uses.{" "}
+                    {settings.planCustomized ? (
+                      <>That&apos;s because you picked this order yourself; re-pick your goal to go back to the recommendation.</>
+                    ) : settings.goal !== "maxCapital" ? (
+                      <>
+                        That&apos;s because your goal is <strong>{GOAL_META[settings.goal].short.toLowerCase()}</strong>, not the
+                        most money, and this order serves that goal best.
+                      </>
+                    ) : (
+                      <>
+                        The recommendation scores the whole plan, conversions included. Counting the full step-up, or across
+                        simulated markets, this order came out ahead. Compare shows the head-to-head.
+                      </>
+                    )}
                   </p>
                 )}
                 <Info q="Wait — why not just spend the brokerage first like advisors say?">
@@ -3537,8 +3419,8 @@ export function GuidedPlan({ onSeeDetails }: { onSeeDetails: () => void }) {
   // step in the Review chapter, after the decision it justifies).
   const rollDetailPanel = () => {
         const rows = [
-          { name: "Do nothing extra", p: compare.none, hint: "RMDs arrive in big, high-bracket chunks" },
-          { name: "Smooth (recommended)", p: compare.smooth, hint: "small conversions, stay in low brackets", best: true },
+          { name: `Do nothing extra${settings.useConversions ? "" : " (your plan)"}`, p: compare.none, hint: "RMDs arrive in big, high-bracket chunks", best: !settings.useConversions },
+          { name: `Smooth${settings.useConversions ? " (your plan)" : ""}`, p: compare.smooth, hint: "small conversions, stay in low brackets", best: settings.useConversions },
           { name: "Convert aggressively", p: compare.aggressive, hint: "fill the 32% bracket every year" },
         ];
         const mostKept = Math.max(...rows.map((r) => r.p.endingEstateAfterTax));
@@ -3551,6 +3433,19 @@ export function GuidedPlan({ onSeeDetails }: { onSeeDetails: () => void }) {
         const captured =
           aggrKeep > noneKeep + 1 ? Math.round(((smoothKeep - noneKeep) / (aggrKeep - noneKeep)) * 100) : 100;
         const aggrEdge = aggrKeep - smoothKeep;
+        // Smoothing vs doing nothing, worded by sign (it can lose).
+        const smoothVsNone =
+          gainVsNothing > 1000
+            ? `about ${moneyCompact(gainVsNothing)} more than`
+            : gainVsNothing < -1000
+              ? `about ${moneyCompact(-gainVsNothing)} less than`
+              : "about the same as";
+        // Why the plan converts / doesn't when that gives up money on this view.
+        const planWhy = conversionTradeoff(
+          metricsOf(settings.useConversions ? compare.smooth : compare.none),
+          metricsOf(settings.useConversions ? compare.none : compare.smooth),
+          { useConversions: settings.useConversions, planCustomized: !!settings.planCustomized, goal: settings.goal },
+        ).why;
 
         // ---- Detailed, plain-English scenario explanations -------------------
         // Drafted through 3 lenses and adversarially verified for accuracy across
@@ -3574,11 +3469,24 @@ export function GuidedPlan({ onSeeDetails }: { onSeeDetails: () => void }) {
               ? ` (You've chosen to skip this year's conversion.)`
               : ` (You've chosen ${money(conversion)} instead.)`
             : "";
+        // Why aggressive converting loses, from the numbers (not a blanket "you'd pay
+        // a higher rate now"): it can lose even when the later RMD rate is higher.
+        const aggrRate = compare.aggressive.peakMarginalRate;
+        const extraIrmaa = metricsOf(compare.aggressive).lifetimeIrmaa - metricsOf(compare.smooth).lifetimeIrmaa;
+        const aggrLossWhy = (() => {
+          const r: string[] = [];
+          if (proj.futureRate < aggrRate - 0.005)
+            r.push(`you'd pay ${pctAggr} now to dodge about ${pctFuture} later`);
+          if (settings.heirTaxRate < aggrRate - 0.005)
+            r.push(`pre-tax money left to your heirs is taxed at their assumed ${percent(settings.heirTaxRate, 0)} rate, below the ${pctAggr} it costs to convert it`);
+          if (extraIrmaa > 1000) r.push(`it adds about ${moneyCompact(extraIrmaa)} in Medicare (IRMAA) surcharges`);
+          return r.length ? r.join("; ") : "the extra tax paid up front costs more than it saves later";
+        })();
         const aggrVsSmooth =
           aggrEdge > 1
             ? `about ${moneyCompact(aggrEdge)} more than smoothing — a small edge in return for a much bigger tax bill now`
             : aggrEdge < -1
-              ? `about ${moneyCompact(Math.abs(aggrEdge))} less than smoothing — because paying a higher rate now just to dodge a lower one later actually leaves you worse off`
+              ? `about ${moneyCompact(Math.abs(aggrEdge))} less than smoothing, because ${aggrLossWhy}`
               : "about the same as smoothing — so there's no reason to take on the bigger, lumpier tax bill";
         const RMD_DEF =
           "RMD stands for Required Minimum Distribution. Starting at age 73 the IRS makes you take a minimum amount out of your pre-tax retirement accounts (a traditional IRA or a workplace 401(k) — money you set aside before paying tax, so the tax has never been paid on it) every year, whether you need it or not, and you pay income tax on it — the same way a paycheck or pension is taxed. The bigger that account grows, the bigger this forced withdrawal gets.";
@@ -3589,15 +3497,25 @@ export function GuidedPlan({ onSeeDetails }: { onSeeDetails: () => void }) {
         const explain = [
           {
             q: "⬜ Do nothing — and let big forced withdrawals push you into higher taxes later",
-            body: `In this path you never move a dollar on purpose. Your pre-tax retirement accounts — a traditional IRA or workplace 401(k), money you set aside before paying tax — just keep growing. The catch is that starting at age 73 the IRS makes you take a minimum amount out every year (that's an RMD, a required minimum distribution) and taxes it the same way a paycheck is taxed. Because the forced withdrawal is a share of an account that keeps growing, the dollar amount you're made to take out gets bigger over time — in your case the largest one reaches about ${moneyCompact(compare.none.peakRmd)}, and the top of your income in those years lands in the ${pctNonePeak} bracket. Nothing is wrong with the money — it's all still yours — but you don't get to pick the years you pay the tax; the IRS decides for you. And whatever pre-tax money is left when you pass still owes income tax: whoever inherits it pays it. That's why your family keeps about ${moneyCompact(compare.none.endingEstateAfterTax)} after every tax is paid — about ${moneyCompact(gainVsNothing)} less than the smoothing plan would leave.`,
+            body: `In this path you never move a dollar on purpose. Your pre-tax retirement accounts — a traditional IRA or workplace 401(k), money you set aside before paying tax — just keep growing. The catch is that starting at age 73 the IRS makes you take a minimum amount out every year (that's an RMD, a required minimum distribution) and taxes it the same way a paycheck is taxed. Because the forced withdrawal is a share of an account that keeps growing, the dollar amount you're made to take out gets bigger over time — in your case the largest one reaches about ${moneyCompact(compare.none.peakRmd)}, and the top of your income in those years lands in the ${pctNonePeak} bracket. Nothing is wrong with the money — it's all still yours — but you don't get to pick the years you pay the tax; the IRS decides for you. And whatever pre-tax money is left when you pass still owes income tax: whoever inherits it pays it. Your family keeps about ${moneyCompact(compare.none.endingEstateAfterTax)} after every tax is paid — ${
+              gainVsNothing > 1000
+                ? `about ${moneyCompact(gainVsNothing)} less than the smoothing plan would leave.`
+                : gainVsNothing < -1000
+                  ? `about ${moneyCompact(-gainVsNothing)} more than the smoothing plan would leave, because for you the tax paid on conversions outweighs what they save later.`
+                  : "about the same as the smoothing plan."
+            }`,
             upside: "Nothing to do and no tax you chose to trigger — your money keeps growing untouched until it's withdrawn or inherited.",
-            downside: `You don't control when the tax hits, the leftover pre-tax money still owes income tax for your heirs, and your family keeps about ${moneyCompact(gainVsNothing)} less than with smoothing.`,
+            downside: `You don't control when the tax hits, and the leftover pre-tax money still owes income tax for your heirs.${
+              gainVsNothing > 1000 ? ` Your family keeps about ${moneyCompact(gainVsNothing)} less than with smoothing.` : ""
+            }`,
             catchFirst: false,
           },
           {
-            q: "🟩 Smooth (recommended) — move a little to your Roth each year, at a gentle rate",
-            body: `Here you take the IRS's required minimum withdrawal as usual, and then quietly move a modest extra amount from your pre-tax account into a Roth — an account where the money then grows tax-free and is never forced out again. The key is the size: each year you move at most enough to fill your ${lowWord}${pctBT} bracket to its top (less when a Medicare surcharge line is close), and not a dollar more, so the tax stays small and predictable. It works best if you pay that tax from your regular savings or checking rather than from the retirement account, so the full amount keeps growing — and Illinois doesn't tax the move at all. This year's suggested move is ${moveThisYear}.${ownPickNote} The rule behind it is simple: never move a dollar at a higher tax rate than you'd pay on it later, so you're only ever paying tax you'd owe anyway, just sooner and at a known low rate. Doing this gently shrinks the pre-tax balance that drives those forced withdrawals, so your biggest RMD ever stays down around ${moneyCompact(compare.smooth.peakRmd)} instead of ${moneyCompact(compare.none.peakRmd)}. After every tax is paid your family keeps about ${moneyCompact(compare.smooth.endingEstateAfterTax)} — roughly ${moneyCompact(gainVsNothing)} more than leaving it alone.`,
-            upside: `A small, known tax now buys tax-free growth and far smaller forced withdrawals later — about ${moneyCompact(gainVsNothing)} more for your family than doing nothing, all at or below your ${pctBT} bracket.`,
+            q: `🟩 Smooth${settings.useConversions ? " (your plan)" : ""} — move a little to your Roth each year, at a gentle rate`,
+            body: `Here you take the IRS's required minimum withdrawal as usual, and then quietly move a modest extra amount from your pre-tax account into a Roth — an account where the money then grows tax-free and is never forced out again. The key is the size: each year you move at most enough to fill your ${lowWord}${pctBT} bracket to its top (less when a Medicare surcharge line is close), and not a dollar more, so the tax stays small and predictable. It works best if you pay that tax from your regular savings or checking rather than from the retirement account, so the full amount keeps growing — and Illinois doesn't tax the move at all. This year's suggested move is ${moveThisYear}.${ownPickNote} The rule behind it is simple: never move a dollar at a higher tax rate than you'd pay on it later, so you're only ever paying tax you'd owe anyway, just sooner and at a known low rate. Doing this gently shrinks the pre-tax balance that drives those forced withdrawals, so your biggest RMD ever stays down around ${moneyCompact(compare.smooth.peakRmd)} instead of ${moneyCompact(compare.none.peakRmd)}. After every tax is paid your family keeps about ${moneyCompact(compare.smooth.endingEstateAfterTax)}, ${smoothVsNone} leaving it alone.`,
+            upside: `A small, known tax now buys tax-free growth and smaller forced withdrawals later, all at or below your ${pctBT} bracket${
+              gainVsNothing > 1000 ? `, and about ${moneyCompact(gainVsNothing)} more for your family than doing nothing` : ""
+            }.`,
             downside: "You do pay a little tax in each year you move money, and it takes a small, steady bit of attention rather than being fully hands-off.",
             catchFirst: false,
           },
@@ -3621,13 +3539,19 @@ export function GuidedPlan({ onSeeDetails }: { onSeeDetails: () => void }) {
         let takeaway: string;
         if (barelyMatters) {
           takeaway = `For your situation there's very little to do here, and that's good news. You don't have much pre-tax money driving future forced withdrawals, so your outcome stays about the same no matter which path you pick — all three land within a hair of each other (around ${moneyCompact(smoothKeep)} for your family). This year the plan suggests ${moveThisYear}.${ownPickNote} Converting harder wouldn't meaningfully change your outcome, so don't feel you need to act.`;
+        } else if (gainVsNothing < -1000) {
+          takeaway = `For your numbers, converting doesn't pay off: doing nothing extra leaves your family about ${moneyCompact(-gainVsNothing)} more than smoothing${
+            aggrKeep < smoothKeep ? ", and converting aggressively is worse still" : ""
+          }. ${settings.useConversions ? "" : "That's why your plan doesn't convert."}${ownPickNote}`;
         } else if (aggrEdge < 0) {
-          takeaway = `Smoothing is the clear winner for you, and converting aggressively would be a mistake. The tax rate you'd likely pay later on your forced withdrawals is only about ${pctFuture}, so paying up in the ${pctAggr} bracket now to clear the account faster actually leaves your family about ${moneyCompact(Math.abs(aggrEdge))} worse off than smoothing. Stick with the steady moves that never go past your ${pctBT} bracket — ${moveThisYear} this year — and keep the roughly ${moneyCompact(gainVsNothing)} you gain over doing nothing.${ownPickNote}`;
+          takeaway = `Smoothing is the clear winner for you, and converting aggressively would be a mistake. Paying up in the ${pctAggr} bracket now to clear the account faster leaves your family about ${moneyCompact(Math.abs(aggrEdge))} worse off than smoothing, because ${aggrLossWhy}. Stick with the steady moves that never go past your ${pctBT} bracket — ${moveThisYear} this year — and keep the roughly ${moneyCompact(gainVsNothing)} you gain over doing nothing.${ownPickNote}`;
         } else if (aggrEdge <= aggrThreshold) {
           takeaway = `Go with smoothing. It captures about ${captured}% of the entire benefit — roughly ${moneyCompact(gainVsNothing)} more for your family than doing nothing — in small, low-rate steps that never go past your ${pctBT} bracket. Converting aggressively would add only about ${moneyCompact(aggrEdge)} on top, and only by paying tax up in the higher ${pctAggr} bracket — not worth the bigger, lumpier tax bill. This year, the plan suggests ${moveThisYear}.${ownPickNote}`;
         } else {
           takeaway = `Both active paths beat doing nothing handily. Smoothing alone already gets your family about ${moneyCompact(gainVsNothing)} more, gently and predictably. Because the rate you'd face later is genuinely high (about ${pctFuture}), converting aggressively could add a further ${moneyCompact(aggrEdge)} on top — but only by paying a much bigger tax bill now, up in the ${pctAggr} bracket. If you have the cash to cover that bill and want to wring out every dollar, aggressive edges ahead; if you'd rather keep it calm, smoothing is still an excellent choice. Either way, the plan suggests starting with ${moveThisYear} this year.${ownPickNote}`;
         }
+
+        if (planWhy) takeaway += ` ${planWhy}`;
 
         return (
           <div>
@@ -3662,7 +3586,7 @@ export function GuidedPlan({ onSeeDetails }: { onSeeDetails: () => void }) {
             </div>
             <p className="mt-1.5 text-[10px] leading-relaxed text-foreground/65">
               &ldquo;Money you keep&rdquo; is your estate after all taxes — the tax still owed on any pre-tax left behind
-              (at your projected future rate) <em>and</em> the lifetime Medicare (IRMAA) premium surcharges your income
+              (at your heirs&apos; assumed {percent(settings.heirTaxRate, 0)} rate) <em>and</em> the lifetime Medicare (IRMAA) premium surcharges your income
               triggers. A taxable brokerage left to heirs gets a step-up in basis, so its gains pass tax-free.
               &ldquo;Biggest RMD&rdquo; is the largest single forced withdrawal you&apos;d ever face.
             </p>
@@ -3848,6 +3772,10 @@ export function GuidedPlan({ onSeeDetails }: { onSeeDetails: () => void }) {
 
   const safeStep = Math.min(step, steps.length - 1);
   const current = steps[safeStep];
+  // Hold the plan's spending fixed while the user is on the spending step (see
+  // planSpend near the top); it catches up as soon as they move on.
+  const onSpendNow = current?.key === "spend";
+  useEffect(() => setOnSpendStep(onSpendNow), [onSpendNow]);
   const isLast = safeStep >= steps.length - 1;
   // Derive the visible chapter list from the steps actually present so the
   // orientation chrome ("3 of 6", the rail) never counts a chapter with no steps.

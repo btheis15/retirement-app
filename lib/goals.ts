@@ -62,6 +62,9 @@ export interface PlanInputs {
   heirTaxRate?: number;
   /** Dividends/interest reinvested (default) or spent — passed through to the engine. */
   dividendMode?: "reinvest" | "spend";
+  /** How spending moves year to year — the same setting every projection uses, so
+   *  the recommender scores plans exactly as the app then shows them. */
+  spendingStrategy?: "constant" | "flatNominal" | "guardrails";
 }
 
 export interface PlanMetrics {
@@ -181,7 +184,7 @@ function buildConfigs(): { config: PlanConfig; label: string }[] {
 
 const CONFIGS: { config: PlanConfig; label: string }[] = buildConfigs();
 
-function evaluateConfig(household: Household, inputs: PlanInputs, c: { config: PlanConfig; label: string }): Candidate {
+export function evaluateConfig(household: Household, inputs: PlanInputs, c: { config: PlanConfig; label: string }): Candidate {
   const projection = projectLifetime(household, {
     strategy: c.config.strategy,
     bracketTarget: c.config.bracketTarget,
@@ -192,27 +195,28 @@ function evaluateConfig(household: Household, inputs: PlanInputs, c: { config: P
     survivor: inputs.survivor ?? null,
     heirTaxRate: inputs.heirTaxRate,
     dividendMode: inputs.dividendMode,
+    spendingStrategy: inputs.spendingStrategy ?? "constant",
   });
+  return { config: c.config, label: c.label, projection, metrics: metricsOf(projection) };
+}
+
+/** The goal metrics of one projection — the numbers every plan is scored on. */
+export function metricsOf(projection: ProjectionResult): PlanMetrics {
   // Lifetime gross income base for the tax-rate metric. Include CONVERSION income:
   // its tax is in `r.tax`, so leaving the converted dollars out of the denominator
   // made converting plans' rates incomparable with non-converting plans' rates.
   const grossIncome = projection.rows.reduce((s, r) => s + r.netCash + r.tax + r.conversion, 0);
   const lifetimeIrmaa = projection.rows.reduce((s, r) => s + r.irmaa, 0);
   return {
-    config: c.config,
-    label: c.label,
-    projection,
-    metrics: {
-      netWealth: projection.endingEstateAfterTax,
-      netWealthRobust: Math.max(0, projection.endingEstateAfterTax - projection.endingBuckets.taxableGain * ROBUST_LTCG_RATE),
-      lifetimeTax: projection.lifetimeTax,
-      taxPct: grossIncome > 0 ? projection.lifetimeTax / grossIncome : 0,
-      peakRmd: projection.peakRmd,
-      lifetimeIrmaa,
-      totalConverted: projection.totalConverted,
-      depleted: projection.depleted,
-      solventYears: projection.solventYears,
-    },
+    netWealth: projection.endingEstateAfterTax,
+    netWealthRobust: Math.max(0, projection.endingEstateAfterTax - projection.endingBuckets.taxableGain * ROBUST_LTCG_RATE),
+    lifetimeTax: projection.lifetimeTax,
+    taxPct: grossIncome > 0 ? projection.lifetimeTax / grossIncome : 0,
+    peakRmd: projection.peakRmd,
+    lifetimeIrmaa,
+    totalConverted: projection.totalConverted,
+    depleted: projection.depleted,
+    solventYears: projection.solventYears,
   };
 }
 
@@ -268,7 +272,18 @@ export function recommendPlan(
   const isSingle = !(household.spouse && household.spouse.birthYear > 1900);
 
   // Stage 1 — pick the best withdrawal/conversion config at the entered settings.
-  const ranked = rankCandidates(CONFIGS.map((c) => evaluateConfig(household, inputs, c)), goal);
+  const noConv = CONFIGS.filter((c) => !c.config.useConversions).map((c) => evaluateConfig(household, inputs, c));
+  const rankAt = (window: number) =>
+    rankCandidates(
+      [
+        ...noConv,
+        ...CONFIGS.filter((c) => c.config.useConversions).map((c) =>
+          evaluateConfig(household, { ...inputs, convertUntilAge: window }, c),
+        ),
+      ],
+      goal,
+    );
+  let ranked = rankAt(inputs.convertUntilAge);
   let best = ranked[0];
   let chosenConvertUntilAge = inputs.convertUntilAge;
 
@@ -277,7 +292,12 @@ export function recommendPlan(
   // candidate set includes the current window, so this can only improve the goal —
   // never regress. The biggest win is for households entered already near/past 75,
   // whose conversions the fixed default would otherwise cut off.
-  if (searchWindow && best.config.useConversions) {
+  //
+  // When the window moves, EVERY plan is re-scored at the new window and re-ranked.
+  // Otherwise the winner would be compared at its own best window against rivals
+  // stuck at the old one, and a rival shown at the new window (as Compare and the
+  // simulated-markets pick do) could beat the "recommended" plan on its own goal.
+  if (searchWindow) {
     const selfAgeNow = new Date().getFullYear() - household.self.birthYear;
     const firstDeath = inputs.survivor?.firstDeathAge;
     // Candidates on BOTH sides of the entered window — a shorter window is often
@@ -289,16 +309,22 @@ export function recommendPlan(
         (a) => a >= selfAgeNow && a <= inputs.endAge,
       ),
     );
-    let bestScore = score(goal, best.metrics);
-    for (const w of windowSet) {
-      if (w === inputs.convertUntilAge) continue;
-      const cand = evaluateConfig(household, { ...inputs, convertUntilAge: w }, best);
-      const s = score(goal, cand.metrics);
-      if (s > bestScore + 1) {
-        bestScore = s;
-        best = cand;
-        chosenConvertUntilAge = w;
+    for (let pass = 0; pass < 3 && best.config.useConversions; pass++) {
+      let bestScore = score(goal, best.metrics);
+      let w0 = chosenConvertUntilAge;
+      for (const w of windowSet) {
+        if (w === chosenConvertUntilAge) continue;
+        const cand = evaluateConfig(household, { ...inputs, convertUntilAge: w }, best);
+        const s = score(goal, cand.metrics);
+        if (s > bestScore + 1) {
+          bestScore = s;
+          w0 = w;
+        }
       }
+      if (w0 === chosenConvertUntilAge) break;
+      chosenConvertUntilAge = w0;
+      ranked = rankAt(w0);
+      best = ranked[0];
     }
   }
 
@@ -373,19 +399,28 @@ function buildRationale(goal: GoalId, best: Candidate, ranked: Candidate[]): str
     }. Lower your spending, delay it, or revisit your assumptions; this is the plan that lasts the longest.`;
   }
   const conv = best.config.useConversions;
+  // The plan with the most after-tax money on this projection (the step-up
+  // tie-break can recommend a plan a hair below it).
+  const top = ranked.filter((c) => !c.metrics.depleted).reduce<Candidate | null>((a, c) => (!a || c.metrics.netWealth > a.metrics.netWealth + 1 ? c : a), null);
   const noConvBest = ranked.find((c) => !c.config.useConversions);
   switch (goal) {
     case "maxCapital": {
       const lift =
         conv && noConvBest ? best.metrics.netWealth - noConvBest.metrics.netWealth : 0;
+      const nearTie =
+        top && top !== best
+          ? ` Another plan shows ${money(top.metrics.netWealth - best.metrics.netWealth)} more on this projection, but that's a near-tie (within 2%) and this one holds up better if heirs don't get the full step-up in basis on brokerage gains.`
+          : "";
       return conv
-        ? `Rolling pre-tax → Roth in your low-tax years leaves about ${money(
-            Math.max(0, lift),
-          )} more after-tax money and shrinks the forced-RMD peak to ${money(best.metrics.peakRmd)}.`
-        : `${best.label} ends with the most after-tax money (${money(best.metrics.netWealth)}) at these assumptions.`;
+        ? lift > 1000
+          ? `Rolling pre-tax → Roth in your low-tax years leaves about ${money(lift)} more after-tax money than not converting and shrinks the forced-RMD peak to ${money(best.metrics.peakRmd)}.${nearTie}`
+          : `Rolling pre-tax → Roth in your low-tax years shrinks the forced-RMD peak to ${money(best.metrics.peakRmd)}.${nearTie}`
+        : nearTie
+          ? `${best.label} leaves ${money(best.metrics.netWealth)} after tax.${nearTie}`
+          : `${best.label} ends with the most after-tax money (${money(best.metrics.netWealth)}) at these assumptions.`;
     }
     case "lowestTax":
-      return `${best.label} produces the smallest lifetime federal tax bill (${money(
+      return `${best.label} produces the smallest lifetime tax bill (${money(
         best.metrics.lifetimeTax,
       )}). Note: this isn't always the most money kept — compare against Maximum capital.`;
     case "lowestRate":

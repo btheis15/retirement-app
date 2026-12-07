@@ -15,6 +15,7 @@ import { ordinaryBracketCeiling } from "@/lib/tax/engine";
 import { detectOpportunities } from "@/lib/opportunities";
 import { projectLifetime } from "@/lib/projection";
 import { recommendPlan, describePlan, planGist, configMatches, GOAL_META } from "@/lib/goals";
+import { MOST_MONEY_RUNS, useApplyRecommendation, useRecommendation } from "@/components/useRecommendation";
 import { buildActionPlan, PlanAction } from "@/lib/actionPlan";
 import { buildChecklist } from "@/lib/checklist";
 import { activeAssumptions, yearPlanFor, yearTaxAllIn, conversionImpact, filingStatusOf, ConversionImpact } from "@/lib/planContext";
@@ -1241,32 +1242,42 @@ function MiniStat({ label, value, tone }: { label: string; value: string; tone?:
 /** Goal picker (robo-advisor) + the plan it recommends for that goal. */
 function GoalAndRecommendation() {
   const { household, settings, updateSettings } = useStore();
-  const inputs = {
-    returnRate: settings.returnRate,
-    inflationRate: settings.inflationRate,
-    endAge: settings.endAge,
-    convertUntilAge: settings.convertUntilAge,
-    survivor: survivorFromSettings(settings),
-    heirTaxRate: settings.heirTaxRate,
-  };
-  const rec = useMemo(
-    () => recommendPlan(household, inputs, settings.goal),
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-    [household, settings],
-  );
+  // The same recommendation Start and Compare show (components/useRecommendation).
+  const recState = useRecommendation(household, settings);
+  useApplyRecommendation(recState, settings, updateSettings);
+  const { rec, inputs } = recState;
+  const best = recState.target;
+  const recWindow = recState.targetWindow;
+  // When the simulated-markets run picked a different plan than the single
+  // projection would, say so — rec.rationale describes the single-projection pick.
+  const rationale =
+    recState.basis === "markets"
+      ? `Of the top plans run through the same ${MOST_MONEY_RUNS} simulated markets, this one came out best${
+          recState.winShare != null && settings.mostMoneyMetric === "winRate"
+            ? `, ending with the most money in ${Math.round(recState.winShare * 100)}% of them`
+            : settings.mostMoneyMetric === "median"
+              ? " on the typical (middle) result"
+              : settings.mostMoneyMetric === "mean"
+                ? " on the average result"
+                : ""
+        }. On one steady-return projection another plan shows ${moneyCompact(
+          Math.max(0, rec.best.metrics.netWealth - best.metrics.netWealth),
+        )} more, but real markets swing, so we go by the simulated markets.`
+      : rec.rationale;
   // Monte-Carlo "plan confidence" for the recommended plan. Run ASYNCHRONOUSLY
   // (off the render path) so the ~1s, 600-run simulation never freezes the UI;
   // keyed on only the inputs that change the math, so display-only toggles (e.g.
   // today's-dollars) don't retrigger it.
   const confKey = JSON.stringify({
-    st: rec.best.config.strategy,
-    bt: rec.best.config.bracketTarget,
-    uc: rec.best.config.useConversions,
-    cm: rec.best.config.convertMode,
+    st: best.config.strategy,
+    bt: best.config.bracketTarget,
+    uc: best.config.useConversions,
+    cm: best.config.convertMode,
     rr: settings.returnRate,
     ir: settings.inflationRate,
     ea: settings.endAge,
-    cua: settings.convertUntilAge,
+    cua: recWindow,
+    dm: settings.dividendMode,
     sm: settings.survivorModel,
     fda: settings.firstDeathAge,
     htr: settings.heirTaxRate,
@@ -1279,14 +1290,12 @@ function GoalAndRecommendation() {
       kind: "mc",
       household,
       assumptions: {
-        strategy: rec.best.config.strategy,
-        bracketTarget: rec.best.config.bracketTarget,
+        strategy: best.config.strategy,
+        bracketTarget: best.config.bracketTarget,
         returnRate: settings.returnRate,
         inflationRate: settings.inflationRate,
         endAge: settings.endAge,
-        convert: rec.best.config.useConversions
-          ? { untilAge: settings.convertUntilAge, mode: rec.best.config.convertMode }
-          : null,
+        convert: best.config.useConversions ? { untilAge: recWindow, mode: best.config.convertMode } : null,
         survivor: survivorFromSettings(settings),
         heirTaxRate: settings.heirTaxRate,
         spendingStrategy: settings.spendingStrategy,
@@ -1312,24 +1321,27 @@ function GoalAndRecommendation() {
         useConversions: settings.useConversions,
         convertMode: settings.convertMode,
       },
-      rec.best.config,
+      best.config,
     ) &&
     // The conversion WINDOW isn't part of PlanConfig, so compare it here: a rollover
     // through 75 is a different plan than through 80. Only then is "✓ active
-    // everywhere" truthful. rec.best.metrics are computed at chosenConvertUntilAge.
-    (!settings.useConversions || settings.convertUntilAge === rec.chosenConvertUntilAge);
+    // everywhere" truthful. The plan's metrics are computed at this window.
+    (!settings.useConversions || settings.convertUntilAge === recWindow);
 
   const applyGoal = (goal: GoalId) => {
-    const r = recommendPlan(household, inputs, goal);
+    // The current goal: the shared pick (including the simulated-markets pick).
+    // Another goal: its single-projection pick; the shared effect then settles it.
+    const r = goal === settings.goal ? null : recommendPlan(household, inputs, goal);
+    const c = r ? r.best.config : best.config;
     updateSettings({
       goal,
       planCustomized: false,
-      strategy: r.best.config.strategy,
-      bracketTarget: r.best.config.bracketTarget,
-      useConversions: r.best.config.useConversions,
-      convertMode: r.best.config.convertMode,
+      strategy: c.strategy,
+      bracketTarget: c.bracketTarget,
+      useConversions: c.useConversions,
+      convertMode: c.convertMode,
       conversionPick: null,
-      convertUntilAge: r.chosenConvertUntilAge,
+      convertUntilAge: r ? r.chosenConvertUntilAge : recWindow,
     });
   };
 
@@ -1355,7 +1367,7 @@ function GoalAndRecommendation() {
 
       <Callout tone="good" icon="🤖" title="Your recommended plan" className="mt-2">
         <div className="mb-1 flex flex-wrap items-center gap-2">
-          <span className="font-medium text-foreground/85">{planGist(rec.best.config)}</span>
+          <span className="font-medium text-foreground/85">{planGist(best.config)}</span>
           {confidence ? (
             <Pill tone={confidence.successPct >= 0.8 ? "gain" : confidence.successPct >= 0.6 ? "ss" : "tax"}>
               {Math.round(confidence.successPct * 100)}% confidence
@@ -1365,14 +1377,14 @@ function GoalAndRecommendation() {
           )}
         </div>
         <p className="-mt-0.5 mb-1 text-[11px] text-foreground/65">
-          Technical version: {describePlan(rec.best.config, rec.chosenConvertUntilAge)}.
+          Technical version: {describePlan(best.config, recWindow)}.
         </p>
         {confidence && (
           <p className="-mt-0.5 mb-1 text-[12px] text-foreground/65">
             In <strong>{oddsText(confidence.successPct, confidence.runs)}</strong>, this plan holds for life.
           </p>
         )}
-        <p className="mt-1">{rec.rationale}</p>
+        <p className="mt-1">{rationale}</p>
         {rec.claimAdvice && (
           <p className="mt-2 rounded-xl bg-gain/10 px-3 py-2 text-[12px] leading-relaxed text-gain">
             📈 Bigger lever: claiming Social Security at{" "}
@@ -1386,10 +1398,10 @@ function GoalAndRecommendation() {
           </p>
         )}
         <div className="mt-3 grid grid-cols-2 gap-2">
-          <MiniStat label="After-tax wealth" value={moneyCompact(rec.best.metrics.netWealth)} tone="gain" />
-          <MiniStat label="Lifetime tax" value={moneyCompact(rec.best.metrics.lifetimeTax)} tone="tax" />
-          <MiniStat label="Lifetime Medicare (IRMAA)" value={moneyCompact(rec.best.metrics.lifetimeIrmaa)} tone="tax" />
-          <MiniStat label="Peak RMD" value={moneyCompact(rec.best.metrics.peakRmd)} tone="deferred" />
+          <MiniStat label="After-tax wealth" value={moneyCompact(best.metrics.netWealth)} tone="gain" />
+          <MiniStat label="Lifetime tax" value={moneyCompact(best.metrics.lifetimeTax)} tone="tax" />
+          <MiniStat label="Lifetime Medicare (IRMAA)" value={moneyCompact(best.metrics.lifetimeIrmaa)} tone="tax" />
+          <MiniStat label="Peak RMD" value={moneyCompact(best.metrics.peakRmd)} tone="deferred" />
         </div>
         <Info q="What does “confidence” mean?">
           {confidence ? (
@@ -1409,13 +1421,17 @@ function GoalAndRecommendation() {
           <p className="mt-3 text-[12px] font-medium text-gain">✓ This is your plan — active everywhere, automatically.</p>
         ) : (
           <p className="mt-3 text-[12px] leading-relaxed text-foreground/65">
-            Your active plan differs because you adjusted the conversion yourself.{" "}
-            <button
-              onClick={() => applyGoal(settings.goal)}
-              className="press font-semibold text-primary underline underline-offset-2"
-            >
-              Switch back to the recommended plan
-            </button>
+            {!settings.planCustomized
+              ? "Setting your active plan to this recommendation…"
+              : "Your active plan differs because you changed it yourself."}{" "}
+            {settings.planCustomized && (
+              <button
+                onClick={() => applyGoal(settings.goal)}
+                className="press font-semibold text-primary underline underline-offset-2"
+              >
+                Switch back to the recommended plan
+              </button>
+            )}
           </p>
         )}
       </Callout>
@@ -1561,13 +1577,19 @@ function RolloverPlanCard({ conv }: { conv: ConversionImpact }) {
     <>
       <Explainer>
         {Math.round(conv.pretaxShare * 100)}% of your money is pre-tax, so big required withdrawals later can push you into a
-        higher bracket. The fix: move a little to Roth now, while you&apos;re in a low bracket — that smooths your income and
-        lowers your <em>lifetime</em> tax.
+        higher bracket. One fix: move a little to Roth now, while you&apos;re in a low bracket. That smooths your income and
+        can lower your <em>lifetime</em> tax. The numbers below show whether it pays off for you.
       </Explainer>
       <Callout
-        tone={conv.recommended ? "good" : "info"}
+        tone={settings.useConversions === (conv.tradeoff.verdict !== "less") ? "good" : "info"}
         icon="🧭"
-        title={conv.recommended ? "Recommended: smooth some into Roth each year" : "Consider smoothing some into Roth"}
+        title={
+          settings.useConversions
+            ? "Your plan: smooth some into Roth each year"
+            : conv.tradeoff.verdict === "more"
+              ? "Smoothing some into Roth would leave more"
+              : "Smoothing some into Roth: the trade-off"
+        }
       >
         <p>
           Rolling about <strong>{money(conv.avgAnnualConversion)}/yr</strong> across {conv.windowYears} year
@@ -1596,9 +1618,8 @@ function RolloverPlanCard({ conv }: { conv: ConversionImpact }) {
           />
         </div>
         <p className="mt-3 text-[12px] text-foreground/65">
-          {helps
-            ? "Even after paying some tax now, you end up with more after-tax money AND a much smaller forced-RMD tax bomb later."
-            : "This trades a little lifetime tax for a much smaller forced-RMD spike and more tax-free Roth — useful if you value flexibility and lower late-life taxable income."}
+          {conv.tradeoff.text}
+          {conv.tradeoff.why && <> <strong className="font-semibold text-foreground/80">Why:</strong> {conv.tradeoff.why}</>}
         </p>
         <div className="mt-3 rounded-xl border border-border bg-background/60 px-3 py-2.5">
           <div className="flex items-center justify-between gap-3">

@@ -18,6 +18,8 @@ import { conversionPickFor, convertFromSettings, PlannerSettings, survivorFromSe
 import { planYear, YearPlan } from "./optimizer";
 import { projectLifetime, ProjectionAssumptions, ProjectionResult } from "./projection";
 import { FilingStatus } from "./tax/constants";
+import { metricsOf } from "./goals";
+import { conversionTradeoff } from "./recommendationWhy";
 
 /** A genuinely single household (sentinel spouse, birthYear ≤ 1900) files single. */
 export function filingStatusOf(household: Household): FilingStatus {
@@ -88,7 +90,11 @@ export interface ConversionImpact {
   peakRmdReduction: number;
   estateGain: number;
   lifetimeTaxDelta: number;
+  /** Converting leaves more after-tax money (by more than $1,000). */
   recommended: boolean;
+  /** The trade-off in words, and why the active plan does what it does when that
+   *  gives up money on this projection (lib/recommendationWhy). */
+  tradeoff: { verdict: "more" | "same" | "less"; text: string; why: string | null };
 }
 export function conversionImpact(
   household: Household,
@@ -119,7 +125,12 @@ export function conversionImpact(
     peakRmdReduction: Math.max(0, noConv.peakRmd - withConv.peakRmd),
     estateGain: withConv.endingEstateAfterTax - noConv.endingEstateAfterTax,
     lifetimeTaxDelta: withConv.lifetimeTax - noConv.lifetimeTax,
-    recommended: withConv.endingEstateAfterTax - noConv.endingEstateAfterTax > 0,
+    recommended: withConv.endingEstateAfterTax - noConv.endingEstateAfterTax > 1000,
+    tradeoff: conversionTradeoff(metricsOf(activeProj), metricsOf(flipped), {
+      useConversions: settings.useConversions,
+      planCustomized: !!settings.planCustomized,
+      goal: settings.goal,
+    }),
   };
 }
 

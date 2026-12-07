@@ -1,15 +1,17 @@
 "use client";
 
-import { useEffect, useMemo } from "react";
+import { useMemo } from "react";
 import Link from "next/link";
 import { useStore } from "@/components/HouseholdProvider";
 import { Card, PageTitle, SectionTitle, Pill, Disclaimer, Callout, Explainer, Info, PageSkeleton, AdjustLink, DesktopOnly } from "@/components/ui";
 import { CompareBars } from "@/components/charts";
 import { ScenarioLab } from "@/components/ScenarioLab";
-import { recommendPlan, GOAL_META } from "@/lib/goals";
+import { GOAL_META, metricsOf } from "@/lib/goals";
+import { useApplyRecommendation, useRecommendation } from "@/components/useRecommendation";
+import { whyRecommended, whySummary } from "@/lib/recommendationWhy";
 import { buildScenarios, LabAssumptions, PlanConfig } from "@/lib/scenarioLab";
 import { returnModel } from "@/lib/returns";
-import { survivorFromSettings, GoalId, SPEND_MAX } from "@/lib/defaults";
+import { GoalId } from "@/lib/defaults";
 import { ReturnMethodInfo } from "@/components/ReturnMethodInfo";
 import { money, moneyCompact, percent } from "@/lib/format";
 import { HEX } from "@/lib/palette";
@@ -23,46 +25,16 @@ export default function ScenariosPage() {
   const rm = useMemo(() => returnModel(household.accounts), [JSON.stringify(household.accounts)]);
   const model = rm;
 
-  // Use the SAME app-wide return assumption the Start walkthrough used, so the plan
-  // recommended here is identical to the one Start applied (no surprise mismatch).
-  const inputs = useMemo(
-    () => ({
-      returnRate: settings.returnRate,
-      inflationRate: settings.inflationRate,
-      endAge: settings.endAge,
-      convertUntilAge: settings.convertUntilAge,
-      survivor: survivorFromSettings(settings),
-      heirTaxRate: settings.heirTaxRate,
-    }),
-    [settings.returnRate, settings.inflationRate, settings.endAge, settings.convertUntilAge, settings.survivorModel, settings.firstDeathAge, settings.heirTaxRate],
-  );
-
-  // Recommendation is pinned to a stable 4%-of-portfolio reference spend (exactly like
-  // the Start walkthrough), so the plan shown here matches the one Start applied.
-  const total = household.accounts.reduce((s, a) => s + a.balance, 0);
-  const recRefSpend = total > 0 ? Math.min(SPEND_MAX, Math.round(0.04 * total)) : household.annualSpending;
-  const recHousehold = useMemo(() => ({ ...household, annualSpending: recRefSpend }), [household, recRefSpend]);
-
-  const rec = useMemo(
-    () => recommendPlan(recHousehold, inputs, settings.goal, { optimizeClaimAge: false }),
-    [recHousehold, inputs, settings.goal],
-  );
-  const recommended: PlanConfig = rec.best.config;
-
-  // Base lifetime assumptions for the scenario projections — at ACTUAL spending, so
-  // the numbers match the rest of the app.
-  const base: LabAssumptions = useMemo(
-    () => ({
-      returnRate: settings.returnRate,
-      inflationRate: settings.inflationRate,
-      endAge: settings.endAge,
-      convertUntilAge: rec.chosenConvertUntilAge,
-      survivor: survivorFromSettings(settings),
-      heirTaxRate: settings.heirTaxRate,
-      spendingStrategy: settings.spendingStrategy,
-    }),
-    [settings.returnRate, settings.inflationRate, settings.endAge, rec.chosenConvertUntilAge, settings.survivorModel, settings.firstDeathAge, settings.heirTaxRate, settings.spendingStrategy],
-  );
+  // The ONE recommendation every page shares (components/useRecommendation): same
+  // spending, same assumptions, same simulated-markets pick as Start and the Plan
+  // tab, so "Recommended" here is the plan that's actually active everywhere.
+  const recState = useRecommendation(household, settings, { claimAdvice: false });
+  const { pending } = recState;
+  const recommended: PlanConfig = recState.targetConfig;
+  // Base lifetime assumptions for the scenario projections: the recommendation's
+  // own (actual spending, its conversion window), so each card's numbers are the
+  // numbers the plan was chosen on.
+  const base: LabAssumptions = recState.labBase;
 
   const scenarios = useMemo(() => buildScenarios(household, base, recommended), [household, base, recommended]);
 
@@ -74,7 +46,8 @@ export default function ScenariosPage() {
   };
   const activeSig = sigOf(activeConfig);
   const recSig = sigOf(recommended);
-  const activeIsRecommended = activeSig === recSig && !settings.planCustomized;
+  const activeIsRecommended =
+    activeSig === recSig && !settings.planCustomized && (!recommended.useConversions || settings.convertUntilAge === recState.targetWindow);
 
   const resetToRecommended = () =>
     updateSettings({
@@ -83,19 +56,15 @@ export default function ScenariosPage() {
       useConversions: recommended.useConversions,
       convertMode: recommended.convertMode,
       conversionPick: null,
-      convertUntilAge: rec.chosenConvertUntilAge,
+      convertUntilAge: recState.targetWindow,
       planCustomized: false,
     });
 
-  // The goal's recommendation auto-applies while the plan isn't customized — the
-  // same standing behavior the Start walkthrough maintains. Without this, a visitor
-  // landing here BEFORE ever opening Start sits on the default config and would be
-  // told they "overrode" a recommendation they never touched.
-  const needsAlign = ready && !settings.planCustomized && activeSig !== recSig;
-  useEffect(() => {
-    if (needsAlign) resetToRecommended();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [needsAlign, activeSig, recSig]);
+  // The goal's recommendation stays active while the plan isn't customized (the
+  // same shared effect Start and the Plan tab use). Without it, a visitor landing
+  // here before ever opening Start would sit on the default plan and be told they
+  // "overrode" a recommendation they never touched.
+  useApplyRecommendation(recState, settings, updateSettings, ready);
 
   if (!ready) return <PageSkeleton />;
 
@@ -107,6 +76,18 @@ export default function ScenariosPage() {
   const mostWealth = withMetrics.reduce((a, b) => (b.netWealth > a.netWealth ? b : a));
   const lowestTax = withMetrics.reduce((a, b) => (b.lifetimeTax < a.lifetimeTax ? b : a));
   const ranked = [...withMetrics].sort((a, b) => b.netWealth - a.netWealth);
+
+  // Whenever another option beats the recommended one on a number shown here (more
+  // money left, less tax), say why it's still the recommendation.
+  const recCard = withMetrics.find((p) => p.id === "recommended");
+  const whyNotes = recCard
+    ? whyRecommended(
+        { label: recCard.label, m: metricsOf(recCard.projection) },
+        withMetrics.filter((p) => p.id !== "recommended").map((p) => ({ label: p.label, m: metricsOf(p.projection) })),
+        recState.why,
+      )
+    : [];
+  const whyFor = (label: string) => whyNotes.find((n) => n.label === label);
 
   const goalMeta = GOAL_META[settings.goal];
 
@@ -140,9 +121,29 @@ export default function ScenariosPage() {
         <AdjustLink step="goal" />
       </div>
 
-      <Callout tone={activeIsRecommended ? "good" : "warn"} icon={activeIsRecommended ? "✓" : "✏️"} title={activeIsRecommended ? "Your active plan is the one we recommend" : "You've overridden the recommendation"} className="mt-3">
-        For <strong>{goalMeta.short.toLowerCase()}</strong>, we recommend <strong>{rec.best.label}</strong>.{" "}
-        {activeIsRecommended ? (
+      <Callout
+        tone={activeIsRecommended || !settings.planCustomized ? "good" : "warn"}
+        icon={activeIsRecommended || !settings.planCustomized ? "✓" : "✏️"}
+        title={
+          activeIsRecommended
+            ? "Your active plan is the one we recommend"
+            : !settings.planCustomized
+              ? "Setting your plan to the recommendation…"
+              : "You've overridden the recommendation"
+        }
+        className="mt-3"
+      >
+        {pending && !activeIsRecommended && !settings.planCustomized ? (
+          <>
+            For <strong>{goalMeta.short.toLowerCase()}</strong>, we&apos;re checking the top plans across simulated markets
+            before settling the pick. It becomes your active plan everywhere in the app when that finishes.
+          </>
+        ) : (
+        <>
+        For <strong>{goalMeta.short.toLowerCase()}</strong>, we recommend <strong>{recState.target.label}</strong>.{" "}
+        {!activeIsRecommended && !settings.planCustomized ? (
+          <>It&apos;s becoming your active plan everywhere in the app.</>
+        ) : activeIsRecommended ? (
           <>It&apos;s active everywhere in the app. Tapping <em>&ldquo;Use this plan&rdquo;</em> on any option below switches the whole app to that plan instead.</>
         ) : (
           <>
@@ -154,11 +155,15 @@ export default function ScenariosPage() {
             .
           </>
         )}
+        </>
+        )}
       </Callout>
-      <p className="mt-2 text-[12px] leading-relaxed text-foreground/65">
-        The recommendation is chosen at a standard reference spending level (about 4% of savings), so it stays stable
-        as you explore; each card&apos;s numbers use your actual spending.
-      </p>
+      {!pending && (
+        <p className="mt-2 text-[12px] leading-relaxed text-foreground/65">
+          Chosen at your actual spending ({moneyCompact(household.annualSpending)}/yr), the same plan Start and the Plan tab
+          show. Every card below uses those same numbers.
+        </p>
+      )}
 
       {/* ───── Assumed return ───── */}
       <SectionTitle hint={`spending ${moneyCompact(household.annualSpending)}/yr · to age ${settings.endAge}`}>Assumed yearly return</SectionTitle>
@@ -171,6 +176,11 @@ export default function ScenariosPage() {
         Of the options we compared, <strong>{mostWealth.label}</strong> leaves the most — about{" "}
         <strong>{money(mostWealth.netWealth)}</strong> after tax at age {settings.endAge}
         {mostWealth.id !== lowestTax.id ? <>. It isn&apos;t the lowest-tax option, but it comes out ahead.</> : <>, and it&apos;s also the lowest-tax option here.</>}
+        {mostWealth.id !== "recommended" && recCard && (
+          <span className="mt-1.5 block">
+            It isn&apos;t the one we recommend, though. <strong>Why:</strong> {whyFor(mostWealth.label)?.text ?? ""}
+          </span>
+        )}
       </Callout>
 
       {/* ───── After-tax wealth bars ───── */}
@@ -182,9 +192,10 @@ export default function ScenariosPage() {
           format={(n) => money(n)}
         />
         <Info q="How is &quot;after-tax money left&quot; calculated?">
-          A pre-tax dollar still owes income tax when withdrawn, so to compare fairly we discount leftover pre-tax by an
-          assumed 22% future rate, knock 15% off unrealized brokerage gains, and count Roth at full value (already
-          tax-free). An estimate for comparison, not a prediction.
+          A pre-tax dollar still owes income tax when withdrawn, so to compare fairly we discount leftover pre-tax by your
+          heirs&apos; assumed {percent(settings.heirTaxRate, 0)} rate. The brokerage counts at full value, because heirs
+          get a step-up in basis that wipes out the gain, and Roth counts at full value (already tax-free). An estimate
+          for comparison, not a prediction.
         </Info>
       </Card>
 
@@ -219,6 +230,17 @@ export default function ScenariosPage() {
                   {p.projection.depleted && <Pill tone="tax">Runs short</Pill>}
                 </div>
               </div>
+              {!isRec && whyFor(p.label) && (
+                <p className="mt-2 rounded-lg bg-roth/[0.07] px-2.5 py-1.5 text-[12px] leading-snug text-foreground/75">
+                  <span className="font-semibold">Why it isn&apos;t recommended:</span> {whyFor(p.label)!.text}
+                </p>
+              )}
+              {isRec && whyNotes.length > 0 && (
+                <p className="mt-2 rounded-lg bg-roth/[0.07] px-2.5 py-1.5 text-[12px] leading-snug text-foreground/75">
+                  <span className="font-semibold">Why this one, when {whyNotes.length === 1 ? "another option shows" : "other options show"} better numbers:</span>{" "}
+                  {whySummary(whyNotes, recState.why.goal) || <>see the note on {whyNotes.length === 1 ? "that card" : "those cards"}.</>}
+                </p>
+              )}
               <div className="mt-3 grid grid-cols-2 gap-2">
                 <div className="rounded-xl border border-border bg-background/60 p-2">
                   <div className="text-[11px] text-foreground/65">After-tax money left</div>

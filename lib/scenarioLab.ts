@@ -40,6 +40,8 @@ export interface LabAssumptions {
   survivor: { firstDeathAge: number; spendingFactor: number } | null;
   heirTaxRate: number;
   spendingStrategy?: "constant" | "flatNominal" | "guardrails";
+  /** Dividends/interest reinvested (default) or spent — must match the rest of the app. */
+  dividendMode?: "reinvest" | "spend";
 }
 
 function toProjAssumptions(base: LabAssumptions, c: PlanConfig): ProjectionAssumptions {
@@ -53,6 +55,7 @@ function toProjAssumptions(base: LabAssumptions, c: PlanConfig): ProjectionAssum
     survivor: base.survivor,
     heirTaxRate: base.heirTaxRate,
     spendingStrategy: base.spendingStrategy ?? "constant",
+    dividendMode: base.dividendMode,
   };
 }
 
