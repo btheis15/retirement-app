@@ -38,6 +38,7 @@ export function activeAssumptions(settings: PlannerSettings): ProjectionAssumpti
     heirTaxRate: settings.heirTaxRate,
     spendingStrategy: settings.spendingStrategy,
     dividendMode: settings.dividendMode,
+    conversionTaxSource: settings.conversionTaxSource,
   };
 }
 
@@ -58,6 +59,7 @@ export function yearPlanFor(
     // income (2-year lookback) — use it when they've told us.
     irmaaMagi: household.priorMagi?.twoYearsAgo || undefined,
     dividendMode: settings.dividendMode,
+    conversionTaxSource: settings.conversionTaxSource,
     conversion:
       withConversion && settings.useConversions
         ? conversionPickFor(settings, year) != null

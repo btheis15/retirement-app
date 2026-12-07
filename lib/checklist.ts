@@ -15,6 +15,7 @@
 import { Account, Household, bucketOf } from "./accounts";
 import { YearPlan } from "./optimizer";
 import { money } from "./format";
+import { TAX_SOURCE_META, conversionSteps } from "./conversionTaxText";
 
 export interface ChecklistItem {
   /** Emoji-ish grouping for tone/icon. */
@@ -136,37 +137,58 @@ export function buildChecklist(
     });
   }
 
-  // 5) The conversion — the one transaction where the exact word matters.
+  // 5) The conversion — the one transaction where the exact word matters. The
+  // steps spell out the user's own tax-payment choice (withhold or not, what to
+  // pay from savings, what to sell), so this item never relies on them
+  // remembering a choice made in the walkthrough.
+  const f = plan.conversionFunding;
+  const withheld = plan.conversion > 100 && f ? f.withheld : 0;
   if (plan.conversion > 100) {
     const split = proRata(pretax, plan.conversion);
+    const steps = conversionSteps(plan.conversion, f);
     items.push({
       kind: "convert",
       amount: plan.conversion,
       deadline: "Dec 31",
-      title: `Convert ${money(plan.conversion)} from pre-tax to Roth`,
+      title: `Convert ${money(plan.conversion)} from pre-tax to Roth${
+        f ? (f.withheld > 0.5 ? ` — have ${money(f.withheld)} withheld for tax` : " — no tax withheld") : ""
+      }`,
       detail:
         `Ask for a "Roth conversion" (not a rollover). Any mix of pre-tax accounts works — e.g. ${
           split.length ? list(split.map((s) => `${money(Math.round(s.take))} from ${acctName(household, s.account)}`)) : "your largest IRA"
-        }. Decline withholding on the conversion itself and pay its ≈${money(plan.conversionTax)} tax from cash (step below) — withholding from the conversion shrinks what lands in the Roth.`,
+        }. ${f ? `How you chose to pay its tax: ${TAX_SOURCE_META[f.source].label.toLowerCase()}. ` : ""}${steps.slice(f ? 0 : 1).join(" ")}${
+          f ? " (Change how the tax is paid in the walkthrough's tax step.)" : ""
+        }`,
     });
   }
 
-  // 6) Paying the IRS — the mechanics, not just the amount.
-  if (opts.yearTaxTotal > 100) {
+  // 6) Paying the IRS — the mechanics, not just the amount. Tax already withheld
+  // from the conversion is paid by the custodian, so it's left out of what YOU set
+  // aside (and named, so the totals still reconcile).
+  const setAside = Math.max(0, opts.yearTaxTotal - withheld);
+  if (setAside > 100) {
     const pretaxGross = plan.withdrawals.pretax;
     // Withholding is deemed paid evenly through the year — the cleanest retiree
     // mechanism. Suggest it when pre-tax distributions can carry the whole bill.
-    const pct = pretaxGross > 0 ? Math.ceil((opts.yearTaxTotal / pretaxGross) * 100) : Infinity;
-    const quarterly = Math.round(opts.yearTaxTotal / 4);
+    const pct = pretaxGross > 0 ? Math.ceil((setAside / pretaxGross) * 100) : Infinity;
+    const quarterly = Math.round(setAside / 4);
+    const convOut = f && plan.conversion > 100 ? f.fromCash + f.brokerageSale : 0;
+    const breakdown =
+      plan.conversion > 100 && f
+        ? `This year's total tax is about ${money(opts.yearTaxTotal)}${
+            withheld > 0.5 ? `; ${money(withheld)} of it is withheld from the conversion, so you set aside the other ${money(setAside)}` : ""
+          }. ${convOut > 0.5 ? `Of what you set aside, ${money(convOut)} is the conversion's tax, paid ${f.brokerageSale > 0.5 ? (f.fromCash > 0.5 ? "from savings and a brokerage sale" : "from a brokerage sale") : "from savings"}, as you chose. ` : ""}`
+        : "";
     items.push({
       kind: "tax",
-      amount: opts.yearTaxTotal,
+      amount: setAside,
       deadline: pct <= 90 ? "with each withdrawal" : "Apr 15 · Jun 15 · Sep 15 · Jan 15",
-      title: `Set aside ${money(opts.yearTaxTotal)} for tax — and pay it as you go`,
+      title: `Set aside ${money(setAside)} for tax — and pay it as you go`,
       detail:
-        pct <= 90
+        breakdown +
+        (pct <= 90
           ? `Easiest: have the custodian withhold ${pct}% on your pre-tax withdrawals (the IRS treats withholding as paid on time all year). Or pay four estimates of ${money(quarterly)} (IRS 1040-ES). Safe harbor: match 100% of last year's total tax (110% if income was over $150k) and no penalty applies regardless.`
-          : `Pay four estimated-tax installments of about ${money(quarterly)} (IRS Form 1040-ES). Safe harbor: match 100% of last year's total tax (110% if income was over $150k) and no penalty applies regardless.`,
+          : `Pay four estimated-tax installments of about ${money(quarterly)} (IRS Form 1040-ES). Safe harbor: match 100% of last year's total tax (110% if income was over $150k) and no penalty applies regardless.`),
     });
   }
 

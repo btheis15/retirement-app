@@ -5,7 +5,7 @@
  * ordering (draw → convert → IRMAA → grow → carve-out → advance). It reuses
  * planYear (the flows) but re-implements ALL account mechanics independently,
  * then compares every row of projectLifetime against the replica:
- *   endBalances = startBalances − withdrawals − conversionTaxPaid(from cash)
+ *   endBalances = startBalances − withdrawals − conversionTaxPaid(savings/brokerage, per the user's choice)
  *                 − irmaaFromSavings + reinvestedSurplus + growth − dividendCarveOut
  *                 (+ in reinvest mode: cash-interest credit and retained-dividend
  *                  basis step-up, mirroring the fixed engine)
@@ -56,19 +56,6 @@ function drawBucket(accounts: any[], bucket: string, amount: number) {
     if (a.balance <= 0) continue;
     a.balance -= a.balance * ratio;
   }
-}
-function payTaxFromCash(accounts: any[], amount: number): number {
-  if (amount <= 0) return 0;
-  let rem = amount;
-  for (const a of accounts.filter((x: any) => x.kind === "cash")) {
-    if (rem <= 0) break;
-    if (a.balance <= 0) continue;
-    const take = Math.min(a.balance, rem);
-    if (a.costBasis != null) a.costBasis *= 1 - take / a.balance;
-    a.balance -= take;
-    rem -= take;
-  }
-  return amount - rem;
 }
 function creditRoth(accounts: any[], amount: number) {
   if (amount <= 0) return;
@@ -175,6 +162,7 @@ function replica(household: any, A: any) {
       strategy: A.strategy, bracketTarget: A.bracketTarget, year,
       conversion: conversionParam as any, inflationFactor, filingStatus: filingStatus as any,
       irmaaMagi: magiByYear.get(year - 2), dividendMode: A.dividendMode,
+      conversionTaxSource: A.conversionTaxSource,
     });
     magiByYear.set(year, plan.tax.magi);
 
@@ -185,8 +173,12 @@ function replica(household: any, A: any) {
     drawBucket(h.accounts, "roth", plan.withdrawals.roth);
     if (plan.conversion > 0) {
       drawBucket(h.accounts, "pretax", plan.conversion);
-      const paid = payTaxFromCash(h.accounts, plan.conversionTax);
-      creditRoth(h.accounts, Math.max(0, plan.conversion - Math.max(0, plan.conversionTax - paid)));
+      // The user's tax-payment choice (planYear's conversionFunding): what's paid
+      // from savings / a brokerage sale leaves taxable (cash first), what's
+      // withheld never reaches the Roth.
+      const f = plan.conversionFunding!;
+      drawBucket(h.accounts, "taxable", f.fromCash + f.brokerageSale);
+      creditRoth(h.accounts, plan.conversion - f.withheld);
     }
     const irmaaCost = plan.tax.irmaa.householdAnnual;
     const leftover = plan.netCash - plan.spendingTarget;
@@ -264,6 +256,10 @@ for (const { label, hh } of archetypes()) {
   cases.push({ label: `${label} | smart | fillBracket conv | reinvest`, hh, cfg: { strategy: "smart", bracketTarget: 0.22, conv: true, convMode: "fillBracket" }, over: {} });
   cases.push({ label: `${label} | conventional | conv rec (override) | spend divs`, hh, cfg: { strategy: "conventional", bracketTarget: 0.22, conv: true, convMode: "recommended" }, over: { dividendMode: "spend", futureRateOverride: 0.28 } });
   cases.push({ label: `${label} | smart | no conv | r=0`, hh, cfg: { strategy: "smart", bracketTarget: 0.22, conv: false }, over: { returnRate: 0 } });
+  // Every way of paying the conversion tax (the user's choice).
+  for (const src of ["cash", "withhold"]) {
+    cases.push({ label: `${label} | smart | fillBracket conv | tax ${src}`, hh, cfg: { strategy: "smart", bracketTarget: 0.22, conv: true, convMode: "fillBracket" }, over: { conversionTaxSource: src } });
+  }
 }
 // demo WITH holdings (useDivModel path)
 cases.push({ label: `DEMO(holdings) | smart | fillBracket | reinvest`, hh: DEMO_HOUSEHOLD, cfg: { strategy: "smart", bracketTarget: 0.22, conv: true, convMode: "fillBracket" }, over: {} });

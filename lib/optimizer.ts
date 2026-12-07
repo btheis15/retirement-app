@@ -282,6 +282,8 @@ export interface YearPlan {
   /** Incremental tax (federal + state) caused by this year's conversion (already
    *  in `tax`). In Illinois this is federal-only, since IL exempts conversions. */
   conversionTax: number;
+  /** Where the conversion's tax money comes from (null when nothing converts). */
+  conversionFunding: ConversionFunding | null;
   /** Inflation index used for this year's brackets — callers (e.g. the
    *  opportunity detector) must scale nominal bracket ceilings by it. */
   inflationFactor: number;
@@ -318,6 +320,40 @@ export interface PlanParams {
   /** "reinvest" (default) → dividends & interest compound and don't cover spending;
    *  "spend" → they're taken as cash that reduces withdrawals. */
   dividendMode?: "reinvest" | "spend";
+  /** How the conversion's tax is paid (default "outside"). */
+  conversionTaxSource?: ConversionTaxSource;
+}
+
+/**
+ * How the user chose to pay the tax on a Roth conversion (their decision; the app
+ * recommends one and shows what each does):
+ *  - "outside": from cash savings first, then by selling brokerage investments. The
+ *    whole conversion lands in the Roth. Selling realizes capital gains, whose own
+ *    tax is included. Anything those can't cover is withheld from the conversion.
+ *  - "cash": from cash savings only (never sells investments); the rest is withheld.
+ *  - "withhold": the custodian withholds it from the conversion itself, so less
+ *    lands in the Roth. One form, no separate payment.
+ * Withheld dollars are a distribution: under age 59½ they also owe the IRS's 10%
+ * additional tax, which is withheld too.
+ */
+export type ConversionTaxSource = "outside" | "cash" | "withhold";
+
+export interface ConversionFunding {
+  source: ConversionTaxSource;
+  /** Income tax caused by the conversion itself (federal + state). */
+  incomeTax: number;
+  /** Paid from cash savings (checking, savings, money market, CDs). */
+  fromCash: number;
+  /** Brokerage investments sold to pay the tax (gross sale). */
+  brokerageSale: number;
+  /** Extra capital-gains tax that sale causes (already counted in the total). */
+  gainTax: number;
+  /** Withheld from the conversion by the custodian (sent to the IRS). */
+  withheld: number;
+  /** 10% early-distribution penalty on the withheld dollars (under 59½). */
+  penalty: number;
+  /** What actually lands in the Roth. */
+  toRoth: number;
 }
 
 export type ConversionParam =
@@ -390,6 +426,21 @@ function capConversionBelowIrmaaCliff(args: {
   }
   if (trimmed < 1) return null;
   return { conversion, trimmed, cliffLabel: irmaaFor(magi, f, tiers, enrolleesAtBilling).label };
+}
+
+/** One plain sentence: where this conversion's tax money comes from. */
+export function conversionFundingNote(conversion: number, f: ConversionFunding): string {
+  const parts: string[] = [];
+  if (f.fromCash > 0.5) parts.push(`${money(f.fromCash)} from cash savings`);
+  if (f.brokerageSale > 0.5)
+    parts.push(
+      `${money(f.brokerageSale)} from selling brokerage investments${f.gainTax > 0.5 ? ` (that sale adds ${money(f.gainTax)} of capital-gains tax, included)` : ""}`,
+    );
+  if (f.withheld > 0.5)
+    parts.push(
+      `${money(f.withheld)} withheld from the conversion${f.penalty > 0.5 ? ` (including the ${money(f.penalty)} early-withdrawal penalty, since you're under 59½)` : ""}`,
+    );
+  return `Paying the conversion's tax: ${parts.join(", ")}. ${money(f.toRoth)} of the ${money(conversion)} lands in the Roth.`;
 }
 
 export function planYear(household: Household, params: PlanParams): YearPlan {
@@ -616,7 +667,7 @@ export function planYear(household: Household, params: PlanParams): YearPlan {
             conversionTax,
           )} in ${ctx.state === "IL" ? "federal" : "income"} tax now${
             ctx.state === "IL" ? " (Illinois doesn't tax conversions, so that's the whole bill)" : ""
-          }, best paid from cash savings — but it permanently shrinks the pre-tax balance that drives future RMDs.`,
+          }, but it permanently shrinks the pre-tax balance that drives future RMDs.`,
         );
       }
     } else {
@@ -704,12 +755,72 @@ export function planYear(household: Household, params: PlanParams): YearPlan {
               conversionTax,
             )} in ${ctx.state === "IL" ? "federal" : "income"} tax now${
               ctx.state === "IL" ? " (Illinois doesn't tax conversions, so that's the whole bill)" : ""
-            }, best paid from cash savings — but it permanently shrinks the pre-tax balance that drives future RMDs, then grows tax-free with no RMDs of its own.`,
+            }, but it permanently shrinks the pre-tax balance that drives future RMDs, then grows tax-free with no RMDs of its own.`,
           );
         }
       }
     }
     }
+  }
+
+  // --- Paying the conversion's tax, the way the user chose -------------------
+  let conversionFunding: ConversionFunding | null = null;
+  if (conversion > 1) {
+    const source = params.conversionTaxSource ?? "outside";
+    const incomeTax = conversionTax;
+    const convTaxResult = taxResult;
+    const cashLeft = Math.max(0, cashTaxable - draws.taxable);
+    const brokerageLeft = Math.max(0, balances.taxable - draws.taxable - cashLeft);
+    let fromCash = 0;
+    let brokerageSale = 0;
+    let gainTax = 0;
+    if (source !== "withhold") fromCash = Math.min(cashLeft, incomeTax);
+    const afterCash = incomeTax - fromCash;
+    if (source === "outside" && afterCash > 1 && brokerageLeft > 1) {
+      // Sell enough to cover the conversion tax AND the sale's own gain tax.
+      // Fixed point: the gain tax is a fraction of the sale, so this converges fast.
+      const evalSale = (sale: number, marginal: boolean) =>
+        evaluate(ctx, { pretax: draws.pretax + conversion, taxable: draws.taxable + fromCash + sale, roth: draws.roth }, marginal);
+      let sale = Math.min(brokerageLeft, afterCash);
+      for (let i = 0; i < 8; i++) {
+        const extra = Math.max(0, evalSale(sale, false).tax.totalTax - convTaxResult.totalTax);
+        const next = Math.min(brokerageLeft, afterCash + extra);
+        if (Math.abs(next - sale) < 0.5) {
+          sale = next;
+          break;
+        }
+        sale = next;
+      }
+      const final = evalSale(sale, true);
+      gainTax = Math.max(0, final.tax.totalTax - convTaxResult.totalTax);
+      brokerageSale = sale;
+      taxResult = final.tax;
+    }
+    // Whatever cash and the sale didn't cover is withheld from the conversion.
+    const unpaid = Math.max(0, incomeTax + gainTax - fromCash - brokerageSale);
+    // Withheld dollars are a distribution; under 59½ the 10% additional tax applies
+    // to them, and it's withheld too (so the withholding grosses up: W = unpaid/0.9).
+    const under59Half = selfAge <= 59;
+    let withheld = unpaid;
+    let penalty = 0;
+    if (unpaid > 0.5 && under59Half) {
+      withheld = unpaid / 0.9;
+      penalty = withheld * 0.1;
+      taxResult = { ...taxResult, totalTax: taxResult.totalTax + penalty };
+    }
+    withheld = Math.min(conversion, withheld);
+    conversionTax = incomeTax + gainTax + penalty;
+    conversionFunding = {
+      source,
+      incomeTax,
+      fromCash,
+      brokerageSale,
+      gainTax,
+      withheld,
+      penalty,
+      toRoth: Math.max(0, conversion - withheld),
+    };
+    notes.push(conversionFundingNote(conversion, conversionFunding));
   }
 
   // IRMAA fallback years must not price the conversion. When the caller has no
@@ -763,6 +874,7 @@ export function planYear(household: Household, params: PlanParams): YearPlan {
     tax: taxResult,
     conversion,
     conversionTax,
+    conversionFunding,
     inflationFactor: params.inflationFactor ?? 1,
     filingStatus,
     notes,

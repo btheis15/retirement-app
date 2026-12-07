@@ -22,6 +22,7 @@ import { SafeSpendResult, KeepBalanceResult, SAFE_LINE, LADDER_FACTORS, ladderAm
 import { keepCopy } from "@/components/KeepBalance";
 import { survivorSnapshot } from "@/components/SurvivorCard";
 import { glossaryEntry } from "@/lib/glossary";
+import { TAX_SOURCE_META, conversionSteps, fundingSummary } from "@/lib/conversionTaxText";
 
 /* ------------------------------------------------------------------ */
 /* Layout primitives                                                   */
@@ -633,8 +634,9 @@ export function ClientReport({
         />
         {conversion > 0.5 && (
           <P className="mt-2">
-            Separately, the <strong>{money(conversion)}</strong>{" "}Roth conversion is not spending — it moves money from pre-tax to Roth.
-            It adds about {money(planConv.conversionTax)} to this year&apos;s tax, best paid from cash so the full amount lands in the Roth.
+            Separately, the <strong>{money(conversion)}</strong>{" "}Roth conversion is not spending — it moves money from pre-tax to Roth.{" "}
+            {fundingSummary(conversion, planConv.conversionFunding) ||
+              `It adds about ${money(planConv.conversionTax)} to this year's tax.`}
           </P>
         )}
       </Page>
@@ -804,7 +806,7 @@ export function ClientReport({
             lede={`${Math.round(d.conv.pretaxShare * 100)}% of your savings is pre-tax. Left alone, required withdrawals later would stack on top of Social Security and push you into higher brackets. Converting a slice each year while your rate is low defuses that.`}
           />
           <div className="avoid-break grid grid-cols-2 sm:grid-cols-4 gap-2.5">
-            <Stat label="This year" value={moneyCompact(conversion)} sub={`about ${moneyCompact(planConv.conversionTax)} tax`} />
+            <Stat label="This year" value={moneyCompact(conversion)} sub={`about ${moneyCompact(planConv.conversionTax)} tax${planConv.conversionFunding ? ` · paid ${TAX_SOURCE_META[planConv.conversionFunding.source].short === "withheld from the conversion" ? "by withholding" : `from ${TAX_SOURCE_META[planConv.conversionFunding.source].short}`}` : ""}`} />
             <Stat label="Over the window" value={moneyCompact(d.conv.totalConverted)} sub={`${plural(d.conv.windowYears, "year")}, through ${d.conv.windowEndYear}`} />
             <Stat label="Biggest RMD" value={moneyCompact(d.conv.peakRmdWithConversions)} sub={`instead of ${moneyCompact(d.conv.peakRmdBaseline)}`} />
             <Stat label="Family keeps" value={`${d.conv.estateGain >= 0 ? "+" : "−"}${moneyCompact(Math.abs(d.conv.estateGain))}`} sub="after all taxes, vs. not converting" />
@@ -825,7 +827,15 @@ export function ClientReport({
           <H3>How to do it</H3>
           <ul className="ml-4 list-disc space-y-1 text-[12px] leading-relaxed text-[#26363b]">
             <li>Ask your custodian for a <strong>&ldquo;Roth conversion&rdquo;</strong> (not a rollover) from a traditional IRA to a Roth IRA, by December 31.</li>
-            <li>Decline withholding on the conversion and pay its tax from cash — withholding shrinks what lands in the Roth.</li>
+            {planConv.conversionFunding && (
+              <li>
+                How you chose to pay the tax: <strong>{TAX_SOURCE_META[planConv.conversionFunding.source].label.toLowerCase()}</strong>.{" "}
+                {TAX_SOURCE_META[planConv.conversionFunding.source].how}
+              </li>
+            )}
+            {conversionSteps(conversion, planConv.conversionFunding).map((t, i) => (
+              <li key={`cs${i}`}>{t}</li>
+            ))}
             <li>Each conversion starts its own five-year clock before the converted amount can come out penalty-free if you&apos;re under 59½; after 59½ this rarely matters.</li>
             <li>Re-check the size in December against your actual year-end income, especially near a Medicare (IRMAA) line.</li>
           </ul>
@@ -834,10 +844,25 @@ export function ClientReport({
               <H3>The planned schedule</H3>
               <Table
                 compact
-                head={["Year", "Age", "Convert", "Top bracket reached", "Medicare tier (billed 2 yrs later)"]}
-                align={["l", "r", "r", "r", "l"]}
-                rows={d.convSchedule.map((r) => [r.year, r.age, money(r.amount), percent(r.marginalRate, 0), shortTier(r.irmaaLabel)])}
+                head={["Year", "Age", "Convert", "Tax on it", "Withheld", "Into Roth", "Top bracket", "Medicare tier (billed 2 yrs later)"]}
+                align={["l", "r", "r", "r", "r", "r", "r", "l"]}
+                rows={d.convSchedule.map((r) => [
+                  r.year,
+                  r.age,
+                  money(r.amount),
+                  money(r.tax),
+                  r.withheld > 0.5 ? money(r.withheld) : "—",
+                  money(r.toRoth),
+                  percent(r.marginalRate, 0),
+                  shortTier(r.irmaaLabel),
+                ])}
               />
+              <P className="mt-1 text-[11px] text-[#5b6b70]">
+                &ldquo;Tax on it&rdquo; is the extra tax the conversion causes that year (plus any capital-gains tax from
+                selling brokerage to pay it, and any early-withdrawal penalty). &ldquo;Withheld&rdquo; is the part taken
+                out of the conversion itself; the rest is paid from savings
+                {settings.conversionTaxSource === "outside" ? " and brokerage" : ""}, as you chose.
+              </P>
               <P className="mt-1 text-[11px] text-[#5b6b70]">Future amounts re-size every year with your actual balances and income — treat them as the plan&apos;s current estimate.</P>
             </>
           )}

@@ -88,7 +88,7 @@ export interface ReportData {
   irmaa: IrmaaStatus | null;
   pace: YearPace;
   conv: ConversionImpact | null;
-  convSchedule: { year: number; age: number; amount: number; marginalRate: number; irmaaLabel: string }[];
+  convSchedule: { year: number; age: number; amount: number; marginalRate: number; irmaaLabel: string; tax: number; withheld: number; toRoth: number }[];
   strategies: StrategyRow[];
   milestones: Milestone[];
   opportunities: Opportunity[];
@@ -179,7 +179,19 @@ export function buildReport(household: Household, settings: PlannerSettings, now
   const conv = conversionImpact(household, settings, activeProj);
   const convSchedule = activeProj.rows
     .filter((r) => r.conversion > 0.5)
-    .map((r) => ({ year: r.year, age: r.selfAge, amount: r.conversion, marginalRate: r.marginalRate, irmaaLabel: r.irmaaLabel }));
+    .map((r) => {
+      const f = r.conversionFunding;
+      return {
+        year: r.year,
+        age: r.selfAge,
+        amount: r.conversion,
+        marginalRate: r.marginalRate,
+        irmaaLabel: r.irmaaLabel,
+        tax: f ? f.incomeTax + f.gainTax + f.penalty : 0,
+        withheld: f ? f.withheld : 0,
+        toRoth: f ? f.toRoth : r.conversion,
+      };
+    });
   const strategies: StrategyRow[] = (["conventional", "smart", "proportional"] as StrategyId[]).map((id) => {
     const p = id === settings.strategy ? activeProj : projectLifetime(household, { ...ctx.assumptions, strategy: id });
     return {

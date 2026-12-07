@@ -1,6 +1,8 @@
 "use client";
 
 import { useMemo, useState, useEffect } from "react";
+import Link from "next/link";
+import { TAX_SOURCE_META } from "@/lib/conversionTaxText";
 import { useStore } from "@/components/HouseholdProvider";
 import { adjustedAnnualBenefit } from "@/lib/socialSecurity";
 import { Card, PageTitle, SectionTitle, Stat, Pill, Disclaimer, Callout, Explainer, Info, PageSkeleton, DesktopOnly, Collapsible, AdjustLink } from "@/components/ui";
@@ -58,6 +60,9 @@ export default function ProjectionPage() {
     fda: settings.firstDeathAge,
     htr: settings.heirTaxRate,
     sp: settings.spendingStrategy,
+    dm: settings.dividendMode,
+    cts: settings.conversionTaxSource,
+    cp: settings.conversionPick ?? null,
   });
 
   const result = useMemo(() => {
@@ -70,6 +75,7 @@ export default function ProjectionPage() {
       heirTaxRate: settings.heirTaxRate,
       spendingStrategy: settings.spendingStrategy,
       dividendMode: settings.dividendMode,
+      conversionTaxSource: settings.conversionTaxSource,
     };
     const chosen = projectLifetime(household, {
       ...base,
@@ -114,6 +120,7 @@ export default function ProjectionPage() {
         heirTaxRate: settings.heirTaxRate,
         spendingStrategy: settings.spendingStrategy,
       dividendMode: settings.dividendMode,
+      conversionTaxSource: settings.conversionTaxSource,
       },
       model: returnModel(household.accounts),
       runs: MC_RUNS,
@@ -146,6 +153,7 @@ export default function ProjectionPage() {
         heirTaxRate: settings.heirTaxRate,
         spendingStrategy: settings.spendingStrategy,
       dividendMode: settings.dividendMode,
+      conversionTaxSource: settings.conversionTaxSource,
       }),
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [household, computeKey],
@@ -221,6 +229,7 @@ export default function ProjectionPage() {
     heirTaxRate: settings.heirTaxRate,
     spendingStrategy: settings.spendingStrategy,
       dividendMode: settings.dividendMode,
+      conversionTaxSource: settings.conversionTaxSource,
   });
 
   const runBootstrap = () => {
@@ -741,6 +750,15 @@ export default function ProjectionPage() {
                 ? `Rolls about ${moneyCompact(conv.avgAnnualConversion)}/yr through ${conv.windowEndYear} (${moneyCompact(conv.totalConverted)} total).`
                 : `No Roth conversions in the current plan. Turned on, it would roll about ${moneyCompact(conv.avgAnnualConversion)}/yr (${moneyCompact(conv.totalConverted)} total).`}
             </p>
+            {settings.useConversions && (
+              <p className="mt-1 text-[12px] text-foreground/65">
+                Tax on each conversion: paid {TAX_SOURCE_META[settings.conversionTaxSource].label.toLowerCase()}
+                {settings.conversionTaxSourceChosen ? " (your choice)" : " (not chosen yet)"}.{" "}
+                <Link href="/?step=convtax" className="font-semibold text-primary underline-offset-2 hover:underline">
+                  Change →
+                </Link>
+              </p>
+            )}
           </div>
           <AdjustLink step="rollconfirm" />
         </div>
@@ -847,7 +865,10 @@ export default function ProjectionPage() {
       <Explainer>
         The <strong className="text-deferred">RMD</strong> column is the minimum the IRS forces out of pre-tax
         that year — it&apos;s already included in the Pre-tax withdrawal, shown separately so you can see the
-        mandatory floor.
+        mandatory floor. <strong className="text-roth">→Roth</strong> is the amount converted that year; when part of its tax
+        is withheld from the conversion (your tax-payment choice, or savings running short), that part is shown under
+        it and doesn&apos;t reach the Roth. <strong className="text-tax">Tax</strong> is the year&apos;s full bill,
+        conversion included.
       </Explainer>
       <Card className="overflow-x-auto p-0">
         <table className="w-full text-right text-[12px]">
@@ -879,6 +900,11 @@ export default function ProjectionPage() {
                 <td className="px-2 py-1.5 text-roth">{r.fromRoth > 0 ? moneyCompact(r.fromRoth * d) : "—"}</td>
                 <td className={`px-2 py-1.5 ${r.conversion > 0 ? "font-semibold text-roth" : "text-foreground/65"}`}>
                   {r.conversion > 0 ? moneyCompact(r.conversion * d) : "—"}
+                  {r.conversion > 0 && (r.conversionFunding?.withheld ?? 0) > 0.5 && (
+                    <span className="block text-[10px] font-normal text-foreground/60">
+                      {moneyCompact((r.conversionFunding?.withheld ?? 0) * d)} withheld
+                    </span>
+                  )}
                 </td>
                 <td className="px-2 py-1.5 text-tax">{moneyCompact(r.tax * d)}</td>
                 <td className="px-2 py-1.5">{moneyCompact(r.endTotal * d)}</td>

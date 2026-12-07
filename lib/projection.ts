@@ -11,7 +11,7 @@
  */
 
 import { Account, Household, bucketOf } from "./accounts";
-import { planYear, StrategyId, BracketTarget, YearPlan } from "./optimizer";
+import { planYear, StrategyId, BracketTarget, YearPlan, ConversionTaxSource, ConversionFunding } from "./optimizer";
 import { adjustedAnnualBenefit, fullRetirementAge, earningsTestEndYear, arfAdjustedClaimAge } from "./socialSecurity";
 import { dividendBreakdown, bucketGrowthFactor } from "./dividends";
 
@@ -65,6 +65,9 @@ export interface ProjectionAssumptions {
    *  don't cover spending (so withdrawals rise to cover their yearly tax). "spend" →
    *  they're taken as cash that funds spending (the prior behavior). */
   dividendMode?: "reinvest" | "spend";
+  /** How each conversion's tax is paid: from savings then brokerage ("outside",
+   *  default), savings only ("cash"), or withheld from the conversion. */
+  conversionTaxSource?: ConversionTaxSource;
 }
 
 export interface ProjectionRow {
@@ -77,6 +80,9 @@ export interface ProjectionRow {
   fromRoth: number;
   /** Pre-tax dollars rolled to Roth this year (0 if none). */
   conversion: number;
+  /** How that conversion's tax was paid (cash / brokerage sale / withheld) and
+   *  what reached the Roth; null when nothing converted. */
+  conversionFunding: ConversionFunding | null;
   tax: number;
   taxableSS: number;
   marginalRate: number;
@@ -224,29 +230,6 @@ function drawFromBucket(accounts: Account[], bucket: "pretax" | "roth" | "taxabl
   }
 }
 
-/**
- * Pay a conversion's tax bill from CASH/savings only, and report how much it
- * covered. We deliberately do NOT sell appreciated brokerage to pay conversion
- * tax: (1) it's the discouraged way to do conversions in real life, and (2) the
- * gain that sale would realize isn't recursively re-taxed in this model, so
- * allowing it would make conversions look better than they are. Whatever cash
- * can't cover is withheld from the conversion itself by the caller (exact, no
- * hidden gain) — slightly conservative, never overstated.
- */
-function payConversionTaxFromCash(accounts: Account[], amount: number): number {
-  if (amount <= 0) return 0;
-  let remaining = amount;
-  for (const a of accounts.filter((x) => x.kind === "cash")) {
-    if (remaining <= 0) break;
-    if (a.balance <= 0) continue;
-    const take = Math.min(a.balance, remaining);
-    if (a.costBasis != null) a.costBasis = a.costBasis * (1 - take / a.balance);
-    a.balance -= take;
-    remaining -= take;
-  }
-  return amount - remaining;
-}
-
 /** Credit converted dollars into the largest Roth account (or open one). */
 function creditRoth(accounts: Account[], amount: number) {
   if (amount <= 0) return;
@@ -257,17 +240,19 @@ function creditRoth(accounts: Account[], amount: number) {
 }
 
 /**
- * Move a Roth conversion through the real accounts: pull the gross from pre-tax,
- * pay the conversion tax from taxable/cash, and credit whatever's left to Roth.
- * Anything taxable couldn't cover is withheld from the conversion (so it lands
- * as a taxable distribution that paid the tax, not as Roth).
+ * Move a Roth conversion through the real accounts, paying its tax the way the
+ * user chose (planYear's conversionFunding): pull the gross from pre-tax, take the
+ * cash part and any brokerage sale from the taxable bucket (cash first, then a
+ * pro-rata brokerage sale, exactly as the tax was computed), and credit what isn't
+ * withheld to the Roth.
  */
-function applyConversion(accounts: Account[], gross: number, conversionTax: number) {
+function applyConversion(accounts: Account[], plan: YearPlan) {
+  const gross = plan.conversion;
   if (gross <= 0) return;
+  const f = plan.conversionFunding;
   drawFromBucket(accounts, "pretax", gross);
-  const paid = payConversionTaxFromCash(accounts, conversionTax);
-  const withheld = Math.max(0, conversionTax - paid);
-  creditRoth(accounts, Math.max(0, gross - withheld));
+  if (f) drawFromBucket(accounts, "taxable", f.fromCash + f.brokerageSale);
+  creditRoth(accounts, f ? f.toRoth : gross);
 }
 
 /**
@@ -570,6 +555,7 @@ export function projectLifetime(household: Household, assumptions: ProjectionRes
       filingStatus,
       irmaaMagi: magiByYear.get(year - 2), // IRMAA's 2-year MAGI lookback
       dividendMode: assumptions.dividendMode,
+      conversionTaxSource: assumptions.conversionTaxSource,
     });
     magiByYear.set(year, plan.tax.magi);
     for (const e of plan.earningsTest) monthsWithheld[e.who] += e.monthsWithheldEquivalent;
@@ -584,9 +570,9 @@ export function projectLifetime(household: Household, assumptions: ProjectionRes
     if (useDivModel && brokBeforeDraw > 0) shareFraction *= brokBalNow() / brokBeforeDraw;
     drawFromBucket(h.accounts, "roth", plan.withdrawals.roth);
 
-    // Roll pre-tax → Roth (tax paid from taxable/cash). Shrinks future RMDs.
+    // Roll pre-tax → Roth, paying its tax the way the user chose. Shrinks future RMDs.
     if (plan.conversion > 0) {
-      applyConversion(h.accounts, plan.conversion, plan.conversionTax);
+      applyConversion(h.accounts, plan);
       totalConverted += plan.conversion;
     }
 
@@ -688,6 +674,7 @@ export function projectLifetime(household: Household, assumptions: ProjectionRes
       fromTaxable: plan.withdrawals.taxable,
       fromRoth: plan.withdrawals.roth,
       conversion: plan.conversion,
+      conversionFunding: plan.conversionFunding,
       tax: plan.tax.totalTax,
       taxableSS: plan.tax.taxableSocialSecurity,
       marginalRate: plan.tax.marginalOrdinaryRate,

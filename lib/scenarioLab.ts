@@ -13,7 +13,7 @@
  */
 
 import { Household, bucketOf } from "./accounts";
-import { StrategyId, BracketTarget } from "./optimizer";
+import { StrategyId, BracketTarget, ConversionTaxSource } from "./optimizer";
 import { projectLifetime, ProjectionAssumptions, ProjectionResult } from "./projection";
 
 export interface PlanConfig {
@@ -42,6 +42,8 @@ export interface LabAssumptions {
   spendingStrategy?: "constant" | "flatNominal" | "guardrails";
   /** Dividends/interest reinvested (default) or spent — must match the rest of the app. */
   dividendMode?: "reinvest" | "spend";
+  /** How a Roth conversion's tax is paid — the user's choice (see optimizer). */
+  conversionTaxSource?: ConversionTaxSource;
 }
 
 function toProjAssumptions(base: LabAssumptions, c: PlanConfig): ProjectionAssumptions {
@@ -56,6 +58,7 @@ function toProjAssumptions(base: LabAssumptions, c: PlanConfig): ProjectionAssum
     heirTaxRate: base.heirTaxRate,
     spendingStrategy: base.spendingStrategy ?? "constant",
     dividendMode: base.dividendMode,
+    conversionTaxSource: base.conversionTaxSource,
   };
 }
 

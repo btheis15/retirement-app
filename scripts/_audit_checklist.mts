@@ -7,8 +7,8 @@
  * fill-bracket 22% conversion. Checks:
  *  - two RMD items, per person, amounts = balance/25.5, own-account naming
  *  - taxable item spends cash BEFORE brokerage
- *  - conversion item says "Roth conversion", warns off withholding on it,
- *    cites the conversion tax
+ *  - conversion item says "Roth conversion", states the withholding to choose
+ *    per the user's tax-payment choice, and names that choice
  *  - tax item's withholding % = ceil(totalTax / pre-tax gross × 100) and
  *    quotes the safe-harbor rule
  *  - every dollar item ties out to the plan's numbers
@@ -68,11 +68,16 @@ if (plan.withdrawals.taxable > 100) {
 const conv = items.find((i) => i.kind === "convert");
 check("conversion item present", !!conv && Math.abs((conv.amount ?? 0) - plan.conversion) < 1);
 check("says 'Roth conversion (not a rollover)'", (conv?.detail ?? "").includes('"Roth conversion" (not a rollover)'));
-check("warns off withholding on the conversion", (conv?.detail ?? "").toLowerCase().includes("decline withholding"));
+const fw = plan.conversionFunding?.withheld ?? 0;
+check(
+  "conversion item states the withholding to choose (user's tax-payment choice)",
+  fw > 0.5 ? (conv?.detail ?? "").includes(`withheld for taxes`) : (conv?.detail ?? "").toLowerCase().includes("choose no tax withholding"),
+);
+check("conversion item names how the tax is paid", (conv?.detail ?? "").includes("How you chose to pay its tax"));
 
 const tax = items.find((i) => i.kind === "tax");
-const expectedPct = Math.ceil((plan.tax.totalTax / plan.withdrawals.pretax) * 100);
-check("tax item present, all-in amount", !!tax && Math.abs((tax.amount ?? 0) - plan.tax.totalTax) < 1);
+const expectedPct = Math.ceil(((plan.tax.totalTax - (plan.conversionFunding?.withheld ?? 0)) / plan.withdrawals.pretax) * 100);
+check("tax item present, all-in amount less any tax withheld from the conversion", !!tax && Math.abs((tax.amount ?? 0) - (plan.tax.totalTax - fw)) < 1);
 if (expectedPct <= 90) check(`withholding ${expectedPct}% quoted`, (tax?.detail ?? "").includes(`withhold ${expectedPct}%`));
 check("safe harbor quoted", (tax?.detail ?? "").includes("110%"));
 check("irmaa line carried through", items.some((i) => i.kind === "irmaa" && i.detail === "test irmaa line"));

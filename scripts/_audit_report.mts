@@ -55,7 +55,8 @@ for (let i = 0; i <= 30; i++) {
     const conv = r.todo.find((t) => t.kind === "convert");
     const tax = r.todo.find((t) => t.kind === "tax");
     if (conv) todoGap = Math.max(todoGap, Math.abs((conv.amount ?? 0) - p.conversion));
-    if (tax) todoGap = Math.max(todoGap, Math.abs((tax.amount ?? 0) - r.ctx.yearTaxTotal));
+    // The set-aside excludes tax withheld from the conversion (the custodian pays it).
+    if (tax) todoGap = Math.max(todoGap, Math.abs((tax.amount ?? 0) - (r.ctx.yearTaxTotal - (p.conversion > 100 ? p.conversionFunding?.withheld ?? 0 : 0))));
   }
 }
 check(`conversion: year plan = projection year 1 (${cases} cases)`, convGap <= 1, `worst gap $${convGap.toFixed(2)}`);

@@ -38,6 +38,7 @@ import { MonteCarloResult } from "@/lib/monteCarlo";
 import { computeMonteCarlo } from "@/lib/mcClient";
 import { returnModel } from "@/lib/returns";
 import { money, moneyCompact, percent, oddsText } from "@/lib/format";
+import { TAX_SOURCE_META, fundingSummary } from "@/lib/conversionTaxText";
 import { HEX } from "@/lib/palette";
 import { SOURCES } from "@/lib/sources";
 import { AdjustSheet } from "@/components/AdjustSheet";
@@ -147,8 +148,10 @@ export default function PlanPage() {
   const pace = useMemo(() => {
     const spouseReal = household.spouse && household.spouse.birthYear > 1900;
     const medicareEligible = plan.selfAge >= 65 || (spouseReal && plan.spouseAge >= 65);
-    return buildYearPace(plan, { now: new Date(), medicareEligible, extraTax: thisYearConversionTax });
-  }, [plan, household.spouse, thisYearConversionTax]);
+    // Tax withheld from the conversion is paid by the custodian, not set aside.
+    const withheld = activeProj.rows[0]?.conversionFunding?.withheld ?? 0;
+    return buildYearPace(plan, { now: new Date(), medicareEligible, extraTax: Math.max(0, thisYearConversionTax - withheld) });
+  }, [plan, household.spouse, thisYearConversionTax, activeProj]);
 
   // This year WITH the active conversion — the same YearPlan the walkthrough's
   // finale previews, so the to-do list (named accounts, conversion, tax) matches
@@ -181,7 +184,7 @@ export default function PlanPage() {
   const confKey = JSON.stringify([
     settings.strategy, settings.bracketTarget, settings.useConversions, settings.convertMode, settings.convertUntilAge,
     settings.returnRate, settings.inflationRate, settings.endAge, settings.survivorModel, settings.firstDeathAge,
-    settings.heirTaxRate, settings.spendingStrategy, settings.dividendMode,
+    settings.heirTaxRate, settings.spendingStrategy, settings.dividendMode, settings.conversionTaxSource,
   ]);
   useEffect(() => {
     if (!ready) return;
@@ -342,6 +345,8 @@ export default function PlanPage() {
           balanceNow={household.accounts.reduce((t, a) => t + a.balance, 0)}
           prev={prevDecision && prevDecisionYear != null ? { year: prevDecisionYear, ...prevDecision } : null}
           prevConversionDone={prevDecisionYear != null ? settings.doneActions?.[`${prevDecisionYear}:conversion`]?.amount ?? null : null}
+          taxSourceLabel={TAX_SOURCE_META[settings.conversionTaxSource].label}
+          taxSourceChosen={!!settings.conversionTaxSourceChosen}
           onKeep={() => {
             updateSettings({ checkInYear: year });
             markReviewed();
@@ -708,8 +713,12 @@ export default function PlanPage() {
         )}
         {thisYearConversionTax > 0.5 && (
           <p className="mt-2 text-[11px] leading-snug text-foreground/65">
-            The Roth conversion adds <strong>{money(thisYearConversionTax)}</strong> of tax on top of this table — paid
-            from cash, not from the spending money above.
+            The Roth conversion adds <strong>{money(thisYearConversionTax)}</strong> of tax on top of this table. It
+            isn&apos;t paid from the spending money above.{" "}
+            {fundingSummary(planConv.conversion, planConv.conversionFunding)}{" "}
+            <Link href="/?step=convtax" className="font-semibold text-primary underline-offset-2 hover:underline">
+              Change how it&apos;s paid →
+            </Link>
           </p>
         )}
         {ssPending.length > 0 && (
@@ -1278,6 +1287,7 @@ function GoalAndRecommendation() {
     ea: settings.endAge,
     cua: recWindow,
     dm: settings.dividendMode,
+    cts: settings.conversionTaxSource,
     sm: settings.survivorModel,
     fda: settings.firstDeathAge,
     htr: settings.heirTaxRate,
@@ -1300,6 +1310,7 @@ function GoalAndRecommendation() {
         heirTaxRate: settings.heirTaxRate,
         spendingStrategy: settings.spendingStrategy,
         dividendMode: settings.dividendMode,
+        conversionTaxSource: settings.conversionTaxSource,
       },
       model: returnModel(household.accounts),
       // 1,000 runs + fixed seed → matches the Forecast tab's confidence number
@@ -1469,6 +1480,7 @@ function LookingAhead() {
         survivor: survivorFromSettings(settings),
         spendingStrategy: settings.spendingStrategy,
         dividendMode: settings.dividendMode,
+        conversionTaxSource: settings.conversionTaxSource,
         heirTaxRate: settings.heirTaxRate,
       }),
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -1646,6 +1658,22 @@ function RolloverPlanCard({ conv }: { conv: ConversionImpact }) {
             <AdjustLink step="rollconfirm" />
           </div>
         </div>
+        {settings.useConversions && (
+          <div className="mt-2 rounded-xl border border-border bg-background/60 px-3 py-2.5">
+            <div className="flex items-center justify-between gap-3">
+              <div className="min-w-0">
+                <div className="text-[13px] font-semibold">
+                  Tax on conversions: {TAX_SOURCE_META[settings.conversionTaxSource].label.toLowerCase()}
+                </div>
+                <div className="mt-0.5 text-[12px] leading-snug text-foreground/65">
+                  {settings.conversionTaxSourceChosen ? "Your choice. " : "Not chosen yet, so the plan uses this for now. "}
+                  {TAX_SOURCE_META[settings.conversionTaxSource].how}
+                </div>
+              </div>
+              <AdjustLink step="convtax" label="Choose" />
+            </div>
+          </div>
+        )}
         <div className="mt-3 flex flex-wrap gap-x-3 gap-y-1">
           {[SOURCES.rothConversion, SOURCES.rmd, SOURCES.rothNoRmd].map((s, i) => (
             <a

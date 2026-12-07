@@ -35,6 +35,8 @@ export function YearCheckIn({
   balanceNow,
   prev,
   prevConversionDone,
+  taxSourceLabel,
+  taxSourceChosen,
   onKeep,
 }: {
   year: number;
@@ -53,6 +55,9 @@ export function YearCheckIn({
   prev: (YearDecision & { year: number }) | null;
   /** Dollars the user marked done for last year's conversion, if they did. */
   prevConversionDone: number | null;
+  /** How the conversion's tax is paid (the user's choice, or the default in use). */
+  taxSourceLabel?: string;
+  taxSourceChosen?: boolean;
   onKeep: () => void;
 }) {
   const py = prev?.year;
@@ -106,6 +111,18 @@ export function YearCheckIn({
       href: adjustHref("rollconfirm"),
       action: "Customize",
     });
+    if (conversionsOn && taxSourceLabel) {
+      rows.push({
+        icon: "🧾",
+        label: "How the conversion's tax is paid",
+        value: taxSourceLabel,
+        note: taxSourceChosen
+          ? "Your choice. It decides how much is withheld and how much lands in your Roth."
+          : "Not chosen yet, so the plan uses this for now. Pick the way you want.",
+        href: adjustHref("convtax"),
+        action: "Change",
+      });
+    }
   }
   if (rmd > 0.5) {
     rows.push({
