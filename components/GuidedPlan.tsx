@@ -22,7 +22,7 @@ import { dividendBreakdown, dividendIncomeTrajectory } from "@/lib/dividends";
 import { AnimatedNumber, FanChart } from "@/components/charts";
 import { planYear, STRATEGY_META } from "@/lib/optimizer";
 import { buildChecklist } from "@/lib/checklist";
-import { ltcgZeroCeiling } from "@/lib/tax/engine";
+import { ltcgZeroCeiling, arbitrageCeiling, ordinaryBracketCeiling } from "@/lib/tax/engine";
 import { FILING_CONSTANTS, FilingStatus } from "@/lib/tax/constants";
 import { projectLifetime, ProjectionAssumptions } from "@/lib/projection";
 import { recommendPlan, planGist, configMatches, GOAL_META } from "@/lib/goals";
@@ -751,6 +751,19 @@ export function GuidedPlan({ onSeeDetails }: { onSeeDetails: () => void }) {
   // own pick while dragging (live, before it's committed) or saved, else the
   // recommendation. Committed to settings on a short debounce, like spending.
   const recConvAmt = Math.round(planRec.conversion);
+  // The bracket the RECOMMENDED conversions actually stop at. In "recommended"
+  // mode the optimizer fills to whichever is lower: the top of the comfort
+  // bracket (bracketTarget) or the floor of the bracket your future RMDs land in
+  // (rate arbitrage). Text that names "the bracket we fill" must use this, not
+  // bracketTarget alone. (Medicare cliffs can trim it further in a given year.)
+  const smoothCapRate = useMemo(() => {
+    if (settings.convertMode === "fillBracket") return settings.bracketTarget;
+    const arbTop = arbitrageCeiling(futureRateStable, filingStatus);
+    const capTop = Math.min(arbTop, ordinaryBracketCeiling(settings.bracketTarget, filingStatus));
+    const br = FILING_CONSTANTS[filingStatus].ordinary;
+    const hit = [...br].reverse().find((b) => b.upTo <= capTop + 1);
+    return hit ? hit.rate : br[0].rate;
+  }, [settings.convertMode, settings.bracketTarget, futureRateStable, filingStatus]);
   const pretaxBalance = useMemo(
     () => household.accounts.filter((a) => bucketOf(a.kind) === "pretax").reduce((t, a) => t + a.balance, 0),
     [household],
@@ -3045,7 +3058,7 @@ export function GuidedPlan({ onSeeDetails }: { onSeeDetails: () => void }) {
                       (RMD) climbs to about <strong>{moneyCompact(peakBomb)}</strong>{" "}in a single year, taxed up at{" "}
                       <strong>{percent(bombRate, 0)}</strong>{" "}— a tax bomb you don&apos;t get to time.
                       {worthIt ? (
-                        <> Converting now heads that off: it&apos;s projected to leave your family about{" "}
+                        <> {convChoice === "rec" ? "Converting now heads" : "The plan's recommended conversions head"} that off: {convChoice === "rec" ? "it's" : "they're"} projected to leave your family about{" "}
                         <strong>{moneyCompact(gainReal)}</strong>{" "}more (in today&apos;s dollars) after every tax is paid</>
                       ) : (
                         <> Converting now shrinks that forced withdrawal and the tax on it</>
@@ -3545,11 +3558,22 @@ export function GuidedPlan({ onSeeDetails }: { onSeeDetails: () => void }) {
         // is dynamic; phrasing flips so it stays TRUE whether aggressive helps,
         // ties, or loses money. moneyCompact() keeps the sign of negatives, so all
         // magnitude comparisons use Math.abs() + an explicit more/less/same word.
-        const pctBT = percent(settings.bracketTarget, 0);
+        const pctBT = percent(smoothCapRate, 0);
+        // "low"/"gentle" only fits brackets that are actually low.
+        const lowWord = smoothCapRate <= 0.22 + 1e-9 ? "low " : "";
+        const gentleWord = smoothCapRate <= 0.22 + 1e-9 ? "gentle " : "";
         const pctAggr = percent(compare.aggressive.peakMarginalRate, 0);
         const pctFuture = percent(proj.futureRate, 0);
         const pctNonePeak = percent(compare.none.peakMarginalRate, 0);
-        const moveThisYear = conversion < 1000 ? "little or no conversion" : `about ${money(conversion)}`;
+        // The RECOMMENDED amount — this panel explains the plan's recommendation, so
+        // it must not echo the user's own pick (custom amount or skip) as "suggested".
+        const moveThisYear = recConvAmt < 1000 ? "little or no conversion" : `about ${money(recConvAmt)}`;
+        const ownPickNote =
+          thisYearPick && Math.abs(conversion - recConvAmt) >= 1000
+            ? thisYearPick.skipped
+              ? ` (You've chosen to skip this year's conversion.)`
+              : ` (You've chosen ${money(conversion)} instead.)`
+            : "";
         const aggrVsSmooth =
           aggrEdge > 1
             ? `about ${moneyCompact(aggrEdge)} more than smoothing — a small edge in return for a much bigger tax bill now`
@@ -3572,14 +3596,14 @@ export function GuidedPlan({ onSeeDetails }: { onSeeDetails: () => void }) {
           },
           {
             q: "🟩 Smooth (recommended) — move a little to your Roth each year, at a gentle rate",
-            body: `Here you take the IRS's required minimum withdrawal as usual, and then quietly move a modest extra amount from your pre-tax account into a Roth — an account where the money then grows tax-free and is never forced out again. The key is the size: each year you move only enough to fill your low ${pctBT} bracket up to its top and not a dollar more, so the tax stays small and predictable. It works best if you pay that tax from your regular savings or checking rather than from the retirement account, so the full amount keeps growing — and Illinois doesn't tax the move at all. This year's suggested move is ${moveThisYear}. The rule behind it is simple: never move a dollar at a higher tax rate than you'd pay on it later, so you're only ever paying tax you'd owe anyway, just sooner and at a known low rate. Doing this gently shrinks the pre-tax balance that drives those forced withdrawals, so your biggest RMD ever stays down around ${moneyCompact(compare.smooth.peakRmd)} instead of ${moneyCompact(compare.none.peakRmd)}. After every tax is paid your family keeps about ${moneyCompact(compare.smooth.endingEstateAfterTax)} — roughly ${moneyCompact(gainVsNothing)} more than leaving it alone.`,
-            upside: `A small, known tax now buys tax-free growth and far smaller forced withdrawals later — about ${moneyCompact(gainVsNothing)} more for your family than doing nothing, all inside your gentle ${pctBT} rate.`,
+            body: `Here you take the IRS's required minimum withdrawal as usual, and then quietly move a modest extra amount from your pre-tax account into a Roth — an account where the money then grows tax-free and is never forced out again. The key is the size: each year you move at most enough to fill your ${lowWord}${pctBT} bracket to its top (less when a Medicare surcharge line is close), and not a dollar more, so the tax stays small and predictable. It works best if you pay that tax from your regular savings or checking rather than from the retirement account, so the full amount keeps growing — and Illinois doesn't tax the move at all. This year's suggested move is ${moveThisYear}.${ownPickNote} The rule behind it is simple: never move a dollar at a higher tax rate than you'd pay on it later, so you're only ever paying tax you'd owe anyway, just sooner and at a known low rate. Doing this gently shrinks the pre-tax balance that drives those forced withdrawals, so your biggest RMD ever stays down around ${moneyCompact(compare.smooth.peakRmd)} instead of ${moneyCompact(compare.none.peakRmd)}. After every tax is paid your family keeps about ${moneyCompact(compare.smooth.endingEstateAfterTax)} — roughly ${moneyCompact(gainVsNothing)} more than leaving it alone.`,
+            upside: `A small, known tax now buys tax-free growth and far smaller forced withdrawals later — about ${moneyCompact(gainVsNothing)} more for your family than doing nothing, all at or below your ${pctBT} bracket.`,
             downside: "You do pay a little tax in each year you move money, and it takes a small, steady bit of attention rather than being fully hands-off.",
             catchFirst: false,
           },
           {
             q: "🟧 Convert aggressively — empty the pre-tax account fast",
-            body: `This is the same idea as smoothing, but with much bigger amounts each year: instead of filling only your gentle ${pctBT} bracket, you move so much that the last of it is taxed up at the ${pctAggr} rate. Over the conversion years you'd move a large total out of the pre-tax account. Because you clear it out fastest, your forced withdrawals later nearly disappear — your biggest RMD ever drops to about ${moneyCompact(compare.aggressive.peakRmd)}. Whether this is wise comes down to one comparison: the tax rate you'd likely pay later, once those forced withdrawals are large, is about ${pctFuture}, and you'd be paying ${pctAggr} now to avoid it. On your numbers this path leaves your family ${aggrVsSmooth}.`,
+            body: `This is the same idea as smoothing, but with much bigger amounts each year: instead of stopping at the top of your ${pctBT} bracket, you move so much that the last of it is taxed up at the ${pctAggr} rate. Over the conversion years you'd move a large total out of the pre-tax account. Because you clear it out fastest, your forced withdrawals later nearly disappear — your biggest RMD ever drops to about ${moneyCompact(compare.aggressive.peakRmd)}. Whether this is wise comes down to one comparison: the tax rate you'd likely pay later, once those forced withdrawals are large, is about ${pctFuture}, and you'd be paying ${pctAggr} now to avoid it. On your numbers this path leaves your family ${aggrVsSmooth}.`,
             upside: `Your forced withdrawals later nearly disappear — your biggest RMD ever falls to about ${moneyCompact(compare.aggressive.peakRmd)}.`,
             downside: `You pay a big tax bill now, up at the ${pctAggr} rate — and whenever the rate you'd have paid later would be lower, that's paying a high rate now just to dodge a lower one.`,
             catchFirst: aggrEdge <= 0,
@@ -3596,13 +3620,13 @@ export function GuidedPlan({ onSeeDetails }: { onSeeDetails: () => void }) {
         const aggrThreshold = Math.max(50_000, noneKeep * 0.005);
         let takeaway: string;
         if (barelyMatters) {
-          takeaway = `For your situation there's very little to do here, and that's good news. You don't have much pre-tax money driving future forced withdrawals, so your outcome stays about the same no matter which path you pick — all three land within a hair of each other (around ${moneyCompact(smoothKeep)} for your family). This year the plan suggests ${moveThisYear}. Converting harder wouldn't meaningfully change your outcome, so don't feel you need to act.`;
+          takeaway = `For your situation there's very little to do here, and that's good news. You don't have much pre-tax money driving future forced withdrawals, so your outcome stays about the same no matter which path you pick — all three land within a hair of each other (around ${moneyCompact(smoothKeep)} for your family). This year the plan suggests ${moveThisYear}.${ownPickNote} Converting harder wouldn't meaningfully change your outcome, so don't feel you need to act.`;
         } else if (aggrEdge < 0) {
-          takeaway = `Smoothing is the clear winner for you, and converting aggressively would be a mistake. The tax rate you'd likely pay later on your forced withdrawals is only about ${pctFuture}, so paying up in the ${pctAggr} bracket now to clear the account faster actually leaves your family about ${moneyCompact(Math.abs(aggrEdge))} worse off than smoothing. Stick with the small, steady moves inside your ${pctBT} bracket — ${moveThisYear} this year — and keep the roughly ${moneyCompact(gainVsNothing)} you gain over doing nothing.`;
+          takeaway = `Smoothing is the clear winner for you, and converting aggressively would be a mistake. The tax rate you'd likely pay later on your forced withdrawals is only about ${pctFuture}, so paying up in the ${pctAggr} bracket now to clear the account faster actually leaves your family about ${moneyCompact(Math.abs(aggrEdge))} worse off than smoothing. Stick with the steady moves that never go past your ${pctBT} bracket — ${moveThisYear} this year — and keep the roughly ${moneyCompact(gainVsNothing)} you gain over doing nothing.${ownPickNote}`;
         } else if (aggrEdge <= aggrThreshold) {
-          takeaway = `Go with smoothing. It captures about ${captured}% of the entire benefit — roughly ${moneyCompact(gainVsNothing)} more for your family than doing nothing — in small, low-rate steps that never leave your gentle ${pctBT} bracket. Converting aggressively would add only about ${moneyCompact(aggrEdge)} on top, and only by paying tax up in the higher ${pctAggr} bracket — not worth the bigger, lumpier tax bill. This year, move ${moveThisYear}.`;
+          takeaway = `Go with smoothing. It captures about ${captured}% of the entire benefit — roughly ${moneyCompact(gainVsNothing)} more for your family than doing nothing — in small, low-rate steps that never go past your ${pctBT} bracket. Converting aggressively would add only about ${moneyCompact(aggrEdge)} on top, and only by paying tax up in the higher ${pctAggr} bracket — not worth the bigger, lumpier tax bill. This year, the plan suggests ${moveThisYear}.${ownPickNote}`;
         } else {
-          takeaway = `Both active paths beat doing nothing handily. Smoothing alone already gets your family about ${moneyCompact(gainVsNothing)} more, gently and predictably. Because the rate you'd face later is genuinely high (about ${pctFuture}), converting aggressively could add a further ${moneyCompact(aggrEdge)} on top — but only by paying a much bigger tax bill now, up in the ${pctAggr} bracket. If you have the cash to cover that bill and want to wring out every dollar, aggressive edges ahead; if you'd rather keep it calm, smoothing is still an excellent choice. Either way, start with ${moveThisYear} this year.`;
+          takeaway = `Both active paths beat doing nothing handily. Smoothing alone already gets your family about ${moneyCompact(gainVsNothing)} more, gently and predictably. Because the rate you'd face later is genuinely high (about ${pctFuture}), converting aggressively could add a further ${moneyCompact(aggrEdge)} on top — but only by paying a much bigger tax bill now, up in the ${pctAggr} bracket. If you have the cash to cover that bill and want to wring out every dollar, aggressive edges ahead; if you'd rather keep it calm, smoothing is still an excellent choice. Either way, the plan suggests starting with ${moveThisYear} this year.${ownPickNote}`;
         }
 
         return (
@@ -3666,12 +3690,14 @@ export function GuidedPlan({ onSeeDetails }: { onSeeDetails: () => void }) {
                 {/* Bracket reference: what "a low bracket" actually means, in dollars */}
                 <BracketLadder
                   status={plan.filingStatus}
-                  fillRate={settings.bracketTarget}
+                  fillRate={smoothCapRate}
                   futureRate={compare.none.peakMarginalRate}
                   year={year}
                   ordinaryIncome={plan.tax.ordinaryTaxableIncome}
                   baseOrdinary={planNoConv.tax.ordinaryTaxableIncome}
                   conversion={plan.conversion}
+                  customAmount={settings.useConversions && !!thisYearPick && !thisYearPick.skipped}
+                  trimmedForMedicare={plan.notes.some((n) => n.startsWith("Trimmed the conversion"))}
                 />
 
                 {compare.aggressive.lifetimeIrmaa > compare.smooth.lifetimeIrmaa + 5_000 && (
@@ -4129,6 +4155,8 @@ function BracketLadder({
   ordinaryIncome,
   baseOrdinary: baseOrdinaryProp = 0,
   conversion = 0,
+  customAmount = false,
+  trimmedForMedicare = false,
 }: {
   status: FilingStatus;
   fillRate: number;
@@ -4142,6 +4170,10 @@ function BracketLadder({
   baseOrdinary?: number;
   /** Gross pre-tax rolled over to Roth this year. 0 if no rollover. */
   conversion?: number;
+  /** True when this year's conversion is the user's own amount, not the plan's. */
+  customAmount?: boolean;
+  /** True when the optimizer cut this year's conversion to stay under an IRMAA line. */
+  trimmedForMedicare?: boolean;
 }) {
   const brackets = FILING_CONSTANTS[status].ordinary;
   const fmt = (n: number) => moneyCompact(n);
@@ -4174,15 +4206,25 @@ function BracketLadder({
       pctFull: width ? clampN(slice / width, 0, 1) : null,
       spendPct: width ? clampN(spendSlice / width, 0, 1) : 0,
       rollPct: width ? clampN(rollSlice / width, 0, 1) : 0,
-      isFill: Math.abs(b.rate - fillRate) < 1e-9,
+      isFill: false,
       isFuture: showFuture && Math.abs(b.rate - futureRate) < 1e-9,
     };
   });
   const totalTax = rows.reduce((s, r) => s + r.tax, 0);
   const effective = ordinaryIncome > 0 ? totalTax / ordinaryIncome : 0;
   const topRow = [...rows].reverse().find((r) => r.slice > 0); // highest bracket actually reached
-  const fillBracket = rows.find((r) => r.isFill);
-  const fillTop = fillBracket && fillBracket.upTo !== Infinity ? fillBracket.upTo : ordinaryIncome;
+  // Highlight in green where the conversion actually ENDS this year (or, with no
+  // income to show, the plan's ceiling bracket). Using the ceiling bracket when a
+  // conversion stops short of it highlighted an empty row and mis-described it.
+  const greenRate = hasIncome && hasRollover && topRow ? topRow.rate : fillRate;
+  for (const r of rows) r.isFill = Math.abs(r.rate - greenRate) < 1e-9 && !r.isFuture;
+  const pctOf = (r: number) => Math.round(r * 100);
+  // The bracket the spending/other-income base reaches, and where the conversion ends.
+  const baseRow = rows.find((r) => baseOrdinary > r.from + 0.5 && baseOrdinary <= r.upTo + 0.5) ?? rows[0];
+  const addedTaxable = Math.max(0, ordinaryIncome - baseOrdinary);
+  const endRow = topRow;
+  const endFull = endRow && endRow.upTo !== Infinity && ordinaryIncome >= endRow.upTo - 500;
+  const lowerFull = rows.filter((r) => r.upTo !== Infinity && baseOrdinary >= r.upTo - 0.5).map((r) => `${pctOf(r.rate)}%`);
   const cols = "grid grid-cols-[2.1rem_minmax(0,1fr)_4.75rem_3.5rem_4rem] items-center gap-x-2";
   return (
     <div className="mt-4 rounded-2xl border border-border p-3">
@@ -4250,15 +4292,57 @@ function BracketLadder({
           {hasRollover && <span className="flex items-center gap-1"><span className="inline-block h-2 w-2 rounded-sm bg-gain" /> from the Roth conversion</span>}
         </div>
       )}
-      {hasIncome && hasRollover && fillBracket && (
+      {hasIncome && hasRollover && endRow && (
         <p className="mt-2 rounded-lg bg-gain/[0.06] px-2 py-1.5 text-[11px] leading-relaxed text-foreground/75">
           💡 Your spending &amp; other income add about <strong>{money(baseOrdinary)}</strong> of ordinary taxable income
-          {baseOrdinary > fillBracket.from + 0.5 ? <> — partway up your <strong className="text-gain">{Math.round(fillRate * 100)}%</strong> bracket</> : <>, so your low brackets start nearly empty</>}. The conversion then moves{" "}
-          <strong>{money(conversion)}</strong> to Roth; after your standard deduction that&apos;s about{" "}
-          <strong>{money(Math.max(0, ordinaryIncome - baseOrdinary))}</strong> of taxable income — just enough to fill your{" "}
-          <strong className="text-gain">{Math.round(fillRate * 100)}%</strong> bracket to about its <strong>{fmt(fillTop)}</strong>{" "}
-          top, and it stops there
-          {showFuture ? <>, staying well below the <strong className="text-tax">{Math.round(futureRate * 100)}%</strong> rate your future RMDs would otherwise hit</> : ""}. That&apos;s the whole idea.
+          {baseOrdinary < 0.5 ? (
+            <>, so your brackets start empty</>
+          ) : lowerFull.length > 0 ? (
+            <>
+              {" "}— that fills your {lowerFull.join(" and ")} {lowerFull.length === 1 ? "bracket" : "brackets"}
+              {baseRow && baseOrdinary < baseRow.upTo - 0.5 ? <> and reaches into your {pctOf(baseRow.rate)}%</> : null}
+            </>
+          ) : (
+            <> — part of your {pctOf(baseRow.rate)}% bracket</>
+          )}
+          . The conversion then moves <strong>{money(conversion)}</strong> to Roth, adding about{" "}
+          <strong>{money(addedTaxable)}</strong> of taxable income
+          {addedTaxable > conversion + 500 ? (
+            <> (more than the conversion itself, because extra income also makes more of your Social Security taxable)</>
+          ) : addedTaxable < conversion - 500 ? (
+            <> (less than the conversion itself, because part of it is covered by your unused standard deduction)</>
+          ) : null}
+          {" "}— bringing you to <strong>{money(ordinaryIncome)}</strong>,{" "}
+          {endFull ? (
+            <>which fills your <strong className="text-gain">{pctOf(endRow.rate)}%</strong> bracket to about its {fmt(endRow.upTo)} top</>
+          ) : (
+            <>
+              partway up your <strong className="text-gain">{pctOf(endRow.rate)}%</strong> bracket
+              {endRow.upTo !== Infinity ? <> ({fmt(endRow.from)}–{fmt(endRow.upTo)})</> : null}
+            </>
+          )}
+          {showFuture && endRow.rate < futureRate - 1e-9 ? (
+            <>
+              , still below the <strong className="text-tax">{pctOf(futureRate)}%</strong> rate your future RMDs would
+              otherwise hit
+            </>
+          ) : futureRate > 0 && endRow.rate >= futureRate - 1e-9 ? (
+            <>
+              . That&apos;s at or above the <strong className="text-tax">{pctOf(futureRate)}%</strong> your future RMDs are
+              expected to face, so the top slice costs more now than it&apos;s likely to save later
+            </>
+          ) : null}
+          .
+          {!customAmount && endRow.rate < fillRate - 1e-9 && endRow.upTo !== Infinity && !endFull ? (
+            trimmedForMedicare ? (
+              <>
+                {" "}It stops short of your <strong>{pctOf(fillRate)}%</strong> ceiling this year to stay under a Medicare
+                (IRMAA) surcharge line — the extra premium would cost more than converting the next dollars saves.
+              </>
+            ) : (
+              <> It stops short of your <strong>{pctOf(fillRate)}%</strong> ceiling this year because converting more wouldn&apos;t beat the rate those dollars would face later.</>
+            )
+          ) : null}
         </p>
       )}
       {hasIncome && topRow && (
@@ -4278,8 +4362,9 @@ function BracketLadder({
         </p>
       )}
       <p className="mt-2 text-[11px] leading-relaxed text-foreground/65">
-        Each conversion fills only up to the top of your{" "}
-        <span className="font-semibold text-gain">{Math.round(fillRate * 100)}%</span> bracket
+        {customAmount ? <>You picked this year&apos;s amount yourself. </> : null}
+        The plan&apos;s recommended conversions never go past the top of your{" "}
+        <span className="font-semibold">{Math.round(fillRate * 100)}%</span> bracket
         {showFuture ? (
           <>
             {" "}— we don&apos;t push you into the{" "}

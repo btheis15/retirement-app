@@ -45,15 +45,17 @@ export function detectOpportunities(
     out.push({
       id: "roth-conversion",
       icon: "🔄",
-      title: "Room to convert pre-tax → Roth cheaply",
-      detail: `Your income only fills part of the ${Math.round(
+      title: plan.conversion > 1 ? "Room to convert a bit more pre-tax → Roth" : "Room to convert pre-tax → Roth cheaply",
+      detail: `${
+        plan.conversion > 1 ? `Even after this year's planned ${money(plan.conversion)} conversion, your` : "Your"
+      } taxable income stops ${money(headroom)} short of the top of the ${Math.round(
         bracketTarget * 100,
       )}% bracket. You could convert roughly ${money(
         fillable,
-      )} from a Traditional IRA/401(k) to Roth this year, paying tax now at ${Math.round(
+      )} more from a Traditional IRA/401(k) to Roth this year, paying tax now at rates up to ${Math.round(
         bracketTarget * 100,
       )}% instead of letting it grow and come out later as RMDs — likely taxed at a higher rate once both Social Security and RMDs are flowing. Roth then grows tax-free with no future RMDs.`,
-      impact: `Converts up to ${money(fillable)} at today's ${Math.round(bracketTarget * 100)}% rate`,
+      impact: `Converts up to ${money(fillable)} at rates up to ${Math.round(bracketTarget * 100)}%`,
       tone: "good",
       sources: [SOURCES.rothConversion, SOURCES.rmd, SOURCES.brackets2026],
     });

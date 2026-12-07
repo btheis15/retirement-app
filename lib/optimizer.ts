@@ -647,8 +647,11 @@ export function planYear(household: Household, params: PlanParams): YearPlan {
         const fillTo = Math.min(arbCeiling, comfortCeiling);
         targetOTI = fillTo * ctx.inflationFactor;
         if (conv.capOTI != null) targetOTI = Math.min(targetOTI, conv.capOTI);
-        const reachedBracket = Math.round(Math.min(bracketTarget, conv.futureRate) * 100);
-        label = `filling your low brackets up to about ${reachedBracket}% — staying well below the ${Math.round(
+        // The bracket whose TOP is the fill line (the arbitrage ceiling is the FLOOR of
+        // the future bracket, i.e. the top of the one below it).
+        const filledBracket = [...FILING_CONSTANTS[ctx.filingStatus].ordinary].reverse().find((b) => b.upTo <= fillTo + 1);
+        const reachedBracket = Math.round((filledBracket ? filledBracket.rate : bracketTarget) * 100);
+        label = `filling your ${reachedBracket <= 22 ? "low " : ""}brackets up to about ${reachedBracket}% — staying below the ${Math.round(
           conv.futureRate * 100,
         )}% your future RMDs would otherwise hit`;
       }
@@ -685,6 +688,8 @@ export function planYear(household: Household, params: PlanParams): YearPlan {
             conversion = capped.conversion > 1 ? capped.conversion : 0;
             withConv =
               conversion > 1 ? evaluate(ctx, { ...draws, pretax: draws.pretax + conversion }, true) : finalEval;
+            // The bracket-fill label no longer holds once trimmed — say where it stops.
+            label = `stopping just under the ${capped.cliffLabel.toLowerCase()} Medicare (IRMAA) line`;
             notes.push(
               `Trimmed the conversion by ${money(capped.trimmed)} to sit on the ${capped.cliffLabel.toLowerCase()} Medicare (IRMAA) line — that last slice would have cost more in premiums two years out than it saved in tax.`,
             );
