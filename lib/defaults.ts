@@ -1,5 +1,5 @@
 import { Household, defaultRetirementYear } from "./accounts";
-import { BracketTarget, ConversionTaxSource, StrategyId } from "./optimizer";
+import { BracketTarget, ConversionTaxSource, ConversionTaxPick, StrategyId } from "./optimizer";
 import type { Sex } from "./mortality";
 import type { ReturnChoice } from "./returnOptions";
 
@@ -97,7 +97,7 @@ export interface PlannerSettings {
   /** For conversionTaxSource "accounts": the cash/brokerage account ids the user
    *  allows to pay the conversion tax, in the order to use them. Any account left
    *  out (say, one set aside for the long term) is never touched for it. */
-  conversionTaxAccounts?: string[];
+  conversionTaxAccounts?: ConversionTaxPick[];
   /** The year the user last chose conversionTaxSource for. The choice is made
    *  fresh each year (like the conversion amount): in a new year it still drives
    *  the numbers, but the walkthrough asks again and shows last year's choice. */

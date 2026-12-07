@@ -13,7 +13,7 @@
  */
 
 import { Household } from "./accounts";
-import { BracketTarget, StrategyId, ConversionTaxSource } from "./optimizer";
+import { BracketTarget, StrategyId, ConversionTaxSource, ConversionTaxPick } from "./optimizer";
 import { projectLifetime, ProjectionResult } from "./projection";
 import { fullRetirementAge } from "./socialSecurity";
 import { GoalId } from "./defaults";
@@ -68,7 +68,7 @@ export interface PlanInputs {
   /** How a Roth conversion's tax is paid — the user's choice (see optimizer). */
   conversionTaxSource?: ConversionTaxSource;
   /** With "accounts": which cash/brokerage accounts pay it, in order. */
-  conversionTaxAccounts?: string[];
+  conversionTaxAccounts?: ConversionTaxPick[];
 }
 
 export interface PlanMetrics {

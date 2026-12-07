@@ -71,6 +71,36 @@ for (const { label, hh } of archetypes()) {
       if (f.fromCash + f.brokerageSale > leftAfterSpend + 0.5) fail(`${tag}: paid ${fmt(f.fromCash + f.brokerageSale)} from a taxable bucket with ${fmt(leftAfterSpend)} left`);
     }
   }
+  // A mixed split: $1,000 from the last taxable account, 25% withheld, the rest
+  // from the first. Each conversion year must honor every piece.
+  if (taxable.length >= 1) {
+    const first = taxable[0];
+    const last = taxable[taxable.length - 1];
+    const mix = [
+      { id: last, mode: "amount", value: 1000 },
+      { id: "withhold", mode: "pct", value: 25 },
+      { id: first, mode: "rest", value: 0 },
+    ];
+    const A = toAssumptions({ strategy: "smart", bracketTarget: 0.24, conv: true, convMode: "fillBracket" }, DEFAULT_INPUTS, {
+      conversionTaxSource: "accounts",
+      conversionTaxAccounts: mix,
+    });
+    const p = projectLifetime(hh, A as any);
+    for (const r of p.rows as any[]) {
+      if (r.conversion <= 1) continue;
+      checked++;
+      const f = r.conversionFunding;
+      const tag = `${label} | mixed split | ${r.year}`;
+      const need = f.incomeTax + f.gainTax;
+      const unpenalized = f.withheld - f.penalty; // withheld before the under-59½ gross-up
+      if (unpenalized + 0.5 < Math.min(need, 0.25 * need)) fail(`${tag}: withheld ${fmt(unpenalized)} < 25% of ${fmt(need)}`);
+      const lastPaid = f.byAccount.filter((x: any) => x.id === last).reduce((t: number, x: any) => t + x.amount, 0);
+      if (last !== first && lastPaid > 1000.5) fail(`${tag}: set $1,000 piece paid ${fmt(lastPaid)}`);
+      if (f.byAccount.some((x: any) => x.id !== first && x.id !== last)) fail(`${tag}: paid from an account not in the split`);
+      if (Math.abs(f.fromCash + f.brokerageSale + unpenalized - need) > 0.5 && f.withheld < r.conversion - 0.5)
+        fail(`${tag}: pieces ${fmt(f.fromCash + f.brokerageSale + unpenalized)} ≠ tax ${fmt(need)}`);
+    }
+  }
   // Paying from outside moves more into the Roth than withholding.
   const rothAt = (p: any) => p.rows[Math.min(p.rows.length - 1, 5)].startBalances.roth;
   if (rothAt(byS.outside) + 1 < rothAt(byS.withhold)) fail(`${label}: Roth after 5 yrs smaller paying from outside (${fmt(rothAt(byS.outside))}) than withholding (${fmt(rothAt(byS.withhold))})`);

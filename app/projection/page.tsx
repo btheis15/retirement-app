@@ -62,7 +62,7 @@ export default function ProjectionPage() {
     sp: settings.spendingStrategy,
     dm: settings.dividendMode,
     cts: settings.conversionTaxSource,
-    cta: (settings.conversionTaxAccounts ?? []).join(","),
+    cta: (settings.conversionTaxAccounts ?? []).map((x) => (typeof x === "string" ? x : `${x.id}:${x.mode}:${x.value}`)).join(","),
     cp: settings.conversionPick ?? null,
   });
 

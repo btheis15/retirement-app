@@ -13,7 +13,7 @@
  */
 
 import { Household, bucketOf } from "./accounts";
-import { StrategyId, BracketTarget, ConversionTaxSource } from "./optimizer";
+import { StrategyId, BracketTarget, ConversionTaxSource, ConversionTaxPick } from "./optimizer";
 import { projectLifetime, ProjectionAssumptions, ProjectionResult } from "./projection";
 
 export interface PlanConfig {
@@ -45,7 +45,7 @@ export interface LabAssumptions {
   /** How a Roth conversion's tax is paid — the user's choice (see optimizer). */
   conversionTaxSource?: ConversionTaxSource;
   /** With "accounts": which cash/brokerage accounts pay it, in order. */
-  conversionTaxAccounts?: string[];
+  conversionTaxAccounts?: ConversionTaxPick[];
 }
 
 function toProjAssumptions(base: LabAssumptions, c: PlanConfig): ProjectionAssumptions {

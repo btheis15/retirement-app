@@ -20,8 +20,8 @@ import { spendingSweep } from "@/lib/spendingSweep";
 import { spendImpact } from "@/lib/spendImpact";
 import { dividendBreakdown, dividendIncomeTrajectory } from "@/lib/dividends";
 import { AnimatedNumber, FanChart } from "@/components/charts";
-import { planYear, STRATEGY_META, ConversionTaxSource, taxableLeftAfterDraw } from "@/lib/optimizer";
-import { TAX_SOURCE_META, conversionSteps, fundingSummary } from "@/lib/conversionTaxText";
+import { planYear, STRATEGY_META, ConversionTaxSource, ConversionTaxPick, WITHHOLD_PICK, normalizeTaxPicks, taxableLeftAfterDraw } from "@/lib/optimizer";
+import { TAX_SOURCE_META, conversionSteps, fundingSummary, describePicks } from "@/lib/conversionTaxText";
 import { buildChecklist } from "@/lib/checklist";
 import { ltcgZeroCeiling, arbitrageCeiling, ordinaryBracketCeiling } from "@/lib/tax/engine";
 import { FILING_CONSTANTS, FilingStatus } from "@/lib/tax/constants";
@@ -814,11 +814,11 @@ export function GuidedPlan({ onSeeDetails }: { onSeeDetails: () => void }) {
         .sort((a, b) => (a.kind === "cash" ? 0 : 1) - (b.kind === "cash" ? 0 : 1)),
     [household.accounts],
   );
-  const taxAccountsList = useMemo(() => {
-    const ids = new Set(taxPayableAccounts.map((a) => a.id));
+  const taxAccountsList = useMemo((): ConversionTaxPick[] => {
+    const ids = new Set([...taxPayableAccounts.map((a) => a.id), WITHHOLD_PICK]);
     return settings.conversionTaxAccounts
-      ? settings.conversionTaxAccounts.filter((id) => ids.has(id))
-      : taxPayableAccounts.map((a) => a.id);
+      ? normalizeTaxPicks(settings.conversionTaxAccounts).filter((p) => ids.has(p.id))
+      : taxPayableAccounts.map((a) => ({ id: a.id, mode: "rest" as const, value: 0 }));
   }, [settings.conversionTaxAccounts, taxPayableAccounts]);
   // The tax-payment step: THIS year's conversion paid each of the three ways
   // (where every dollar comes from, what lands in the Roth), so the options show
@@ -3187,7 +3187,9 @@ export function GuidedPlan({ onSeeDetails }: { onSeeDetails: () => void }) {
         const edge = keeps(ranked[0]) - keeps(ranked[1]);
         // Later years where the choice can't hold (savings / brokerage ran out).
         const shortYears = (s: ConversionTaxSource) =>
-          s === "withhold" ? [] : taxSourceLife[s].rows.filter((r) => r.conversion > 1 && (r.conversionFunding?.withheld ?? 0) > 0.5);
+          s === "withhold" || (s === "accounts" && taxAccountsList.some((p) => p.id === WITHHOLD_PICK))
+            ? []
+            : taxSourceLife[s].rows.filter((r) => r.conversion > 1 && (r.conversionFunding?.withheld ?? 0) > 0.5);
         const convYears = taxSourceLife[chosen].rows.filter((r) => r.conversion > 1).length;
         const base = split("outside");
         const why: Record<ConversionTaxSource, string> = {
@@ -3203,64 +3205,163 @@ export function GuidedPlan({ onSeeDetails }: { onSeeDetails: () => void }) {
         // The account picker (only for "From accounts you pick"): which cash and
         // brokerage accounts may pay, in order. Unchecked = off-limits.
         const availAfterSpend = taxableLeftAfterDraw(household.accounts, plan.withdrawals.taxable);
-        const setPicks = (ids: string[]) =>
-          updateSettings({ conversionTaxAccounts: ids, conversionTaxSource: "accounts", conversionTaxSourceYear: year });
+        const setPicks = (next: ConversionTaxPick[]) =>
+          updateSettings({ conversionTaxAccounts: next, conversionTaxSource: "accounts", conversionTaxSourceYear: year });
+        const pickIdx = (id: string) => taxAccountsList.findIndex((p) => p.id === id);
+        const updatePick = (id: string, patch: Partial<ConversionTaxPick>) =>
+          setPicks(taxAccountsList.map((p) => (p.id === id ? { ...p, ...patch } : p)));
+        // Rows: picked pieces in order, then the unpicked accounts, then withholding
+        // (if it isn't a piece yet).
+        const rowIds = [
+          ...taxAccountsList.map((p) => p.id),
+          ...taxPayableAccounts.filter((a) => pickIdx(a.id) < 0).map((a) => a.id),
+          ...(pickIdx(WITHHOLD_PICK) < 0 ? [WITHHOLD_PICK] : []),
+        ];
+        // This year's check of the split: what each set piece asked for vs. got.
+        const mine = split("accounts").f;
+        const need = mine ? mine.incomeTax + mine.gainTax : 0;
+        const setTotal = taxAccountsList
+          .filter((p) => p.mode !== "rest")
+          .reduce((t, p) => t + (p.mode === "pct" ? (need * p.value) / 100 : p.value), 0);
+        const shortPieces = taxAccountsList
+          .filter((p) => p.mode !== "rest" && p.id !== WITHHOLD_PICK)
+          .map((p) => {
+            const asked = Math.min(p.mode === "pct" ? (need * p.value) / 100 : p.value, need);
+            const got = mine?.byAccount.find((x) => x.id === p.id)?.amount ?? 0;
+            return { p, asked, got };
+          })
+          .filter((x) => x.asked - x.got > 1 && setTotal <= need + 1);
         const picker = (
           <div className="mt-2 rounded-2xl border border-primary/30 bg-primary/[0.03] p-3">
-            <div className="text-[12.5px] font-semibold">Which accounts may pay this tax, and in what order?</div>
+            <div className="text-[12.5px] font-semibold">Split it your way</div>
             <p className="mt-0.5 text-[11.5px] leading-snug text-foreground/65">
-              Check the accounts that may be used; uncheck any that are off-limits (say, money set aside for the long term).
-              The tax comes from the first checked account, then the next, and so on. Whatever they can&apos;t cover is
+              Check each place the tax may come from, and say how much: a set <strong>$ amount</strong>, a{" "}
+              <strong>% of the tax</strong>, or <strong>the rest</strong>{" "}(whatever&apos;s still owed, in the order
+              shown). Set amounts and percents are paid first. Unchecked accounts are off-limits. Anything left over is
               withheld from the conversion.
             </p>
-            {taxPayableAccounts.length === 0 ? (
-              <p className="mt-2 text-[12px] text-foreground/70">You have no savings or brokerage accounts, so the tax would be withheld.</p>
-            ) : (
-              <ul className="mt-2 space-y-1.5">
-                {[...taxAccountsList.map((id) => taxPayableAccounts.find((a) => a.id === id)!), ...taxPayableAccounts.filter((a) => !taxAccountsList.includes(a.id))].map((a) => {
-                  const on = taxAccountsList.includes(a.id);
-                  const i = taxAccountsList.indexOf(a.id);
-                  const gainPct = a.kind !== "cash" && a.balance > 0 ? Math.max(0, a.balance - (a.costBasis ?? a.balance)) / a.balance : 0;
-                  const move = (d: -1 | 1) => {
-                    const next = [...taxAccountsList];
-                    const j = i + d;
-                    if (j < 0 || j >= next.length) return;
-                    [next[i], next[j]] = [next[j], next[i]];
-                    setPicks(next);
-                  };
-                  return (
-                    <li key={a.id} className={`flex items-center gap-2 rounded-xl border px-2.5 py-2 ${on ? "border-border bg-card" : "border-dashed border-border/70 opacity-75"}`}>
+            <ul className="mt-2 space-y-1.5">
+              {rowIds.map((id) => {
+                const isW = id === WITHHOLD_PICK;
+                const a = isW ? null : taxPayableAccounts.find((x) => x.id === id)!;
+                const i = pickIdx(id);
+                const p = i >= 0 ? taxAccountsList[i] : null;
+                const on = !!p;
+                const avail = a ? (availAfterSpend.get(a.id) ?? a.balance) : 0;
+                const gainPct = a && a.kind !== "cash" && a.balance > 0 ? Math.max(0, a.balance - (a.costBasis ?? a.balance)) / a.balance : 0;
+                const move = (d: -1 | 1) => {
+                  const next = [...taxAccountsList];
+                  const j = i + d;
+                  if (j < 0 || j >= next.length) return;
+                  [next[i], next[j]] = [next[j], next[i]];
+                  setPicks(next);
+                };
+                return (
+                  <li key={id} className={`rounded-xl border px-2.5 py-2 ${on ? "border-border bg-card" : "border-dashed border-border/70 opacity-75"}`}>
+                    <div className="flex items-center gap-2">
                       <input
                         type="checkbox"
                         checked={on}
-                        onChange={() => setPicks(on ? taxAccountsList.filter((x) => x !== a.id) : [...taxAccountsList, a.id])}
+                        onChange={() =>
+                          setPicks(on ? taxAccountsList.filter((x) => x.id !== id) : [...taxAccountsList, { id, mode: "rest", value: 0 }])
+                        }
                         className="h-4 w-4 shrink-0 accent-[var(--color-primary)]"
-                        aria-label={`Use ${a.label} to pay the conversion tax`}
+                        aria-label={isW ? "Withhold part of the tax from the conversion" : `Use ${a!.label} to pay the conversion tax`}
                       />
                       <span className="min-w-0 flex-1 text-[12.5px] leading-snug">
                         {on && <span className="mr-1 font-semibold text-primary">{i + 1}.</span>}
-                        <span className="font-medium">{a.label || ACCOUNT_KIND_META[a.kind].label}</span>
+                        <span className="font-medium">{isW ? "Withhold from the conversion" : a!.label || ACCOUNT_KIND_META[a!.kind].label}</span>
                         <span className="block text-[10.5px] text-foreground/60">
-                          {money(availAfterSpend.get(a.id) ?? a.balance)}{" "}left after this year&apos;s spending
-                          {Math.abs((availAfterSpend.get(a.id) ?? a.balance) - a.balance) > 1 ? ` (of ${money(a.balance)})` : ""} ·{" "}
-                          {a.kind === "cash" ? "cash (no tax to use it)" : `brokerage · about ${Math.round(gainPct * 100)}% of it is gain, taxed when sold`}
-                          {on ? "" : " · off-limits"}
+                          {isW ? (
+                            <>The custodian sends it to the IRS; that part doesn&apos;t reach the Roth{plan.selfAge <= 59 ? " (and adds a 10% penalty under 59½)" : ""}.</>
+                          ) : (
+                            <>
+                              {money(avail)}{" "}left after this year&apos;s spending
+                              {Math.abs(avail - a!.balance) > 1 ? ` (of ${money(a!.balance)})` : ""} ·{" "}
+                              {a!.kind === "cash" ? "cash (no tax to use it)" : `brokerage · about ${Math.round(gainPct * 100)}% of it is gain, taxed when sold`}
+                              {on ? "" : " · off-limits"}
+                            </>
+                          )}
                         </span>
                       </span>
                       {on && taxAccountsList.length > 1 && (
                         <span className="flex shrink-0 gap-1">
-                          <button onClick={() => move(-1)} disabled={i === 0} className="press rounded-md border border-border px-1.5 text-[12px] disabled:opacity-30" aria-label="Use earlier">↑</button>
-                          <button onClick={() => move(1)} disabled={i === taxAccountsList.length - 1} className="press rounded-md border border-border px-1.5 text-[12px] disabled:opacity-30" aria-label="Use later">↓</button>
+                          <button onClick={() => move(-1)} disabled={i === 0} className="press rounded-md border border-border px-1.5 text-[12px] disabled:opacity-30" aria-label="Move up">↑</button>
+                          <button onClick={() => move(1)} disabled={i === taxAccountsList.length - 1} className="press rounded-md border border-border px-1.5 text-[12px] disabled:opacity-30" aria-label="Move down">↓</button>
                         </span>
                       )}
-                    </li>
-                  );
-                })}
-              </ul>
+                    </div>
+                    {p && (
+                      <div className="mt-1.5 flex flex-wrap items-center gap-1.5 pl-6">
+                        {(["rest", "amount", "pct"] as const).map((m) => (
+                          <button
+                            key={m}
+                            onClick={() =>
+                              updatePick(id, {
+                                mode: m,
+                                value: m === p.mode ? p.value : m === "pct" ? 50 : m === "amount" ? Math.max(100, Math.round(Math.min(need / 2, avail || need / 2) / 100) * 100) : 0,
+                              })
+                            }
+                            className={`press rounded-full border px-2.5 py-0.5 text-[11.5px] font-semibold ${
+                              p.mode === m ? "border-primary bg-primary text-white" : "border-border text-foreground/70"
+                            }`}
+                          >
+                            {m === "rest" ? "The rest" : m === "amount" ? "$ amount" : "% of tax"}
+                          </button>
+                        ))}
+                        {p.mode !== "rest" && (
+                          <label className="flex items-center gap-1 text-[12px]">
+                            {p.mode === "amount" && <span className="text-foreground/60">$</span>}
+                            <input
+                              key={`${id}-${p.mode}-${p.value}`}
+                              type="number"
+                              inputMode="numeric"
+                              min={0}
+                              max={p.mode === "pct" ? 100 : undefined}
+                              step={p.mode === "pct" ? 5 : 100}
+                              defaultValue={p.value}
+                              onBlur={(e) => {
+                                const v = Math.max(0, Math.min(p.mode === "pct" ? 100 : 1e9, Math.round(Number(e.target.value) || 0)));
+                                if (v !== p.value) updatePick(id, { value: v });
+                              }}
+                              onKeyDown={(e) => {
+                                if (e.key === "Enter") (e.target as HTMLInputElement).blur();
+                              }}
+                              className="tabular w-24 rounded-lg border border-border bg-transparent px-2 py-0.5"
+                              aria-label={p.mode === "pct" ? "Percent of the tax" : "Dollar amount"}
+                            />
+                            {p.mode === "pct" && <span className="text-foreground/60">% {need > 0 ? `≈ ${money((need * p.value) / 100)}` : ""}</span>}
+                          </label>
+                        )}
+                      </div>
+                    )}
+                  </li>
+                );
+              })}
+            </ul>
+            {mine && (
+              <div className="mt-2 space-y-1 text-[11px] leading-snug text-foreground/70">
+                <p>
+                  <strong>Your split, as applied:</strong> {describePicks(taxAccountsList, household.accounts)}.
+                </p>
+                {setTotal > need + 1 && (
+                  <p className="text-tax">
+                    Your set amounts and percents add up to {money(setTotal)}, more than this year&apos;s {money(need)} of
+                    tax, so the pieces lower in the list are trimmed.
+                  </p>
+                )}
+                {shortPieces.map(({ p, asked, got }) => (
+                  <p key={p.id} className="text-tax">
+                    {household.accounts.find((x) => x.id === p.id)?.label} only has {money(got)} available for its{" "}
+                    {money(asked)} share this year; the rest goes to your &ldquo;rest&rdquo; picks, or is withheld.
+                  </p>
+                ))}
+              </div>
             )}
             <p className="mt-2 text-[10.5px] leading-snug text-foreground/60">
               Retirement accounts aren&apos;t listed: paying from a Roth gives up tax-free growth, and taking it from a
-              pre-tax account is the same as withholding (the &ldquo;Withhold&rdquo; option).
+              pre-tax account is the same as withholding. Set dollar amounts apply in every year the plan converts;
+              percents scale with each year&apos;s tax.
             </p>
           </div>
         );
@@ -3405,9 +3506,9 @@ export function GuidedPlan({ onSeeDetails }: { onSeeDetails: () => void }) {
                             {money(f.toRoth)} <span className="font-normal text-foreground/60">of {money(amount)}</span>
                           </span>
                         </div>
-                        {s !== "withhold" && f.withheld > 0.5 && (
+                        {s !== "withhold" && f.withheld > 0.5 && !(s === "accounts" && taxAccountsList.some((p) => p.id === WITHHOLD_PICK)) && (
                           <p className="mt-1 text-[10.5px] leading-snug text-foreground/65">
-                            {s === "cash" ? "Your cash savings can't cover all of it" : "Your savings and brokerage can't cover all of it"}, so the rest is withheld.
+                            {s === "cash" ? "Your cash savings can't cover all of it" : s === "accounts" ? "Your picks don't cover all of it" : "Your savings and brokerage can't cover all of it"}, so the rest is withheld.
                           </p>
                         )}
                         {s === "withhold" && f.withheld > 0.5 && (

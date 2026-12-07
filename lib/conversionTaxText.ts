@@ -7,7 +7,7 @@
  */
 
 import { money } from "./format";
-import { ConversionFunding, ConversionTaxSource } from "./optimizer";
+import { ConversionFunding, ConversionTaxPick, ConversionTaxSource, WITHHOLD_PICK } from "./optimizer";
 
 export const TAX_SOURCE_META: Record<ConversionTaxSource, { label: string; short: string; phrase: string; how: string }> = {
   outside: {
@@ -23,10 +23,10 @@ export const TAX_SOURCE_META: Record<ConversionTaxSource, { label: string; short
     how: "The tax comes from your cash savings (checking, savings, money market, CDs). Your investments are never sold for it. Once savings run out, the rest is withheld from the conversion.",
   },
   accounts: {
-    label: "From accounts you pick",
-    short: "accounts you picked",
-    phrase: "paying it from the accounts you picked",
-    how: "You pick exactly which savings and brokerage accounts may pay it, and in what order. Accounts you leave out are never touched for this tax. Whatever your picks can't cover is withheld from the conversion.",
+    label: "Your own split",
+    short: "your own split",
+    phrase: "your own split across the accounts you picked",
+    how: "You decide exactly where it comes from: a set dollar amount or a percent from any savings or brokerage account, part withheld if you like, and the rest from the accounts you pick, in your order. Accounts you leave out are never touched for this tax. Anything your picks don't cover is withheld from the conversion.",
   },
   withhold: {
     label: "Withhold it from the conversion",
@@ -71,7 +71,7 @@ export function conversionSteps(conversion: number, f: ConversionFunding | null)
       `Pay ${money(outside)} to the IRS (${accountList(f, "cash") ? `${accountList(f, "cash")}${f.brokerageSale > 0.5 ? ", plus the sale proceeds" : ""}` : "the sale proceeds"}) as an estimated tax payment (IRS Direct Pay or Form 1040-ES), by the next quarterly due date after you convert: Apr 15, Jun 15, Sep 15 or Jan 15.`,
     );
   if (f.source === "accounts" && f.withheld > 0.5)
-    steps.push(`The accounts you picked can't cover all of it, so the rest (${money(f.withheld)}) is withheld from the conversion.`);
+    steps.push(`Per your split, ${money(f.withheld)} of the tax is withheld from the conversion (that includes anything your picked accounts couldn't cover).`);
   const pen = penaltyLine(f);
   if (pen) steps.push(pen);
   return steps;
@@ -91,8 +91,21 @@ export function fundingSummary(conversion: number, f: ConversionFunding | null, 
 /** Why the choice didn't fully hold this year (savings or brokerage ran out). */
 export function fundingShortfallNote(f: ConversionFunding | null): string | null {
   if (!f || f.withheld <= 0.5 || f.source === "withhold") return null;
-  if (f.source === "accounts") return `The accounts you picked can't cover all of it this year, so ${money(f.withheld)} is withheld from the conversion.`;
+  if (f.source === "accounts") return `Per your split, ${money(f.withheld)} is withheld from the conversion this year.`;
   return f.source === "cash"
     ? `Your cash savings can't cover all of it this year, so ${money(f.withheld)} is withheld from the conversion.`
     : `Your savings and brokerage can't cover all of it this year, so ${money(f.withheld)} is withheld from the conversion.`;
+}
+
+/** The user's own split in words, in the order it's applied:
+ *  "$1,000 from Savings, 25% withheld, the rest from Brokerage". */
+export function describePicks(picks: ConversionTaxPick[], accounts: { id: string; label: string }[]): string {
+  const name = (id: string) => (id === WITHHOLD_PICK ? "withheld from the conversion" : `from ${accounts.find((a) => a.id === id)?.label ?? "an account"}`);
+  const fixed = picks.filter((p) => p.mode !== "rest");
+  const rest = picks.filter((p) => p.mode === "rest");
+  const parts = [
+    ...fixed.map((p) => `${p.mode === "pct" ? `${p.value}%` : money(p.value)} ${name(p.id)}`),
+    ...rest.map((p, i) => `${i === 0 ? "the rest" : "then"} ${name(p.id)}`),
+  ];
+  return parts.length ? parts.join(", ") : "nothing picked, so all of it is withheld";
 }

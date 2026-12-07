@@ -38,7 +38,8 @@ import { MonteCarloResult } from "@/lib/monteCarlo";
 import { computeMonteCarlo } from "@/lib/mcClient";
 import { returnModel } from "@/lib/returns";
 import { money, moneyCompact, percent, oddsText } from "@/lib/format";
-import { TAX_SOURCE_META, fundingSummary, accountList } from "@/lib/conversionTaxText";
+import { TAX_SOURCE_META, fundingSummary, accountList, describePicks } from "@/lib/conversionTaxText";
+import { normalizeTaxPicks } from "@/lib/optimizer";
 import { HEX } from "@/lib/palette";
 import { SOURCES } from "@/lib/sources";
 import { AdjustSheet } from "@/components/AdjustSheet";
@@ -1306,7 +1307,7 @@ function GoalAndRecommendation() {
     cua: recWindow,
     dm: settings.dividendMode,
     cts: settings.conversionTaxSource,
-    cta: (settings.conversionTaxAccounts ?? []).join(","),
+    cta: (settings.conversionTaxAccounts ?? []).map((x) => (typeof x === "string" ? x : `${x.id}:${x.mode}:${x.value}`)).join(","),
     sm: settings.survivorModel,
     fda: settings.firstDeathAge,
     htr: settings.heirTaxRate,
@@ -1695,12 +1696,8 @@ function RolloverPlanCard({ conv }: { conv: ConversionImpact }) {
                   {TAX_SOURCE_META[settings.conversionTaxSource].how}
                   {settings.conversionTaxSource === "accounts" && (
                     <>
-                      {" "}Your accounts, in order:{" "}
-                      {(settings.conversionTaxAccounts ?? [])
-                        .map((id) => household.accounts.find((a) => a.id === id)?.label)
-                        .filter(Boolean)
-                        .join(" → ") || "none picked (all of it is withheld)"}
-                      .
+                      {" "}Your split:{" "}
+                      {describePicks(normalizeTaxPicks(settings.conversionTaxAccounts), household.accounts)}.
                     </>
                   )}
                 </div>

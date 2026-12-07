@@ -11,7 +11,7 @@
  */
 
 import { Account, Household, bucketOf } from "./accounts";
-import { planYear, StrategyId, BracketTarget, YearPlan, ConversionTaxSource, ConversionFunding } from "./optimizer";
+import { planYear, StrategyId, BracketTarget, YearPlan, ConversionTaxSource, ConversionTaxPick, ConversionFunding } from "./optimizer";
 import { adjustedAnnualBenefit, fullRetirementAge, earningsTestEndYear, arfAdjustedClaimAge } from "./socialSecurity";
 import { dividendBreakdown, bucketGrowthFactor } from "./dividends";
 
@@ -69,7 +69,7 @@ export interface ProjectionAssumptions {
    *  default), savings only ("cash"), or withheld from the conversion. */
   conversionTaxSource?: ConversionTaxSource;
   /** With "accounts": which cash/brokerage accounts pay it, in order. */
-  conversionTaxAccounts?: string[];
+  conversionTaxAccounts?: ConversionTaxPick[];
 }
 
 export interface ProjectionRow {

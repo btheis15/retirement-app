@@ -329,7 +329,7 @@ export interface PlanParams {
   /** With conversionTaxSource "accounts": the cash/brokerage account ids the user
    *  allows to pay it, in the order to use them. Accounts not listed are never
    *  touched; whatever these can't cover is withheld from the conversion. */
-  conversionTaxAccounts?: string[];
+  conversionTaxAccounts?: ConversionTaxPick[];
 }
 
 /**
@@ -345,6 +345,23 @@ export interface PlanParams {
  * additional tax, which is withheld too.
  */
 export type ConversionTaxSource = "outside" | "cash" | "withhold" | "accounts";
+
+/** One piece of the user's own split of a conversion's tax: an account (or
+ *  WITHHOLD_PICK = withholding from the conversion) paying a set dollar amount,
+ *  a percent of the tax, or "rest" (whatever's still owed, in list order). Set
+ *  amounts and percents are taken first, then the "rest" pieces. */
+export interface ConversionTaxPick {
+  id: string;
+  mode: "rest" | "pct" | "amount";
+  /** Dollars (mode "amount") or percent 0–100 (mode "pct"). */
+  value: number;
+}
+export const WITHHOLD_PICK = "withhold";
+
+/** Accept older saved lists (plain account ids) as "rest" picks. */
+export function normalizeTaxPicks(list: (string | ConversionTaxPick)[] | undefined | null): ConversionTaxPick[] {
+  return (list ?? []).map((x) => (typeof x === "string" ? { id: x, mode: "rest" as const, value: 0 } : x));
+}
 
 /** One account's part in paying a conversion's tax. */
 export interface ConversionTaxPayment {
@@ -826,14 +843,41 @@ export function planYear(household: Household, params: PlanParams): YearPlan {
         ? []
         : source === "cash"
           ? cashAccts.map((a) => [a])
-          : source === "accounts"
-            ? (params.conversionTaxAccounts ?? [])
-                .map((id) => taxableAccts.find((a) => a.id === id))
-                .filter((a): a is Account => !!a)
-                .map((a) => [a])
-            : [...cashAccts.map((a) => [a]), brokerageAccts];
+          : [...cashAccts.map((a) => [a]), brokerageAccts];
+    // The user's own split ("accounts"): set amounts and percents first, in list
+    // order, then the "rest" pieces in order. A withholding piece reserves its
+    // share for withholding; an account pays at most what it has left.
+    const picks = normalizeTaxPicks(params.conversionTaxAccounts).filter(
+      (p) => p.id === WITHHOLD_PICK || taxableAccts.some((a) => a.id === p.id),
+    );
+    const allocatePicks = (need: number) => {
+      const takes: { a: Account; amount: number }[] = [];
+      let rem = need;
+      const used = new Map<string, number>();
+      const pay = (p: ConversionTaxPick, target: number) => {
+        const t = Math.min(Math.max(0, target), rem);
+        if (t <= 0.005) return;
+        if (p.id === WITHHOLD_PICK) {
+          rem -= t; // left unpaid here → withheld below
+          return;
+        }
+        const a = taxableAccts.find((x) => x.id === p.id)!;
+        const cap = Math.max(0, (left.get(a.id) ?? 0) - (used.get(a.id) ?? 0));
+        const amt = Math.min(cap, t);
+        if (amt <= 0.005) return;
+        used.set(a.id, (used.get(a.id) ?? 0) + amt);
+        const prev = takes.find((x) => x.a.id === a.id);
+        if (prev) prev.amount += amt;
+        else takes.push({ a, amount: amt });
+        rem -= amt;
+      };
+      for (const p of picks) if (p.mode !== "rest") pay(p, p.mode === "pct" ? (need * p.value) / 100 : p.value);
+      for (const p of picks) if (p.mode === "rest") pay(p, rem);
+      return takes;
+    };
     // Allocate `need` across the groups; returns each account's take.
     const allocate = (need: number) => {
+      if (source === "accounts") return allocatePicks(need);
       const takes: { a: Account; amount: number }[] = [];
       let rem = need;
       for (const g of groups) {

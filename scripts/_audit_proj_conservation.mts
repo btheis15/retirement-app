@@ -268,6 +268,7 @@ for (const { label, hh } of archetypes()) {
   // "accounts": only the LAST taxable account, so the others must stay untouched.
   const taxableIds = hh.accounts.filter((a: any) => bucketOf(a.kind) === "taxable").map((a: any) => a.id);
   cases.push({ label: `${label} | smart | fillBracket conv | tax from picked account`, hh, cfg: { strategy: "smart", bracketTarget: 0.22, conv: true, convMode: "fillBracket" }, over: { conversionTaxSource: "accounts", conversionTaxAccounts: taxableIds.slice(-1) } });
+  cases.push({ label: `${label} | smart | fillBracket conv | mixed split`, hh, cfg: { strategy: "smart", bracketTarget: 0.22, conv: true, convMode: "fillBracket" }, over: { conversionTaxSource: "accounts", conversionTaxAccounts: [{ id: taxableIds[taxableIds.length - 1], mode: "amount", value: 1000 }, { id: "withhold", mode: "pct", value: 25 }, { id: taxableIds[0], mode: "rest", value: 0 }] } });
   for (const src of ["cash", "withhold"]) {
     cases.push({ label: `${label} | smart | fillBracket conv | tax ${src}`, hh, cfg: { strategy: "smart", bracketTarget: 0.22, conv: true, convMode: "fillBracket" }, over: { conversionTaxSource: src } });
   }
