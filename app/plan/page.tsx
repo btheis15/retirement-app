@@ -40,6 +40,7 @@ import { money, moneyCompact, percent, oddsText } from "@/lib/format";
 import { HEX } from "@/lib/palette";
 import { SOURCES } from "@/lib/sources";
 import { AdjustSheet } from "@/components/AdjustSheet";
+import { YearCheckIn, lastCheckInYear } from "@/components/YearCheckIn";
 
 const STRATEGIES: StrategyId[] = ["smart", "conventional", "proportional"];
 const BRACKETS: BracketTarget[] = [0.12, 0.22, 0.24, 0.32];
@@ -62,6 +63,11 @@ export default function PlanPage() {
   // entered balances (accounts without ticker holdings) haven't been touched in
   // 6+ months. Ticker holdings reprice automatically and don't go stale.
   const planIsFromLastYear = meta.touchedAt != null && new Date(meta.touchedAt).getFullYear() < year;
+  // The yearly check-in: once the calendar passes the last year the user
+  // confirmed (or set up) the plan, the Plan tab opens with a new-year event to
+  // keep the plan or customize it.
+  const checkedInYear = lastCheckInYear(settings.checkInYear, settings.walkthroughDone?.own);
+  const checkInDue = mode === "own" && checkedInYear != null && checkedInYear < year;
   const hasManualBalances = household.accounts.some((a) => !a.holdings || a.holdings.length === 0);
   const balancesAreStale =
     hasManualBalances && meta.balancesAt != null && Date.now() - meta.balancesAt > 183 * 24 * 3600 * 1000;
@@ -78,6 +84,11 @@ export default function PlanPage() {
   // Active lifetime plan (respects the conversion mode) — its first row is this year.
   const activeProj = useMemo(() => projectLifetime(household, activeAssumptions(settings)), [household, settings]);
   const thisYearConversion = activeProj.rows[0]?.conversion ?? 0;
+  const pretaxShareForCheckIn = useMemo(() => {
+    const total = household.accounts.reduce((t, a) => t + a.balance, 0);
+    const pre = household.accounts.filter((a) => bucketOf(a.kind) === "pretax").reduce((t, a) => t + a.balance, 0);
+    return total > 0 ? pre / total : 0;
+  }, [household]);
   // The year's FULL tax bill includes the Roth conversion's tax — quoting only
   // the spending tax next to a step list that orders a six-figure conversion
   // understated the set-aside by ~an order of magnitude.
@@ -272,7 +283,23 @@ export default function PlanPage() {
       {/* ---------- The plan ages: nudge when the calendar rolled or balances
            went stale. One banner at a time; new-tax-year wins (it has a real
            deadline behind it — new constants, a re-sized conversion). ---------- */}
-      {mode === "own" && planIsFromLastYear && (
+      {checkInDue && (
+        <YearCheckIn
+          year={year}
+          lastYear={checkedInYear!}
+          spending={plan.spendingTarget}
+          conversion={thisYearConversion}
+          conversionsOn={settings.useConversions}
+          showConversion={pretaxShareForCheckIn > 0.2}
+          rmd={plan.rmd}
+          balancesAt={meta.balancesAt}
+          onKeep={() => {
+            updateSettings({ checkInYear: year });
+            markReviewed();
+          }}
+        />
+      )}
+      {mode === "own" && !checkInDue && planIsFromLastYear && (
         <Callout tone="info" icon="🗓️" title={`New tax year — re-check your ${year} plan`} className="mt-3">
           The numbers on this page already use {year} rules, but your decisions (spending, this year&apos;s conversion,
           claim ages) were last confirmed in {new Date(meta.touchedAt!).getFullYear()}. Two minutes in the{" "}
@@ -302,7 +329,7 @@ export default function PlanPage() {
           The pace tracker below shows where you should be by today.
         </Callout>
       )}
-      {mode === "own" && !planIsFromLastYear && balancesAreStale && (
+      {mode === "own" && !checkInDue && !planIsFromLastYear && balancesAreStale && (
         <Callout tone="info" icon="🔄" title="Your balances may be out of date" className="mt-3">
           Account balances were last updated{" "}
           {new Date(meta.balancesAt!).toLocaleDateString(undefined, { month: "long", year: "numeric" })}. Holdings with

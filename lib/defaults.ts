@@ -61,6 +61,10 @@ export interface PlannerSettings {
    *  and the plan goes back to its recommendation until the user chooses again.
    *  Other years follow `convertMode`. Optional so old saves load as-is. */
   conversionPick?: ConversionPick | null;
+  /** The last calendar year the user finished the yearly check-in on the Plan
+   *  tab (kept the plan, or customized and then kept it). When the calendar
+   *  passes it, the check-in comes back. Optional so old saves load as-is. */
+  checkInYear?: number;
   /** Model the surviving-spouse years (widow's penalty). On by default. */
   survivorModel: boolean;
   /** Age of the OLDER spouse at the (assumed) first death. */

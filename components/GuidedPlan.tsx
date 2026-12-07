@@ -3838,6 +3838,13 @@ export function GuidedPlan({ onSeeDetails }: { onSeeDetails: () => void }) {
     updateSettings({ walkthroughDone: { ...settings.walkthroughDone, [mode]: Date.now() } });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [current.key, mode]);
+  // Walking through to the end again in a new year counts as that year's check-in
+  // (the Plan tab's "Walk through everything again" path).
+  useEffect(() => {
+    if (current.key !== "done" || mode !== "own" || !settings.walkthroughDone?.own) return;
+    if ((settings.checkInYear ?? 0) < year) updateSettings({ checkInYear: year });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [current.key, mode]);
 
   // Deep-link entry: another page (Plan/Forecast "Adjust →") can open the
   // walkthrough at a specific step via `/?step=<key>`. Seed once on mount, by KEY
