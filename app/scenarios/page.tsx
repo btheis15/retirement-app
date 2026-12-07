@@ -82,6 +82,7 @@ export default function ScenariosPage() {
       bracketTarget: recommended.bracketTarget,
       useConversions: recommended.useConversions,
       convertMode: recommended.convertMode,
+      conversionAmount: null,
       convertUntilAge: rec.chosenConvertUntilAge,
       planCustomized: false,
     });
@@ -237,6 +238,7 @@ export default function ScenariosPage() {
                     bracketTarget: p.config.bracketTarget,
                     useConversions: p.config.useConversions,
                     convertMode: p.config.convertMode,
+                    conversionAmount: null,
                     planCustomized: true,
                   })
                 }

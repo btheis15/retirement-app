@@ -55,6 +55,10 @@ export interface PlannerSettings {
   convertMode: "recommended" | "fillBracket";
   /** Convert pre-tax → Roth each year through this (self) age. */
   convertUntilAge: number;
+  /** A custom dollar amount to convert THIS year (the user's own pick on the
+   *  conversion step). null/undefined = use the plan's recommended amount.
+   *  Later years still follow `convertMode`. Optional so old saves load as-is. */
+  conversionAmount?: number | null;
   /** Model the surviving-spouse years (widow's penalty). On by default. */
   survivorModel: boolean;
   /** Age of the OLDER spouse at the (assumed) first death. */
@@ -93,6 +97,15 @@ export interface PlannerSettings {
    *  mode, the app opens on the Plan tab and the Setup tab shows a summary of
    *  answers instead of restarting the questions. Optional so old saves load. */
   walkthroughDone?: Partial<Record<"demo" | "own", number>>;
+}
+
+/** The projection's `convert` assumption from settings (null = conversions off). */
+export function convertFromSettings(
+  s: PlannerSettings,
+): { untilAge: number; mode: "recommended" | "fillBracket"; firstYearAmount?: number | null } | null {
+  return s.useConversions
+    ? { untilAge: s.convertUntilAge, mode: s.convertMode, firstYearAmount: s.conversionAmount ?? null }
+    : null;
 }
 
 /** Survivor spends this fraction of the couple's spending (fixed internal default). */

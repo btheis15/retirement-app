@@ -32,7 +32,7 @@ import {
   CLAIM_MAX,
 } from "@/lib/socialSecurity";
 import { ageInYear, bucketOf, Household, wageForYear, monthsWorkedInYear } from "@/lib/accounts";
-import { GoalId, PlannerSettings, survivorFromSettings } from "@/lib/defaults";
+import { convertFromSettings, GoalId, PlannerSettings, survivorFromSettings } from "@/lib/defaults";
 import { MonteCarloResult } from "@/lib/monteCarlo";
 import { computeMonteCarlo } from "@/lib/mcClient";
 import { returnModel } from "@/lib/returns";
@@ -1253,6 +1253,7 @@ function GoalAndRecommendation() {
       bracketTarget: r.best.config.bracketTarget,
       useConversions: r.best.config.useConversions,
       convertMode: r.best.config.convertMode,
+      conversionAmount: null,
       convertUntilAge: r.chosenConvertUntilAge,
     });
   };
@@ -1373,7 +1374,7 @@ function LookingAhead() {
         returnRate: settings.returnRate,
         inflationRate: settings.inflationRate,
         endAge: settings.endAge,
-        convert: settings.useConversions ? { untilAge: settings.convertUntilAge, mode: settings.convertMode } : null,
+        convert: convertFromSettings(settings),
         survivor: survivorFromSettings(settings),
         spendingStrategy: settings.spendingStrategy,
         dividendMode: settings.dividendMode,

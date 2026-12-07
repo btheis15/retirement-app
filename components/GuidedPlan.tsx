@@ -36,7 +36,7 @@ import { returnModel } from "@/lib/returns";
 import { buildReturnOptions, matchReturnChoice, describeMix } from "@/lib/returnOptions";
 import { ReturnMethodInfo } from "@/components/ReturnMethodInfo";
 import { YearField } from "@/components/inputs";
-import { GoalId, survivorFromSettings, SPEND_MAX } from "@/lib/defaults";
+import { convertFromSettings, GoalId, survivorFromSettings, SPEND_MAX } from "@/lib/defaults";
 import { adjustedAnnualBenefit, fullRetirementAge, earningsTestWithholding } from "@/lib/socialSecurity";
 import { useMarketPulse } from "@/components/MarketCheck";
 import { rmdStartAge } from "@/lib/tax/constants";
@@ -667,7 +667,7 @@ export function GuidedPlan({ onSeeDetails }: { onSeeDetails: () => void }) {
       returnRate: settings.returnRate,
       inflationRate: settings.inflationRate,
       endAge: settings.endAge,
-      convert: settings.useConversions ? { untilAge: settings.convertUntilAge, mode: settings.convertMode } : null,
+      convert: convertFromSettings(settings),
       survivor: survivorFromSettings(settings),
       heirTaxRate: settings.heirTaxRate,
       spendingStrategy: settings.spendingStrategy,
@@ -693,7 +693,9 @@ export function GuidedPlan({ onSeeDetails }: { onSeeDetails: () => void }) {
         irmaaMagi: household.priorMagi?.twoYearsAgo || undefined,
         dividendMode: settings.dividendMode,
         conversion: settings.useConversions
-          ? settings.convertMode === "recommended"
+          ? settings.conversionAmount != null
+            ? { mode: "fixed", amount: settings.conversionAmount }
+            : settings.convertMode === "recommended"
             ? { mode: "recommended", futureRate: proj.futureRate }
             : { mode: "fillBracket", toBracket: settings.bracketTarget }
           : null,
@@ -723,9 +725,9 @@ export function GuidedPlan({ onSeeDetails }: { onSeeDetails: () => void }) {
   // to show the build-up (spending → + rollover → total) and the IRMAA before/after,
   // regardless of whether the rollover is currently toggled on. When it IS on this
   // equals the active `plan`.
-  const planWithRoll = useMemo(
+  const planRec = useMemo(
     () =>
-      settings.useConversions
+      settings.useConversions && settings.conversionAmount == null
         ? plan
         : planYear(household, {
             strategy: settings.strategy,
@@ -739,7 +741,47 @@ export function GuidedPlan({ onSeeDetails }: { onSeeDetails: () => void }) {
                 ? { mode: "fillBracket", toBracket: settings.bracketTarget }
                 : { mode: "recommended", futureRate: futureRateStable },
           }),
-    [settings.useConversions, plan, household, settings.strategy, settings.bracketTarget, settings.convertMode, futureRateStable, year, filingStatus],
+    [settings.useConversions, settings.conversionAmount, plan, household, settings.strategy, settings.bracketTarget, settings.convertMode, settings.dividendMode, futureRateStable, year, filingStatus],
+  );
+  // The conversion amount the user is looking at on the confirmation step: their
+  // own pick while dragging (live, before it's committed) or saved, else the
+  // recommendation. Committed to settings on a short debounce, like spending.
+  const recConvAmt = Math.round(planRec.conversion);
+  const pretaxBalance = useMemo(
+    () => household.accounts.filter((a) => bucketOf(a.kind) === "pretax").reduce((t, a) => t + a.balance, 0),
+    [household],
+  );
+  const [localConv, setLocalConv] = useState<number | null>(settings.useConversions ? (settings.conversionAmount ?? null) : null);
+  useEffect(
+    () => setLocalConv(settings.useConversions ? (settings.conversionAmount ?? null) : null),
+    [settings.useConversions, settings.conversionAmount],
+  );
+  useEffect(() => {
+    const saved = settings.useConversions ? (settings.conversionAmount ?? null) : null;
+    if (localConv === saved) return;
+    const t = setTimeout(() => {
+      if (localConv == null) return;
+      updateSettings({ useConversions: true, conversionAmount: localConv, planCustomized: true });
+    }, 250);
+    return () => clearTimeout(t);
+  }, [localConv, settings.useConversions, settings.conversionAmount, updateSettings]);
+  // Same year WITH the conversion being shown (custom pick, or the recommendation).
+  const planWithRoll = useMemo(
+    () =>
+      localConv == null
+        ? planRec
+        : settings.useConversions && settings.conversionAmount === localConv
+          ? plan
+          : planYear(household, {
+              strategy: settings.strategy,
+              bracketTarget: settings.bracketTarget,
+              year,
+              filingStatus,
+              irmaaMagi: household.priorMagi?.twoYearsAgo || undefined,
+              dividendMode: settings.dividendMode,
+              conversion: { mode: "fixed", amount: localConv },
+            }),
+    [localConv, planRec, plan, household, settings.useConversions, settings.conversionAmount, settings.strategy, settings.bracketTarget, settings.dividendMode, year, filingStatus],
   );
   // The two heaviest computations (a 150-sim Monte Carlo and the 7-config plan
   // grid) run off DEFERRED inputs at low priority, so they catch up a beat after
@@ -1088,6 +1130,7 @@ export function GuidedPlan({ onSeeDetails }: { onSeeDetails: () => void }) {
         bracketTarget: r.best.config.bracketTarget,
         useConversions: r.best.config.useConversions,
         convertMode: r.best.config.convertMode,
+        conversionAmount: null,
         convertUntilAge: r.chosenConvertUntilAge,
       });
     });
@@ -2013,6 +2056,7 @@ export function GuidedPlan({ onSeeDetails }: { onSeeDetails: () => void }) {
                             bracketTarget: f.config.bracketTarget,
                             useConversions: f.config.useConversions,
                             convertMode: f.config.convertMode,
+                            conversionAmount: null,
                             convertUntilAge: rec.chosenConvertUntilAge,
                             planCustomized: true,
                           })
@@ -2754,7 +2798,12 @@ export function GuidedPlan({ onSeeDetails }: { onSeeDetails: () => void }) {
       key: "rollconfirm",
       chapter: "conversion",
       render: () => {
-        const on = settings.useConversions;
+        const on = settings.useConversions || localConv != null;
+        const convChoice: "rec" | "custom" | "skip" = localConv != null ? "custom" : settings.useConversions ? "rec" : "skip";
+        const convSliderMax = Math.max(
+          5_000,
+          Math.ceil(Math.min(pretaxBalance, Math.max(recConvAmt * 2, (localConv ?? 0) * 1.25, 100_000)) / 1_000) * 1_000,
+        );
         const tiers = FILING_CONSTANTS[plan.filingStatus].irmaaTiers;
         const fct = plan.inflationFactor;
         const before = irmaaCliffInfo(planNoConv.tax.magi, fct, tiers, irmaaEnrollees);
@@ -2775,7 +2824,7 @@ export function GuidedPlan({ onSeeDetails }: { onSeeDetails: () => void }) {
               exactly what it adds on top of the spending you just chose.
             </p>
 
-            {rollAmt < 1 ? (
+            {recConvAmt < 1 && localConv == null ? (
               (() => {
                 // Nothing to convert THIS year — so answer the real question: WHEN does
                 // it start to pay off? Read it straight from the projection. compare.smooth
@@ -2834,6 +2883,7 @@ export function GuidedPlan({ onSeeDetails }: { onSeeDetails: () => void }) {
                 }
 
                 return (
+                  <>
                   <Callout tone="info" icon="✓" title="No conversion pays off — this year or later">
                     The plan checked every year through age <strong>{settings.convertUntilAge}</strong> and found none where
                     converting clearly wins: your taxable income never drops far enough below the{" "}
@@ -2841,16 +2891,83 @@ export function GuidedPlan({ onSeeDetails }: { onSeeDetails: () => void }) {
                     it. That&apos;s the right answer for your numbers — and the plan re-checks it automatically each year, so
                     if a lower-income or down-market year opens up, it&apos;ll flag the conversion then.
                   </Callout>
+                  {pretaxBalance > 1_000 && (
+                    <button
+                      onClick={() => setLocalConv(Math.min(25_000, Math.floor(pretaxBalance / 1_000) * 1_000))}
+                      className="press mt-2 text-[12px] font-semibold text-primary underline-offset-2 hover:underline"
+                    >
+                      Convert some anyway — choose your own amount →
+                    </button>
+                  )}
+                  </>
                 );
               })()
             ) : (
               <>
                 <div className="mt-4 rounded-2xl border border-border p-3">
-                  <div className="text-[10px] uppercase tracking-wide text-foreground/65">Recommended this year</div>
+                  <div className="text-[10px] uppercase tracking-wide text-foreground/65">
+                    {convChoice === "custom" ? "Your amount this year" : "Recommended this year"}
+                  </div>
                   <div className="tabular text-2xl font-bold text-primary">{money(rollAmt)}</div>
                   <div className="text-[12px] text-foreground/65">
                     moved from pre-tax → Roth. It isn&apos;t spent — it stays invested and grows tax-free, with no future RMDs.
                   </div>
+                  {convChoice === "custom" && (
+                    <div className="mt-3">
+                      <input
+                        type="range"
+                        min={0}
+                        max={convSliderMax}
+                        step={1_000}
+                        value={Math.min(convSliderMax, localConv ?? 0)}
+                        onChange={(e) => setLocalConv(Number(e.target.value))}
+                        className="ios-range w-full"
+                        aria-label="Amount to convert this year"
+                      />
+                      <div className="mt-1 flex items-center justify-between gap-2 text-[11px] text-foreground/65">
+                        <span>$0</span>
+                        {recConvAmt > 0 && (
+                          <button
+                            onClick={() => setLocalConv(recConvAmt)}
+                            className="press rounded-full border border-border px-2 py-0.5 text-foreground/70"
+                          >
+                            Recommended: {moneyCompact(recConvAmt)}
+                          </button>
+                        )}
+                        <span>{moneyCompact(convSliderMax)}</span>
+                      </div>
+                      <label className="mt-2 flex items-center gap-2 text-[12px] text-foreground/70">
+                        Exact amount
+                        <span className="relative flex-1">
+                          <span className="pointer-events-none absolute left-2 top-1/2 -translate-y-1/2 text-foreground/50">$</span>
+                          <input
+                            type="number"
+                            inputMode="numeric"
+                            min={0}
+                            max={Math.round(pretaxBalance)}
+                            step={1_000}
+                            value={localConv ?? 0}
+                            onChange={(e) => {
+                              const v = Number(e.target.value);
+                              if (Number.isFinite(v)) setLocalConv(Math.max(0, Math.min(Math.round(pretaxBalance), Math.round(v))));
+                            }}
+                            className="tabular w-full rounded-lg border border-border bg-transparent py-1 pl-5 pr-2"
+                          />
+                        </span>
+                      </label>
+                      <p className="mt-1.5 text-[11px] leading-snug text-foreground/65">
+                        {recConvAmt > 0 && Math.abs(rollAmt - recConvAmt) >= 1_000 ? (
+                          rollAmt > recConvAmt ? (
+                            <>That&apos;s {money(rollAmt - recConvAmt)} more than recommended — more tax now (watch the Medicare column), smaller RMDs later.</>
+                          ) : (
+                            <>That&apos;s {money(recConvAmt - rollAmt)} less than recommended — less tax now, but more stays pre-tax for future RMDs.</>
+                          )
+                        ) : (
+                          <>The rows below update as you adjust. Up to {moneyCompact(pretaxBalance)} is in your pre-tax accounts.</>
+                        )}
+                      </p>
+                    </div>
+                  )}
                 </div>
 
                 {/* Build-up: spending → + rollover → total, with the Medicare tier at each line. */}
@@ -2959,25 +3076,44 @@ export function GuidedPlan({ onSeeDetails }: { onSeeDetails: () => void }) {
 
                 <div className="mt-3">
                   <div className="mb-1 text-[10px] font-semibold uppercase tracking-wide text-foreground/65">
-                    Follow this recommendation?
+                    How much do you want to convert?
                   </div>
-                  <div className="flex gap-2">
-                    <button
-                      onClick={() => updateSettings({ useConversions: true, planCustomized: true })}
-                      className={`press flex-1 rounded-xl border px-3 py-2 text-[13px] font-semibold ${on ? "border-primary bg-primary text-white" : "border-border text-foreground/70"}`}
-                    >
-                      ✓ Yes, do the conversion
-                    </button>
-                    <button
-                      onClick={() => updateSettings({ useConversions: false, planCustomized: true })}
-                      className={`press flex-1 rounded-xl border px-3 py-2 text-[13px] font-semibold ${!on ? "border-primary bg-primary/10 text-primary" : "border-border text-foreground/70"}`}
-                    >
-                      Skip it this year
-                    </button>
+                  <div className="grid grid-cols-3 gap-2">
+                    {([
+                      ["rec", `Recommended (${moneyCompact(recConvAmt)})`],
+                      ["custom", "Choose amount"],
+                      ["skip", "Skip this year"],
+                    ] as const).map(([k, label]) => (
+                      <button
+                        key={k}
+                        onClick={() => {
+                          if (k === "custom") {
+                            setLocalConv(localConv ?? Math.round(recConvAmt / 1_000) * 1_000);
+                          } else {
+                            setLocalConv(null);
+                            updateSettings({ useConversions: k === "rec", conversionAmount: null, planCustomized: true });
+                          }
+                        }}
+                        className={`press rounded-xl border px-2 py-2 text-[13px] font-semibold ${
+                          convChoice === k
+                            ? k === "skip"
+                              ? "border-primary bg-primary/10 text-primary"
+                              : "border-primary bg-primary text-white"
+                            : "border-border text-foreground/70"
+                        }`}
+                      >
+                        {label}
+                      </button>
+                    ))}
                   </div>
                   <p className="mt-1.5 text-[11px] leading-snug text-foreground/65">
-                    {on ? (
+                    {convChoice === "rec" ? (
                       <>Applied. Everything after this — your tax, your future RMDs, and what your family keeps — reflects this conversion.</>
+                    ) : convChoice === "custom" ? (
+                      <>
+                        Applied. You&apos;ll convert <strong>{money(rollAmt)}</strong>{" "}this year; later years follow the plan&apos;s
+                        recommendation through age {settings.convertUntilAge}. Everything after this reflects your amount.
+                      </>
                     ) : (
                       <>
                         Skipped. Your taxable income stays at {money(Math.round(planNoConv.tax.magi))} and your Medicare stays{" "}

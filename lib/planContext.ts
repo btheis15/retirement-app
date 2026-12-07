@@ -14,7 +14,7 @@
  */
 
 import { Household, bucketOf } from "./accounts";
-import { PlannerSettings, survivorFromSettings } from "./defaults";
+import { convertFromSettings, PlannerSettings, survivorFromSettings } from "./defaults";
 import { planYear, YearPlan } from "./optimizer";
 import { projectLifetime, ProjectionAssumptions, ProjectionResult } from "./projection";
 import { FilingStatus } from "./tax/constants";
@@ -31,7 +31,7 @@ export function activeAssumptions(settings: PlannerSettings): ProjectionAssumpti
     returnRate: settings.returnRate,
     inflationRate: settings.inflationRate,
     endAge: settings.endAge,
-    convert: settings.useConversions ? { untilAge: settings.convertUntilAge, mode: settings.convertMode } : null,
+    convert: convertFromSettings(settings),
     survivor: survivorFromSettings(settings),
     heirTaxRate: settings.heirTaxRate,
     spendingStrategy: settings.spendingStrategy,
@@ -58,7 +58,9 @@ export function yearPlanFor(
     dividendMode: settings.dividendMode,
     conversion:
       withConversion && settings.useConversions
-        ? settings.convertMode === "recommended"
+        ? settings.conversionAmount != null
+          ? { mode: "fixed", amount: settings.conversionAmount }
+          : settings.convertMode === "recommended"
           ? { mode: "recommended", futureRate: withConversion.futureRate }
           : { mode: "fillBracket", toBracket: settings.bracketTarget }
         : null,

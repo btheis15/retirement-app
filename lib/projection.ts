@@ -30,7 +30,12 @@ export interface ProjectionAssumptions {
    * household's projected future RMD-era rate; mode "fillBracket" fills the
    * `bracketTarget` bracket. The "rollover to defuse the RMD tax bomb" plan.
    */
-  convert?: { untilAge: number; mode: "recommended" | "fillBracket" } | null;
+  convert?: {
+    untilAge: number;
+    mode: "recommended" | "fillBracket";
+    /** The user's own dollar pick for the FIRST (current) year; later years follow `mode`. */
+    firstYearAmount?: number | null;
+  } | null;
   /**
    * Model the surviving-spouse years (widow's penalty). After the OLDER spouse
    * reaches `firstDeathAge`, the survivor files SINGLE (half-width brackets),
@@ -551,6 +556,8 @@ export function projectLifetime(household: Household, assumptions: ProjectionRes
     const convertThisYear = convert != null && selfAge <= convert.untilAge;
     const conversionParam = !convertThisYear
       ? null
+      : year === startYear && convert!.firstYearAmount != null
+        ? ({ mode: "fixed", amount: convert!.firstYearAmount } as const)
       : convert!.mode === "recommended"
         ? ({ mode: "recommended", futureRate } as const)
         : ({ mode: "fillBracket", toBracket: bracketTarget } as const);
