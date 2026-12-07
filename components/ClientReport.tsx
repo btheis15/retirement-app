@@ -11,7 +11,7 @@
 
 import { ReactNode } from "react";
 import { Household } from "@/lib/accounts";
-import { PlannerSettings, taxSourceChosenFor } from "@/lib/defaults";
+import { PlannerSettings, taxPlanFor, taxSourceChosenFor } from "@/lib/defaults";
 import { MonteCarloResult } from "@/lib/monteCarlo";
 import { ReportData } from "@/lib/report";
 import { ReviewSnapshot, SnapshotChange } from "@/lib/quarterly";
@@ -860,8 +860,12 @@ export function ClientReport({
               <P className="mt-1 text-[11px] text-[#5b6b70]">
                 &ldquo;Tax on it&rdquo; is the extra tax the conversion causes that year (plus any capital-gains tax from
                 selling brokerage to pay it, and any early-withdrawal penalty). &ldquo;Withheld&rdquo; is the part taken
-                out of the conversion itself; the rest is paid the way you chose:{" "}
-                {TAX_SOURCE_META[settings.conversionTaxSource].phrase}.
+                out of the conversion itself. The rest of {new Date().getFullYear()}&apos;s tax is paid{" "}
+                {TAX_SOURCE_META[taxPlanFor(settings).source].phrase};{" "}
+                {settings.conversionTaxSource === taxPlanFor(settings).source
+                  ? "the forecast assumes the same in later years"
+                  : `the forecast assumes ${TAX_SOURCE_META[settings.conversionTaxSource].phrase} in later years`}
+                , and you choose again each year.
               </P>
               <P className="mt-1 text-[11px] text-[#5b6b70]">Future amounts re-size every year with your actual balances and income — treat them as the plan&apos;s current estimate.</P>
             </>

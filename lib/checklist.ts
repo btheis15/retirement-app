@@ -186,7 +186,7 @@ export function buildChecklist(
       plan.conversion > 100 && f
         ? `This year's total tax is about ${money(opts.yearTaxTotal)}${
             withheld > 0.5 ? `; ${money(withheld)} of it is withheld from the conversion, so you set aside the other ${money(setAside)}` : ""
-          }. ${convOut > 0.5 ? `Of what you set aside, ${money(convOut)} is the conversion's tax, paid ${f.brokerageSale > 0.5 ? (f.fromCash > 0.5 ? "from savings and a brokerage sale" : "from a brokerage sale") : "from savings"}, as you chose. ` : ""}`
+          }. ${convOut > 0.5 ? `Of what you set aside, ${money(convOut)} is the conversion's tax, paid ${f.brokerageSale > 0.5 ? (f.fromCash > 0.5 ? "from savings and a brokerage sale" : "from a brokerage sale") : "from savings"}, ${opts.taxSourceChosen === false ? "the plan's assumption until you choose for this year" : "as you chose"}. ` : ""}`
         : "";
     items.push({
       kind: "tax",

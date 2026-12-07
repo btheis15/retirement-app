@@ -46,6 +46,7 @@ export interface LabAssumptions {
   conversionTaxSource?: ConversionTaxSource;
   /** With "accounts": which cash/brokerage accounts pay it, in order. */
   conversionTaxAccounts?: ConversionTaxPick[];
+  conversionTaxByYear?: Record<string, { source: ConversionTaxSource; accounts?: ConversionTaxPick[] }>;
 }
 
 function toProjAssumptions(base: LabAssumptions, c: PlanConfig): ProjectionAssumptions {
@@ -62,6 +63,7 @@ function toProjAssumptions(base: LabAssumptions, c: PlanConfig): ProjectionAssum
     dividendMode: base.dividendMode,
     conversionTaxSource: base.conversionTaxSource,
     conversionTaxAccounts: base.conversionTaxAccounts,
+    conversionTaxByYear: base.conversionTaxByYear,
   };
 }
 

@@ -101,6 +101,25 @@ for (const { label, hh } of archetypes()) {
         fail(`${tag}: pieces ${fmt(f.fromCash + f.brokerageSale + unpenalized)} ≠ tax ${fmt(need)}`);
     }
   }
+  // A choice for ONE year: that year follows it; every other year follows the
+  // future-years method (here: this year withheld, the rest from savings first).
+  {
+    const convRows = byS.outside.rows.filter((r: any) => r.conversion > 1);
+    if (convRows.length >= 2) {
+      const y = convRows[0].year;
+      const A = toAssumptions({ strategy: "smart", bracketTarget: 0.24, conv: true, convMode: "fillBracket" }, DEFAULT_INPUTS, {
+        conversionTaxSource: "outside",
+        conversionTaxByYear: { [String(y)]: { source: "withhold" } },
+      });
+      const p = projectLifetime(hh, A as any);
+      for (const r of p.rows as any[]) {
+        if (r.conversion <= 1) continue;
+        checked++;
+        const want = r.year === y ? "withhold" : "outside";
+        if (r.conversionFunding?.source !== want) fail(`${label} | per-year | ${r.year}: source ${r.conversionFunding?.source}, want ${want}`);
+      }
+    }
+  }
   // Paying from outside moves more into the Roth than withholding.
   const rothAt = (p: any) => p.rows[Math.min(p.rows.length - 1, 5)].startBalances.roth;
   if (rothAt(byS.outside) + 1 < rothAt(byS.withhold)) fail(`${label}: Roth after 5 yrs smaller paying from outside (${fmt(rothAt(byS.outside))}) than withholding (${fmt(rothAt(byS.withhold))})`);

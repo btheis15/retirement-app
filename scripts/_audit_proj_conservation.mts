@@ -162,8 +162,8 @@ function replica(household: any, A: any) {
       strategy: A.strategy, bracketTarget: A.bracketTarget, year,
       conversion: conversionParam as any, inflationFactor, filingStatus: filingStatus as any,
       irmaaMagi: magiByYear.get(year - 2), dividendMode: A.dividendMode,
-      conversionTaxSource: A.conversionTaxSource,
-      conversionTaxAccounts: A.conversionTaxAccounts,
+      conversionTaxSource: A.conversionTaxByYear?.[String(year)]?.source ?? A.conversionTaxSource,
+      conversionTaxAccounts: A.conversionTaxByYear?.[String(year)] ? A.conversionTaxByYear[String(year)].accounts : A.conversionTaxAccounts,
     });
     magiByYear.set(year, plan.tax.magi);
 
@@ -269,6 +269,9 @@ for (const { label, hh } of archetypes()) {
   const taxableIds = hh.accounts.filter((a: any) => bucketOf(a.kind) === "taxable").map((a: any) => a.id);
   cases.push({ label: `${label} | smart | fillBracket conv | tax from picked account`, hh, cfg: { strategy: "smart", bracketTarget: 0.22, conv: true, convMode: "fillBracket" }, over: { conversionTaxSource: "accounts", conversionTaxAccounts: taxableIds.slice(-1) } });
   cases.push({ label: `${label} | smart | fillBracket conv | mixed split`, hh, cfg: { strategy: "smart", bracketTarget: 0.22, conv: true, convMode: "fillBracket" }, over: { conversionTaxSource: "accounts", conversionTaxAccounts: [{ id: taxableIds[taxableIds.length - 1], mode: "amount", value: 1000 }, { id: "withhold", mode: "pct", value: 25 }, { id: taxableIds[0], mode: "rest", value: 0 }] } });
+  // A different choice for one year (this year withheld, later years from cash).
+  const y0 = new Date().getFullYear();
+  cases.push({ label: `${label} | smart | fillBracket conv | per-year choice`, hh, cfg: { strategy: "smart", bracketTarget: 0.22, conv: true, convMode: "fillBracket" }, over: { conversionTaxSource: "cash", conversionTaxByYear: { [String(y0)]: { source: "withhold" }, [String(y0 + 1)]: { source: "accounts", accounts: taxableIds.slice(-1) } } } });
   for (const src of ["cash", "withhold"]) {
     cases.push({ label: `${label} | smart | fillBracket conv | tax ${src}`, hh, cfg: { strategy: "smart", bracketTarget: 0.22, conv: true, convMode: "fillBracket" }, over: { conversionTaxSource: src } });
   }

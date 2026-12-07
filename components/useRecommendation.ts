@@ -46,6 +46,7 @@ export function recommendationInputs(s: PlannerSettings): PlanInputs {
     dividendMode: s.dividendMode,
     conversionTaxSource: s.conversionTaxSource,
     conversionTaxAccounts: s.conversionTaxAccounts,
+    conversionTaxByYear: s.conversionTaxPlans,
     spendingStrategy: s.spendingStrategy,
   };
 }
@@ -95,7 +96,7 @@ export function useRecommendation(
   const inputs = useMemo(
     () => recommendationInputs(settings),
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [settings.returnRate, settings.inflationRate, settings.endAge, settings.survivorModel, settings.firstDeathAge, settings.heirTaxRate, settings.dividendMode, settings.conversionTaxSource, settings.conversionTaxAccounts, settings.spendingStrategy],
+    [settings.returnRate, settings.inflationRate, settings.endAge, settings.survivorModel, settings.firstDeathAge, settings.heirTaxRate, settings.dividendMode, settings.conversionTaxSource, settings.conversionTaxAccounts, settings.conversionTaxPlans, settings.spendingStrategy],
   );
   // The claim-age search only feeds rec.claimAdvice (never the plan pick), so pages
   // that don't show that advice can skip it.
@@ -136,6 +137,7 @@ export function useRecommendation(
       dividendMode: inputs.dividendMode,
       conversionTaxSource: inputs.conversionTaxSource,
       conversionTaxAccounts: inputs.conversionTaxAccounts,
+      conversionTaxByYear: inputs.conversionTaxByYear,
     }),
     [inputs, rec.chosenConvertUntilAge],
   );

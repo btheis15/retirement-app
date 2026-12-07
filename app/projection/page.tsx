@@ -16,7 +16,7 @@ import { runStressTests } from "@/lib/stressTest";
 import { solveSafeSpending } from "@/lib/spendingSolver";
 import { STRATEGY_META } from "@/lib/optimizer";
 import { returnModel } from "@/lib/returns";
-import { convertFromSettings, survivorFromSettings, SURVIVOR_SPENDING_FACTOR, PlannerSettings, taxSourceChosenFor } from "@/lib/defaults";
+import { convertFromSettings, survivorFromSettings, SURVIVOR_SPENDING_FACTOR, PlannerSettings, taxPlanFor, taxSourceChosenFor } from "@/lib/defaults";
 import { survivalCurve, planningHorizonAge, probReachAge, lifeExpectancy, paramsFor, MORTALITY_META, Sex } from "@/lib/mortality";
 import { Household } from "@/lib/accounts";
 import { ReturnMethodInfo } from "@/components/ReturnMethodInfo";
@@ -62,6 +62,7 @@ export default function ProjectionPage() {
     sp: settings.spendingStrategy,
     dm: settings.dividendMode,
     cts: settings.conversionTaxSource,
+    ctp: JSON.stringify(settings.conversionTaxPlans ?? {}),
     cta: (settings.conversionTaxAccounts ?? []).map((x) => (typeof x === "string" ? x : `${x.id}:${x.mode}:${x.value}`)).join(","),
     cp: settings.conversionPick ?? null,
   });
@@ -78,6 +79,7 @@ export default function ProjectionPage() {
       dividendMode: settings.dividendMode,
       conversionTaxSource: settings.conversionTaxSource,
       conversionTaxAccounts: settings.conversionTaxAccounts,
+      conversionTaxByYear: settings.conversionTaxPlans,
     };
     const chosen = projectLifetime(household, {
       ...base,
@@ -124,6 +126,7 @@ export default function ProjectionPage() {
       dividendMode: settings.dividendMode,
       conversionTaxSource: settings.conversionTaxSource,
       conversionTaxAccounts: settings.conversionTaxAccounts,
+      conversionTaxByYear: settings.conversionTaxPlans,
       },
       model: returnModel(household.accounts),
       runs: MC_RUNS,
@@ -158,6 +161,7 @@ export default function ProjectionPage() {
       dividendMode: settings.dividendMode,
       conversionTaxSource: settings.conversionTaxSource,
       conversionTaxAccounts: settings.conversionTaxAccounts,
+      conversionTaxByYear: settings.conversionTaxPlans,
       }),
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [household, computeKey],
@@ -235,6 +239,7 @@ export default function ProjectionPage() {
       dividendMode: settings.dividendMode,
       conversionTaxSource: settings.conversionTaxSource,
       conversionTaxAccounts: settings.conversionTaxAccounts,
+      conversionTaxByYear: settings.conversionTaxPlans,
   });
 
   const runBootstrap = () => {
@@ -757,8 +762,12 @@ export default function ProjectionPage() {
             </p>
             {settings.useConversions && (
               <p className="mt-1 text-[12px] text-foreground/65">
-                Tax on each conversion: {TAX_SOURCE_META[settings.conversionTaxSource].phrase}
-                {taxSourceChosenFor(settings) ? ` (your choice for ${new Date().getFullYear()}; later years assume the same)` : ` (not chosen for ${new Date().getFullYear()} yet)`}.{" "}
+                Tax on {new Date().getFullYear()}&apos;s conversion: {TAX_SOURCE_META[taxPlanFor(settings).source].phrase}
+                {taxSourceChosenFor(settings) ? ` (your choice for ${new Date().getFullYear()})` : ` (not chosen for ${new Date().getFullYear()} yet, so assumed)`}.{" "}
+                {settings.conversionTaxSource === taxPlanFor(settings).source
+                  ? "The forecast assumes the same way in later years"
+                  : `The forecast assumes ${TAX_SOURCE_META[settings.conversionTaxSource].phrase} in later years`}
+                ; you choose again each year.{" "}
                 <Link href="/?step=convtax" className="font-semibold text-primary underline-offset-2 hover:underline">
                   Change →
                 </Link>

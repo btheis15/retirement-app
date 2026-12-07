@@ -70,6 +70,9 @@ export interface ProjectionAssumptions {
   conversionTaxSource?: ConversionTaxSource;
   /** With "accounts": which cash/brokerage accounts pay it, in order. */
   conversionTaxAccounts?: ConversionTaxPick[];
+  /** Years with their own confirmed choice (keyed by year); they override the
+   *  two fields above for that year only. */
+  conversionTaxByYear?: Record<string, { source: ConversionTaxSource; accounts?: ConversionTaxPick[] }>;
 }
 
 export interface ProjectionRow {
@@ -563,8 +566,10 @@ export function projectLifetime(household: Household, assumptions: ProjectionRes
       filingStatus,
       irmaaMagi: magiByYear.get(year - 2), // IRMAA's 2-year MAGI lookback
       dividendMode: assumptions.dividendMode,
-      conversionTaxSource: assumptions.conversionTaxSource,
-      conversionTaxAccounts: assumptions.conversionTaxAccounts,
+      conversionTaxSource: assumptions.conversionTaxByYear?.[String(year)]?.source ?? assumptions.conversionTaxSource,
+      conversionTaxAccounts: assumptions.conversionTaxByYear?.[String(year)]
+        ? assumptions.conversionTaxByYear[String(year)].accounts
+        : assumptions.conversionTaxAccounts,
     });
     magiByYear.set(year, plan.tax.magi);
     for (const e of plan.earningsTest) monthsWithheld[e.who] += e.monthsWithheldEquivalent;

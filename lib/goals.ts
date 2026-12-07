@@ -69,6 +69,7 @@ export interface PlanInputs {
   conversionTaxSource?: ConversionTaxSource;
   /** With "accounts": which cash/brokerage accounts pay it, in order. */
   conversionTaxAccounts?: ConversionTaxPick[];
+  conversionTaxByYear?: Record<string, { source: ConversionTaxSource; accounts?: ConversionTaxPick[] }>;
 }
 
 export interface PlanMetrics {
@@ -201,6 +202,7 @@ export function evaluateConfig(household: Household, inputs: PlanInputs, c: { co
     dividendMode: inputs.dividendMode,
     conversionTaxSource: inputs.conversionTaxSource,
     conversionTaxAccounts: inputs.conversionTaxAccounts,
+    conversionTaxByYear: inputs.conversionTaxByYear,
     spendingStrategy: inputs.spendingStrategy ?? "constant",
   });
   return { config: c.config, label: c.label, projection, metrics: metricsOf(projection) };

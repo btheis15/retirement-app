@@ -14,7 +14,7 @@
  */
 
 import { Household, bucketOf } from "./accounts";
-import { conversionPickFor, convertFromSettings, PlannerSettings, survivorFromSettings } from "./defaults";
+import { conversionPickFor, convertFromSettings, PlannerSettings, survivorFromSettings, taxPlanParams } from "./defaults";
 import { planYear, YearPlan } from "./optimizer";
 import { projectLifetime, ProjectionAssumptions, ProjectionResult } from "./projection";
 import { FilingStatus } from "./tax/constants";
@@ -40,6 +40,7 @@ export function activeAssumptions(settings: PlannerSettings): ProjectionAssumpti
     dividendMode: settings.dividendMode,
     conversionTaxSource: settings.conversionTaxSource,
     conversionTaxAccounts: settings.conversionTaxAccounts,
+    conversionTaxByYear: settings.conversionTaxPlans,
   };
 }
 
@@ -60,8 +61,7 @@ export function yearPlanFor(
     // income (2-year lookback) — use it when they've told us.
     irmaaMagi: household.priorMagi?.twoYearsAgo || undefined,
     dividendMode: settings.dividendMode,
-    conversionTaxSource: settings.conversionTaxSource,
-    conversionTaxAccounts: settings.conversionTaxAccounts,
+    ...taxPlanParams(settings, year),
     conversion:
       withConversion && settings.useConversions
         ? conversionPickFor(settings, year) != null

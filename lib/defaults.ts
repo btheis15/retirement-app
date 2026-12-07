@@ -98,10 +98,17 @@ export interface PlannerSettings {
    *  allows to pay the conversion tax, in the order to use them. Any account left
    *  out (say, one set aside for the long term) is never touched for it. */
   conversionTaxAccounts?: ConversionTaxPick[];
-  /** The year the user last chose conversionTaxSource for. The choice is made
-   *  fresh each year (like the conversion amount): in a new year it still drives
-   *  the numbers, but the walkthrough asks again and shows last year's choice. */
-  conversionTaxSourceYear?: number;
+  /** Each year's own confirmed choice of how to pay that year's conversion
+   *  tax (keyed by year). A year without one isn't confirmed yet and uses the
+   *  method above (conversionTaxSource / conversionTaxAccounts), which is
+   *  also what the forecast uses for every later year. Each new year the user
+   *  confirms again, with last year's choice shown. */
+  conversionTaxPlans?: Record<string, ConversionTaxPlan>;
+  /** Whether the forecast assumes each year's choice carries into the years
+   *  after it (the default). Forecast only: every year is still chosen fresh.
+   *  When false, conversionTaxSource / conversionTaxAccounts are the user's own
+   *  separate method for all future years. */
+  conversionTaxFutureSame?: boolean;
   /** For the "most money" goal: how to rank candidate plans across simulated markets.
    *  "winRate" (most often ends richest — the default), "median" (highest typical
    *  ending estate), or "mean" (highest average/upside). All run on common random
@@ -150,9 +157,32 @@ export interface YearDecision {
   taxPaidFrom?: string;
 }
 
-/** Whether the user chose how to pay the conversion tax for `year`. */
+/** One year's choice of how to pay that year's conversion tax. */
+export interface ConversionTaxPlan {
+  source: ConversionTaxSource;
+  accounts?: ConversionTaxPick[];
+}
+
+/** Whether the forecast reuses each year's choice for the years after it. */
+export function taxFutureSame(s: PlannerSettings): boolean {
+  return s.conversionTaxFutureSame !== false;
+}
+
+/** Whether the user confirmed how to pay the conversion tax for `year`. */
 export function taxSourceChosenFor(s: PlannerSettings, year: number = new Date().getFullYear()): boolean {
-  return s.conversionTaxSourceYear === year;
+  return !!s.conversionTaxPlans?.[String(year)];
+}
+
+/** How `year`'s conversion tax is paid: that year's confirmed choice, else the
+ *  method the forecast assumes for years not yet chosen. */
+export function taxPlanFor(s: PlannerSettings, year: number = new Date().getFullYear()): ConversionTaxPlan {
+  return s.conversionTaxPlans?.[String(year)] ?? { source: s.conversionTaxSource, accounts: s.conversionTaxAccounts };
+}
+
+/** planYear params for `year`'s conversion tax. */
+export function taxPlanParams(s: PlannerSettings, year: number = new Date().getFullYear()) {
+  const t = taxPlanFor(s, year);
+  return { conversionTaxSource: t.source, conversionTaxAccounts: t.accounts };
 }
 
 export interface ConversionPick {
