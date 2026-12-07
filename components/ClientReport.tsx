@@ -809,14 +809,18 @@ export function ClientReport({
             <Stat label="Biggest RMD" value={moneyCompact(d.conv.peakRmdWithConversions)} sub={`instead of ${moneyCompact(d.conv.peakRmdBaseline)}`} />
             <Stat label="Family keeps" value={`${d.conv.estateGain >= 0 ? "+" : "−"}${moneyCompact(Math.abs(d.conv.estateGain))}`} sub="after all taxes, vs. not converting" />
           </div>
-          <H3>Why it works for you</H3>
+          <H3>{d.conv.estateGain > 1000 ? "Why it works for you" : "Why it's in your plan"}</H3>
           <P>
-            Each conversion is taxed now, at a rate we deliberately keep below the rate your future required withdrawals would face. The converted
+            {settings.convertMode === "recommended"
+              ? "Each conversion is taxed now, at a rate we deliberately keep below the rate your future required withdrawals would face."
+              : `Each year's conversion fills your ${percent(settings.bracketTarget, 0)} bracket, so it's taxed at no more than that rate now.`}{" "}
+            The converted
             money then grows tax-free with no required withdrawals ever, and heirs inherit it tax-free.
             {d.isIL ? " Illinois doesn't tax conversions at all, so you pay only the federal tax." : ""}
             {d.conv.lifetimeTaxDelta > 0
-              ? ` Converting raises lifetime tax by about ${moneyCompact(d.conv.lifetimeTaxDelta)} on paper, but ${d.conv.estateGain > 0 ? "still leaves your family more after tax because the Roth compounds untaxed" : "buys much lower late-life taxable income and flexibility"}.`
+              ? ` Converting raises lifetime tax by about ${moneyCompact(d.conv.lifetimeTaxDelta)} on paper, but ${d.conv.estateGain > 0 ? "still leaves your family more after tax because the Roth compounds untaxed" : "buys lower late-life taxable income and flexibility"}.`
               : ` It also lowers lifetime tax by about ${moneyCompact(Math.abs(d.conv.lifetimeTaxDelta))}.`}
+            {d.conv.tradeoff.why ? ` ${d.conv.tradeoff.why}` : ""}
           </P>
           <H3>How to do it</H3>
           <ul className="ml-4 list-disc space-y-1 text-[12px] leading-relaxed text-[#26363b]">

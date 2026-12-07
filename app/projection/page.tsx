@@ -7,7 +7,7 @@ import { Card, PageTitle, SectionTitle, Stat, Pill, Disclaimer, Callout, Explain
 import { StackedArea, Bars, CompareBars, AnimatedNumber, FanChart } from "@/components/charts";
 import { projectLifetime } from "@/lib/projection";
 import { detectMilestones } from "@/lib/milestones";
-import { analyzeConversions } from "@/lib/rothConversion";
+import { conversionImpact } from "@/lib/planContext";
 import { MonteCarloResult } from "@/lib/monteCarlo";
 import { computeMonteCarlo } from "@/lib/mcClient";
 import { runStressTests } from "@/lib/stressTest";
@@ -79,17 +79,9 @@ export default function ProjectionPage() {
     const smart = projectLifetime(household, { ...base, strategy: "smart" });
     const conventional = projectLifetime(household, { ...base, strategy: "conventional" });
     const milestones = detectMilestones(household, chosen);
-    const conv = analyzeConversions(household, {
-      strategy: settings.strategy === "proportional" ? "smart" : settings.strategy,
-      bracketTarget: settings.bracketTarget,
-      returnRate: settings.returnRate,
-      inflationRate: settings.inflationRate,
-      endAge: settings.endAge,
-      convertUntilAge: settings.convertUntilAge,
-      mode: settings.convertMode,
-      survivor: survivorFromSettings(settings),
-      heirTaxRate: settings.heirTaxRate,
-    });
+    // Your ACTUAL plan with vs without conversions (same assumptions as every
+    // other number here), not a generic re-run with different settings.
+    const conv = conversionImpact(household, settings, chosen);
     return { chosen, smart, conventional, milestones, conv };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [household, computeKey]);
@@ -729,6 +721,17 @@ export default function ProjectionPage() {
         Your forecast with and without rolling pre-tax money to Roth in your low-tax years. This view is read-only —
         turn the plan on/off and tune it in the walkthrough; it flows through every chart and the table here.
       </Explainer>
+      {!conv ? (
+        <Card>
+          <div className="flex items-center justify-between gap-3">
+            <p className="text-[13px] text-foreground/70">
+              Conversions barely matter for you: little of your money is pre-tax, or the plan would convert only a small
+              amount, so there&apos;s no meaningful RMD &quot;tax bomb&quot; to defuse.
+            </p>
+            <AdjustLink step="rollconfirm" />
+          </div>
+        </Card>
+      ) : (
       <Card>
         <div className="flex items-center justify-between gap-3">
           <div>
@@ -736,7 +739,7 @@ export default function ProjectionPage() {
             <p className="text-[12px] text-foreground/65">
               {settings.useConversions
                 ? `Rolls about ${moneyCompact(conv.avgAnnualConversion)}/yr through ${conv.windowEndYear} (${moneyCompact(conv.totalConverted)} total).`
-                : "No Roth conversions in the current plan."}
+                : `No Roth conversions in the current plan. Turned on, it would roll about ${moneyCompact(conv.avgAnnualConversion)}/yr (${moneyCompact(conv.totalConverted)} total).`}
             </p>
           </div>
           <AdjustLink step="rollconfirm" />
@@ -744,8 +747,8 @@ export default function ProjectionPage() {
         <p className="mb-2 mt-4 text-[13px] text-foreground/70">Worst-year RMD — the forced &quot;tax bomb&quot;:</p>
         <CompareBars
           items={[
-            { label: "No conversions", value: conv.peakRmdBaseline, color: HEX.tax },
-            { label: "With conversions", value: conv.peakRmdWithConversions, color: HEX.gain },
+            { label: "No conversions", value: conv.peakRmdBaseline, color: conv.peakRmdBaseline > conv.peakRmdWithConversions ? HEX.tax : HEX.gain },
+            { label: "With conversions", value: conv.peakRmdWithConversions, color: conv.peakRmdWithConversions < conv.peakRmdBaseline ? HEX.gain : HEX.tax },
           ]}
           format={(n) => money(n)}
         />
@@ -763,54 +766,64 @@ export default function ProjectionPage() {
           />
         </div>
         <p className="mt-3 text-[12px] text-foreground/65">
-          {conv.recommended
-            ? "For your numbers, rolling pre-tax → Roth leaves more after-tax money and a far smaller forced-RMD spike. Recommended."
-            : "For your numbers the gain is modest — rolling mainly trades a little lifetime tax for a smaller RMD spike and more tax-free Roth."}
+          {conv.tradeoff.text}
+          {conv.tradeoff.why && <> <strong className="font-semibold text-foreground/80">Why:</strong> {conv.tradeoff.why}</>}
         </p>
       </Card>
+      )}
 
       {/* Strategy comparison */}
       <SectionTitle>Smart vs. conventional</SectionTitle>
       <Card>
-        <p className="mb-3 text-[13px] text-foreground/70">Estimated lifetime tax (federal + Illinois) — same spending & assumptions:</p>
+        <p className="mb-3 text-[13px] text-foreground/70">
+          Estimated lifetime tax (federal + Illinois) — same spending &amp; assumptions, both without Roth conversions:
+        </p>
         <CompareBars
           items={[
-            { label: "Pre-tax first (bracket-fill)", value: real ? smart.lifetimeTaxReal : smart.lifetimeTax, color: HEX.gain },
-            { label: "Brokerage-first (conventional)", value: real ? conventional.lifetimeTaxReal : conventional.lifetimeTax, color: HEX.tax },
+            { label: "Pre-tax first (bracket-fill)", value: real ? smart.lifetimeTaxReal : smart.lifetimeTax, color: savings >= 0 ? HEX.gain : HEX.tax },
+            { label: "Brokerage-first (conventional)", value: real ? conventional.lifetimeTaxReal : conventional.lifetimeTax, color: savings >= 0 ? HEX.tax : HEX.gain },
           ]}
           format={(n) => money(n)}
         />
         <p className="mb-2 mt-5 text-[13px] text-foreground/70">After-tax estate left at age {settings.endAge}:</p>
         <CompareBars
           items={[
-            { label: "Pre-tax first (bracket-fill)", value: real ? smart.endingEstateAfterTaxReal : smart.endingEstateAfterTax, color: HEX.gain },
-            { label: "Brokerage-first (conventional)", value: real ? conventional.endingEstateAfterTaxReal : conventional.endingEstateAfterTax, color: HEX.taxable },
+            { label: "Pre-tax first (bracket-fill)", value: real ? smart.endingEstateAfterTaxReal : smart.endingEstateAfterTax, color: estateGain >= 0 ? HEX.gain : HEX.taxable },
+            { label: "Brokerage-first (conventional)", value: real ? conventional.endingEstateAfterTaxReal : conventional.endingEstateAfterTax, color: estateGain >= 0 ? HEX.taxable : HEX.gain },
           ]}
           format={(n) => money(n)}
         />
-        {(savings > 1000 || estateGain > 1000) && (
-          <p className="mt-3 rounded-xl bg-gain/10 p-3 text-[13px] text-gain">
-            {savings > 1000 && (
-              <>
-                The smart plan pays about <strong>{money(savings)}</strong>{" "}less in lifetime tax
-                {estateGain > 1000 ? " " : "."}
-              </>
-            )}
-            {estateGain > 1000 && (
-              <>
-                and leaves about <strong>{money(estateGain)}</strong>{" "}more after-tax wealth to your
-                heirs.
-              </>
-            )}
-          </p>
-        )}
-        {savings <= 1000 && estateGain <= 1000 && (
-          <p className="mt-3 rounded-xl bg-foreground/5 p-3 text-[13px] text-foreground/65">
-            At these assumptions the two strategies are close — the smart plan front-loads tax to shrink
-            future RMDs, while the conventional order keeps more invested but faces larger taxable RMDs
-            later. Try a higher spending level or return to see the gap widen.
-          </p>
-        )}
+        {(() => {
+          // Say who wins on each measure, from the numbers above, and which one
+          // the plan actually uses — never a one-sided "smart wins".
+          const SM = "Pre-tax first";
+          const CV = "Brokerage-first";
+          const taxWin = savings > 1000 ? SM : savings < -1000 ? CV : null;
+          const wealthWin = estateGain > 1000 ? SM : estateGain < -1000 ? CV : null;
+          const uses =
+            settings.strategy === "smart" ? SM : settings.strategy === "conventional" ? CV : "a proportional draw (some from each account)";
+          if (!taxWin && !wealthWin)
+            return (
+              <p className="mt-3 rounded-xl bg-foreground/5 p-3 text-[13px] text-foreground/65">
+                At these assumptions the two orders are close: pre-tax first front-loads tax to shrink future RMDs, while
+                brokerage-first keeps more invested but faces larger taxable RMDs later. Your plan uses {uses}.
+              </p>
+            );
+          const taxTxt = taxWin ? `${taxWin} pays about ${money(Math.abs(savings))} less lifetime tax` : "Lifetime tax is about the same";
+          const wealthTxt = !wealthWin
+            ? "the money left is about the same"
+            : `${wealthWin === taxWin ? "also leaves" : `${wealthWin} leaves`} about ${money(Math.abs(estateGain))} more after tax`;
+          const join = !taxWin || !wealthWin || wealthWin === taxWin ? " and " : ", but ";
+          const keep = wealthWin && taxWin && wealthWin !== taxWin ? " What you keep is the better measure." : "";
+          return (
+            <p className="mt-3 rounded-xl bg-gain/10 p-3 text-[13px] text-foreground/75">
+              {taxTxt}
+              {join}
+              {wealthTxt}.{keep} Your plan uses {uses}
+              {settings.useConversions ? ", with Roth conversions on top" : ""}; the Compare tab weighs every combination.
+            </p>
+          );
+        })()}
       </Card>
 
       {/* Decisions timeline */}
