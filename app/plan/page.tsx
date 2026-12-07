@@ -83,10 +83,6 @@ export default function PlanPage() {
   // spouse and grant double deductions/brackets and 2 IRMAA enrollees.
   const filingStatus = filingStatusOf(household);
   const plan = useMemo(() => yearPlanFor(household, settings, year, null), [household, settings, year]);
-  const opportunities = useMemo(
-    () => detectOpportunities(household, plan, settings.bracketTarget),
-    [household, plan, settings.bracketTarget],
-  );
   // Active lifetime plan (respects the conversion mode) — its first row is this year.
   const activeProj = useMemo(() => projectLifetime(household, activeAssumptions(settings)), [household, settings]);
   const thisYearConversion = activeProj.rows[0]?.conversion ?? 0;
@@ -161,6 +157,12 @@ export default function PlanPage() {
     [household, settings, activeProj.futureRate, year],
   );
   const convImpact = useMemo(() => conversionImpact(household, settings, activeProj), [household, settings, activeProj]);
+  // "More ways to save" reads this year's income WITH the planned conversion, so it
+  // never suggests converting room the plan (or the user's own amount) already uses.
+  const opportunities = useMemo(
+    () => detectOpportunities(household, planConv, settings.bracketTarget),
+    [household, planConv, settings.bracketTarget],
+  );
 
   // How well the ACTIVE plan holds up (1,000 runs, fixed seed — the same read as
   // the Forecast tab). Off the main thread; keyed only on inputs that move it.
@@ -1552,6 +1554,8 @@ function ConvertUntilControl({
 function RolloverPlanCard({ conv }: { conv: ConversionImpact }) {
   const { household, settings } = useStore();
   const helps = conv.estateGain > 0;
+  const year = new Date().getFullYear();
+  const thisYearPick = conversionPickFor(settings, year);
 
   return (
     <>
@@ -1608,7 +1612,13 @@ function RolloverPlanCard({ conv }: { conv: ConversionImpact }) {
               </div>
               <div className="mt-0.5 text-[12px] leading-snug text-foreground/65">
                 {settings.useConversions
-                  ? `${settings.convertMode === "recommended" ? "Recommended sizing" : `Fill the ${percent(settings.bracketTarget, 0)} bracket`} · through age ${settings.convertUntilAge}`
+                  ? `${
+                      thisYearPick?.skipped
+                        ? `Skipped for ${year} · `
+                        : thisYearPick
+                          ? `Your amount for ${year}: ${money(thisYearPick.amount)} · `
+                          : ""
+                    }${settings.convertMode === "recommended" ? "Recommended sizing" : `Fill the ${percent(settings.bracketTarget, 0)} bracket`}${thisYearPick ? " in later years" : ""} · through age ${settings.convertUntilAge}`
                   : "You decide whether to roll pre-tax money to Roth in the walkthrough."}
               </div>
             </div>
