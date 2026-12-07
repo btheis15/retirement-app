@@ -55,6 +55,20 @@ export interface PlannerSettings {
   convertMode: "recommended" | "fillBracket";
   /** Convert pre-tax → Roth each year through this (self) age. */
   convertUntilAge: number;
+  /** The user's own conversion choice for ONE calendar year (from the conversion
+   *  step): a custom dollar amount, or `skipped` (convert $0 that year). It only
+   *  applies while `year` is the current year — when a new year starts it lapses
+   *  and the plan goes back to its recommendation until the user chooses again.
+   *  Other years follow `convertMode`. Optional so old saves load as-is. */
+  conversionPick?: ConversionPick | null;
+  /** The last calendar year the user finished the yearly check-in on the Plan
+   *  tab (kept the plan, or customized and then kept it). When the calendar
+   *  passes it, the check-in comes back. Optional so old saves load as-is. */
+  checkInYear?: number;
+  /** What the plan decided for each calendar year, recorded automatically from
+   *  the Plan tab during that year (the latest state wins). The next year's
+   *  check-in shows it for reference. Keyed by year; only recent years kept. */
+  yearDecisions?: Record<string, YearDecision>;
   /** Model the surviving-spouse years (widow's penalty). On by default. */
   survivorModel: boolean;
   /** Age of the OLDER spouse at the (assumed) first death. */
@@ -93,6 +107,44 @@ export interface PlannerSettings {
    *  mode, the app opens on the Plan tab and the Setup tab shows a summary of
    *  answers instead of restarting the questions. Optional so old saves load. */
   walkthroughDone?: Partial<Record<"demo" | "own", number>>;
+}
+
+export interface YearDecision {
+  /** After-tax spending planned for the year. */
+  spending: number;
+  /** The Roth conversion the plan did that year (0 = none). */
+  conversion: number;
+  /** The plan's recommended conversion that year (differs when the user chose). */
+  recommendedConversion: number;
+  /** How the conversion was decided. */
+  conversionChoice: "recommended" | "custom" | "skipped" | "off";
+  /** Required minimum distribution for the year. */
+  rmd: number;
+  /** Total savings when the year was first recorded (≈ start of year). */
+  startBalance: number;
+}
+
+export interface ConversionPick {
+  year: number;
+  amount: number;
+  skipped?: boolean;
+}
+
+/** The user's conversion pick for `year`, or null when they haven't chosen one
+ *  for that year (an old year's pick has lapsed). */
+export function conversionPickFor(s: PlannerSettings, year: number = new Date().getFullYear()): ConversionPick | null {
+  const p = s.conversionPick;
+  return p && p.year === year ? p : null;
+}
+
+/** The projection's `convert` assumption from settings (null = conversions off). */
+export function convertFromSettings(
+  s: PlannerSettings,
+): { untilAge: number; mode: "recommended" | "fillBracket"; yearAmount?: { year: number; amount: number } | null } | null {
+  const pick = conversionPickFor(s);
+  return s.useConversions
+    ? { untilAge: s.convertUntilAge, mode: s.convertMode, yearAmount: pick ? { year: pick.year, amount: pick.amount } : null }
+    : null;
 }
 
 /** Survivor spends this fraction of the couple's spending (fixed internal default). */

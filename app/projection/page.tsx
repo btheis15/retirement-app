@@ -14,7 +14,7 @@ import { runStressTests } from "@/lib/stressTest";
 import { solveSafeSpending } from "@/lib/spendingSolver";
 import { STRATEGY_META } from "@/lib/optimizer";
 import { returnModel } from "@/lib/returns";
-import { survivorFromSettings, SURVIVOR_SPENDING_FACTOR, PlannerSettings } from "@/lib/defaults";
+import { convertFromSettings, survivorFromSettings, SURVIVOR_SPENDING_FACTOR, PlannerSettings } from "@/lib/defaults";
 import { survivalCurve, planningHorizonAge, probReachAge, lifeExpectancy, paramsFor, MORTALITY_META, Sex } from "@/lib/mortality";
 import { Household } from "@/lib/accounts";
 import { ReturnMethodInfo } from "@/components/ReturnMethodInfo";
@@ -74,7 +74,7 @@ export default function ProjectionPage() {
     const chosen = projectLifetime(household, {
       ...base,
       strategy: settings.strategy,
-      convert: settings.useConversions ? { untilAge: settings.convertUntilAge, mode: settings.convertMode } : null,
+      convert: convertFromSettings(settings),
     });
     const smart = projectLifetime(household, { ...base, strategy: "smart" });
     const conventional = projectLifetime(household, { ...base, strategy: "conventional" });
@@ -117,7 +117,7 @@ export default function ProjectionPage() {
         returnRate: settings.returnRate,
         inflationRate: settings.inflationRate,
         endAge: settings.endAge,
-        convert: settings.useConversions ? { untilAge: settings.convertUntilAge, mode: settings.convertMode } : null,
+        convert: convertFromSettings(settings),
         survivor: survivorFromSettings(settings),
         heirTaxRate: settings.heirTaxRate,
         spendingStrategy: settings.spendingStrategy,
@@ -149,7 +149,7 @@ export default function ProjectionPage() {
         returnRate: settings.returnRate,
         inflationRate: settings.inflationRate,
         endAge: settings.endAge,
-        convert: settings.useConversions ? { untilAge: settings.convertUntilAge, mode: settings.convertMode } : null,
+        convert: convertFromSettings(settings),
         survivor: survivorFromSettings(settings),
         heirTaxRate: settings.heirTaxRate,
         spendingStrategy: settings.spendingStrategy,
@@ -199,7 +199,7 @@ export default function ProjectionPage() {
       returnRate: settings.returnRate,
       inflationRate: settings.inflationRate,
       endAge: settings.endAge,
-      convert: settings.useConversions ? { untilAge: settings.convertUntilAge, mode: settings.convertMode } : null,
+      convert: convertFromSettings(settings),
       survivor: survivorFromSettings(settings),
       heirTaxRate: settings.heirTaxRate,
     } as const;
@@ -224,7 +224,7 @@ export default function ProjectionPage() {
     returnRate: settings.returnRate,
     inflationRate: settings.inflationRate,
     endAge: settings.endAge,
-    convert: settings.useConversions ? { untilAge: settings.convertUntilAge, mode: settings.convertMode } : null,
+    convert: convertFromSettings(settings),
     survivor: survivorFromSettings(settings),
     heirTaxRate: settings.heirTaxRate,
     spendingStrategy: settings.spendingStrategy,

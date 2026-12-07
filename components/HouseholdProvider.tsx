@@ -30,7 +30,8 @@ interface Store {
   setAccounts: (accounts: Account[]) => void;
   upsertAccount: (a: Account) => void;
   removeAccount: (id: string) => void;
-  updateSettings: (patch: Partial<PlannerSettings>) => void;
+  /** `quiet` saves without marking the plan as touched (for automatic bookkeeping). */
+  updateSettings: (patch: Partial<PlannerSettings>, opts?: { quiet?: boolean }) => void;
   resetOwn: () => void;
   /** When the user last touched the plan / last edited account balances (own
    *  mode; epoch ms; null until first known). Drives the "plan ages" nudges. */
@@ -251,7 +252,7 @@ export function HouseholdProvider({ children }: { children: React.ReactNode }) {
   );
 
   const updateSettings = useCallback(
-    (patch: Partial<PlannerSettings>) => {
+    (patch: Partial<PlannerSettings>, opts?: { quiet?: boolean }) => {
       setSettings((prev) => {
         const next = { ...prev, ...patch };
         try {
@@ -261,7 +262,7 @@ export function HouseholdProvider({ children }: { children: React.ReactNode }) {
         }
         return next;
       });
-      stampMeta({ touchedAt: Date.now() });
+      if (!opts?.quiet) stampMeta({ touchedAt: Date.now() });
     },
     [stampMeta],
   );

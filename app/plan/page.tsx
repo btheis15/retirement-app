@@ -32,7 +32,7 @@ import {
   CLAIM_MAX,
 } from "@/lib/socialSecurity";
 import { ageInYear, bucketOf, Household, wageForYear, monthsWorkedInYear } from "@/lib/accounts";
-import { GoalId, PlannerSettings, survivorFromSettings } from "@/lib/defaults";
+import { conversionPickFor, convertFromSettings, GoalId, PlannerSettings, survivorFromSettings, YearDecision } from "@/lib/defaults";
 import { MonteCarloResult } from "@/lib/monteCarlo";
 import { computeMonteCarlo } from "@/lib/mcClient";
 import { returnModel } from "@/lib/returns";
@@ -40,6 +40,7 @@ import { money, moneyCompact, percent, oddsText } from "@/lib/format";
 import { HEX } from "@/lib/palette";
 import { SOURCES } from "@/lib/sources";
 import { AdjustSheet } from "@/components/AdjustSheet";
+import { YearCheckIn, lastCheckInYear } from "@/components/YearCheckIn";
 
 const STRATEGIES: StrategyId[] = ["smart", "conventional", "proportional"];
 const BRACKETS: BracketTarget[] = [0.12, 0.22, 0.24, 0.32];
@@ -62,6 +63,17 @@ export default function PlanPage() {
   // entered balances (accounts without ticker holdings) haven't been touched in
   // 6+ months. Ticker holdings reprice automatically and don't go stale.
   const planIsFromLastYear = meta.touchedAt != null && new Date(meta.touchedAt).getFullYear() < year;
+  // The yearly check-in: once the calendar passes the last year the user
+  // confirmed (or set up) the plan, the Plan tab opens with a new-year event to
+  // keep the plan or customize it.
+  const checkedInYear = lastCheckInYear(settings.checkInYear, settings.walkthroughDone?.own);
+  const checkInDue = mode === "own" && checkedInYear != null && checkedInYear < year;
+  // What the plan decided last time (normally last year), for reference in the check-in.
+  const prevDecisionYear = useMemo(() => {
+    const ys = Object.keys(settings.yearDecisions ?? {}).map(Number).filter((y) => y < year);
+    return ys.length ? Math.max(...ys) : null;
+  }, [settings.yearDecisions, year]);
+  const prevDecision = prevDecisionYear != null ? settings.yearDecisions![String(prevDecisionYear)] : null;
   const hasManualBalances = household.accounts.some((a) => !a.holdings || a.holdings.length === 0);
   const balancesAreStale =
     hasManualBalances && meta.balancesAt != null && Date.now() - meta.balancesAt > 183 * 24 * 3600 * 1000;
@@ -78,6 +90,48 @@ export default function PlanPage() {
   // Active lifetime plan (respects the conversion mode) — its first row is this year.
   const activeProj = useMemo(() => projectLifetime(household, activeAssumptions(settings)), [household, settings]);
   const thisYearConversion = activeProj.rows[0]?.conversion ?? 0;
+  // This year's recommended conversion — only differs from thisYearConversion
+  // when the user picked their own amount (or skipped) for this year.
+  const thisYearPick = conversionPickFor(settings, year);
+  const recommendedConversion = useMemo(() => {
+    if (!settings.useConversions) return 0;
+    if (!thisYearPick) return thisYearConversion;
+    return yearPlanFor(household, { ...settings, conversionPick: null }, year, { futureRate: activeProj.futureRate }).conversion;
+  }, [household, settings, thisYearPick, thisYearConversion, year, activeProj.futureRate]);
+  const pretaxShareForCheckIn = useMemo(() => {
+    const total = household.accounts.reduce((t, a) => t + a.balance, 0);
+    const pre = household.accounts.filter((a) => bucketOf(a.kind) === "pretax").reduce((t, a) => t + a.balance, 0);
+    return total > 0 ? pre / total : 0;
+  }, [household]);
+  // Keep a record of what the plan decided THIS year (latest state wins), so next
+  // year's check-in can show it for reference. Saved quietly: bookkeeping, not an edit.
+  useEffect(() => {
+    if (!ready || mode !== "own" || !settings.walkthroughDone?.own) return;
+    const key = String(year);
+    const prev = settings.yearDecisions?.[key];
+    const conversionChoice: YearDecision["conversionChoice"] = !settings.useConversions
+      ? "off"
+      : thisYearPick?.skipped
+        ? "skipped"
+        : thisYearPick
+          ? "custom"
+          : "recommended";
+    const next: YearDecision = {
+      spending: Math.round(plan.spendingTarget),
+      conversion: Math.round(thisYearConversion),
+      recommendedConversion: Math.round(recommendedConversion),
+      conversionChoice,
+      rmd: Math.round(plan.rmd),
+      startBalance: prev?.startBalance ?? Math.round(household.accounts.reduce((t, a) => t + a.balance, 0)),
+    };
+    if (prev && (Object.keys(next) as (keyof YearDecision)[]).every((k) => prev[k] === next[k])) return;
+    const kept = Object.fromEntries(
+      Object.entries({ ...settings.yearDecisions, [key]: next }).filter(([y]) => Number(y) >= year - 5),
+    );
+    updateSettings({ yearDecisions: kept }, { quiet: true });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [ready, mode, year, plan.spendingTarget, plan.rmd, thisYearConversion, recommendedConversion, settings.useConversions, thisYearPick, settings.walkthroughDone?.own]);
+
   // The year's FULL tax bill includes the Roth conversion's tax — quoting only
   // the spending tax next to a step list that orders a six-figure conversion
   // understated the set-aside by ~an order of magnitude.
@@ -272,7 +326,26 @@ export default function PlanPage() {
       {/* ---------- The plan ages: nudge when the calendar rolled or balances
            went stale. One banner at a time; new-tax-year wins (it has a real
            deadline behind it — new constants, a re-sized conversion). ---------- */}
-      {mode === "own" && planIsFromLastYear && (
+      {checkInDue && (
+        <YearCheckIn
+          year={year}
+          lastYear={checkedInYear!}
+          spending={plan.spendingTarget}
+          conversion={thisYearConversion}
+          conversionsOn={settings.useConversions}
+          showConversion={pretaxShareForCheckIn > 0.2}
+          rmd={plan.rmd}
+          balancesAt={meta.balancesAt}
+          balanceNow={household.accounts.reduce((t, a) => t + a.balance, 0)}
+          prev={prevDecision && prevDecisionYear != null ? { year: prevDecisionYear, ...prevDecision } : null}
+          prevConversionDone={prevDecisionYear != null ? settings.doneActions?.[`${prevDecisionYear}:conversion`]?.amount ?? null : null}
+          onKeep={() => {
+            updateSettings({ checkInYear: year });
+            markReviewed();
+          }}
+        />
+      )}
+      {mode === "own" && !checkInDue && planIsFromLastYear && (
         <Callout tone="info" icon="🗓️" title={`New tax year — re-check your ${year} plan`} className="mt-3">
           The numbers on this page already use {year} rules, but your decisions (spending, this year&apos;s conversion,
           claim ages) were last confirmed in {new Date(meta.touchedAt!).getFullYear()}. Two minutes in the{" "}
@@ -302,7 +375,7 @@ export default function PlanPage() {
           The pace tracker below shows where you should be by today.
         </Callout>
       )}
-      {mode === "own" && !planIsFromLastYear && balancesAreStale && (
+      {mode === "own" && !checkInDue && !planIsFromLastYear && balancesAreStale && (
         <Callout tone="info" icon="🔄" title="Your balances may be out of date" className="mt-3">
           Account balances were last updated{" "}
           {new Date(meta.balancesAt!).toLocaleDateString(undefined, { month: "long", year: "numeric" })}. Holdings with
@@ -1253,6 +1326,7 @@ function GoalAndRecommendation() {
       bracketTarget: r.best.config.bracketTarget,
       useConversions: r.best.config.useConversions,
       convertMode: r.best.config.convertMode,
+      conversionPick: null,
       convertUntilAge: r.chosenConvertUntilAge,
     });
   };
@@ -1373,7 +1447,7 @@ function LookingAhead() {
         returnRate: settings.returnRate,
         inflationRate: settings.inflationRate,
         endAge: settings.endAge,
-        convert: settings.useConversions ? { untilAge: settings.convertUntilAge, mode: settings.convertMode } : null,
+        convert: convertFromSettings(settings),
         survivor: survivorFromSettings(settings),
         spendingStrategy: settings.spendingStrategy,
         dividendMode: settings.dividendMode,
