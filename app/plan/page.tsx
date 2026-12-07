@@ -38,7 +38,7 @@ import { MonteCarloResult } from "@/lib/monteCarlo";
 import { computeMonteCarlo } from "@/lib/mcClient";
 import { returnModel } from "@/lib/returns";
 import { money, moneyCompact, percent, oddsText } from "@/lib/format";
-import { TAX_SOURCE_META, fundingSummary } from "@/lib/conversionTaxText";
+import { TAX_SOURCE_META, fundingSummary, accountList } from "@/lib/conversionTaxText";
 import { HEX } from "@/lib/palette";
 import { SOURCES } from "@/lib/sources";
 import { AdjustSheet } from "@/components/AdjustSheet";
@@ -131,6 +131,7 @@ export default function PlanPage() {
             taxFromCash: Math.round(thisYearFunding.fromCash),
             taxBrokerageSale: Math.round(thisYearFunding.brokerageSale),
             toRoth: Math.round(thisYearFunding.toRoth),
+            taxPaidFrom: accountList(thisYearFunding) || undefined,
           }
         : {}),
     };
@@ -1305,6 +1306,7 @@ function GoalAndRecommendation() {
     cua: recWindow,
     dm: settings.dividendMode,
     cts: settings.conversionTaxSource,
+    cta: (settings.conversionTaxAccounts ?? []).join(","),
     sm: settings.survivorModel,
     fda: settings.firstDeathAge,
     htr: settings.heirTaxRate,
@@ -1328,6 +1330,7 @@ function GoalAndRecommendation() {
         spendingStrategy: settings.spendingStrategy,
         dividendMode: settings.dividendMode,
         conversionTaxSource: settings.conversionTaxSource,
+        conversionTaxAccounts: settings.conversionTaxAccounts,
       },
       model: returnModel(household.accounts),
       // 1,000 runs + fixed seed → matches the Forecast tab's confidence number
@@ -1498,6 +1501,7 @@ function LookingAhead() {
         spendingStrategy: settings.spendingStrategy,
         dividendMode: settings.dividendMode,
         conversionTaxSource: settings.conversionTaxSource,
+        conversionTaxAccounts: settings.conversionTaxAccounts,
         heirTaxRate: settings.heirTaxRate,
       }),
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -1689,6 +1693,16 @@ function RolloverPlanCard({ conv }: { conv: ConversionImpact }) {
                       ? `Your ${settings.conversionTaxSourceYear} choice, carried over until you choose for ${year}. `
                       : `Not chosen for ${year} yet, so the plan uses this for now. `}
                   {TAX_SOURCE_META[settings.conversionTaxSource].how}
+                  {settings.conversionTaxSource === "accounts" && (
+                    <>
+                      {" "}Your accounts, in order:{" "}
+                      {(settings.conversionTaxAccounts ?? [])
+                        .map((id) => household.accounts.find((a) => a.id === id)?.label)
+                        .filter(Boolean)
+                        .join(" → ") || "none picked (all of it is withheld)"}
+                      .
+                    </>
+                  )}
                 </div>
               </div>
               <AdjustLink step="convtax" label="Choose" />

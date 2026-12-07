@@ -163,6 +163,7 @@ function replica(household: any, A: any) {
       conversion: conversionParam as any, inflationFactor, filingStatus: filingStatus as any,
       irmaaMagi: magiByYear.get(year - 2), dividendMode: A.dividendMode,
       conversionTaxSource: A.conversionTaxSource,
+      conversionTaxAccounts: A.conversionTaxAccounts,
     });
     magiByYear.set(year, plan.tax.magi);
 
@@ -177,7 +178,14 @@ function replica(household: any, A: any) {
       // from savings / a brokerage sale leaves taxable (cash first), what's
       // withheld never reaches the Roth.
       const f = plan.conversionFunding!;
-      drawBucket(h.accounts, "taxable", f.fromCash + f.brokerageSale);
+      // ...from exactly the accounts named, each at its own basis.
+      for (const p of f.byAccount) {
+        const a = h.accounts.find((x: any) => x.id === p.id);
+        if (!a || a.balance <= 0) continue;
+        const take = Math.min(a.balance, p.amount);
+        if (a.costBasis != null) a.costBasis *= 1 - take / a.balance;
+        a.balance -= take;
+      }
       creditRoth(h.accounts, plan.conversion - f.withheld);
     }
     const irmaaCost = plan.tax.irmaa.householdAnnual;
@@ -257,6 +265,9 @@ for (const { label, hh } of archetypes()) {
   cases.push({ label: `${label} | conventional | conv rec (override) | spend divs`, hh, cfg: { strategy: "conventional", bracketTarget: 0.22, conv: true, convMode: "recommended" }, over: { dividendMode: "spend", futureRateOverride: 0.28 } });
   cases.push({ label: `${label} | smart | no conv | r=0`, hh, cfg: { strategy: "smart", bracketTarget: 0.22, conv: false }, over: { returnRate: 0 } });
   // Every way of paying the conversion tax (the user's choice).
+  // "accounts": only the LAST taxable account, so the others must stay untouched.
+  const taxableIds = hh.accounts.filter((a: any) => bucketOf(a.kind) === "taxable").map((a: any) => a.id);
+  cases.push({ label: `${label} | smart | fillBracket conv | tax from picked account`, hh, cfg: { strategy: "smart", bracketTarget: 0.22, conv: true, convMode: "fillBracket" }, over: { conversionTaxSource: "accounts", conversionTaxAccounts: taxableIds.slice(-1) } });
   for (const src of ["cash", "withhold"]) {
     cases.push({ label: `${label} | smart | fillBracket conv | tax ${src}`, hh, cfg: { strategy: "smart", bracketTarget: 0.22, conv: true, convMode: "fillBracket" }, over: { conversionTaxSource: src } });
   }

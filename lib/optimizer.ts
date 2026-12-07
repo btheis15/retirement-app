@@ -150,12 +150,16 @@ function evaluate(
   ctx: YearContext,
   draws: Draws,
   wantMarginal = false,
+  /** Long-term gain realized outside the spending draws (selling specific
+   *  brokerage accounts to pay a conversion's tax). */
+  extraLongTermGains = 0,
 ): { tax: TaxResult; grossInflow: number; netCash: number } {
   // Cash-first: the first ctx.cashTaxable dollars realize no gain; only the excess
   // sells brokerage and realizes long-term gain. A fund's LONG-TERM cap-gain
   // distributions are long-term gains too (forced on you yearly, taxable even when
   // reinvested); its SHORT-TERM cap-gain distributions are ordinary income instead.
-  const longTermGains = Math.max(0, draws.taxable - ctx.cashTaxable) * ctx.brokerageGainFraction + ctx.ltCapGainDistributions;
+  const longTermGains =
+    Math.max(0, draws.taxable - ctx.cashTaxable) * ctx.brokerageGainFraction + ctx.ltCapGainDistributions + extraLongTermGains;
   const tax = computeTaxes({
     otherOrdinaryIncome: ctx.pension,
     wages: ctx.wages,
@@ -322,6 +326,10 @@ export interface PlanParams {
   dividendMode?: "reinvest" | "spend";
   /** How the conversion's tax is paid (default "outside"). */
   conversionTaxSource?: ConversionTaxSource;
+  /** With conversionTaxSource "accounts": the cash/brokerage account ids the user
+   *  allows to pay it, in the order to use them. Accounts not listed are never
+   *  touched; whatever these can't cover is withheld from the conversion. */
+  conversionTaxAccounts?: string[];
 }
 
 /**
@@ -336,7 +344,18 @@ export interface PlanParams {
  * Withheld dollars are a distribution: under age 59½ they also owe the IRS's 10%
  * additional tax, which is withheld too.
  */
-export type ConversionTaxSource = "outside" | "cash" | "withhold";
+export type ConversionTaxSource = "outside" | "cash" | "withhold" | "accounts";
+
+/** One account's part in paying a conversion's tax. */
+export interface ConversionTaxPayment {
+  id: string;
+  label: string;
+  kind: "cash" | "brokerage";
+  /** Dollars taken from this account (for brokerage: the gross sale). */
+  amount: number;
+  /** Capital gain realized by selling it (brokerage only). */
+  gain: number;
+}
 
 export interface ConversionFunding {
   source: ConversionTaxSource;
@@ -350,6 +369,8 @@ export interface ConversionFunding {
   gainTax: number;
   /** Withheld from the conversion by the custodian (sent to the IRS). */
   withheld: number;
+  /** Exactly which accounts paid, and how much each (in the order used). */
+  byAccount: ConversionTaxPayment[];
   /** 10% early-distribution penalty on the withheld dollars (under 59½). */
   penalty: number;
   /** What actually lands in the Roth. */
@@ -441,6 +462,28 @@ export function conversionFundingNote(conversion: number, f: ConversionFunding):
       `${money(f.withheld)} withheld from the conversion${f.penalty > 0.5 ? ` (including the ${money(f.penalty)} early-withdrawal penalty, since you're under 59½)` : ""}`,
     );
   return `Paying the conversion's tax: ${parts.join(", ")}. ${money(f.toRoth)} of the ${money(conversion)} lands in the Roth.`;
+}
+
+/**
+ * What each cash/brokerage account still holds after `taxableDraw` dollars of
+ * spending are taken from them — the way the projection takes them: cash
+ * accounts first (in order), then brokerage pro-rata. This is what's actually
+ * available to pay a conversion's tax.
+ */
+export function taxableLeftAfterDraw(accounts: Account[], taxableDraw: number): Map<string, number> {
+  const taxableAccts = accounts.filter((a) => bucketOf(a.kind) === "taxable");
+  const brokerageAccts = taxableAccts.filter((a) => a.kind !== "cash");
+  const brokerageBal = brokerageAccts.reduce((t, a) => t + Math.max(0, a.balance), 0);
+  const left = new Map<string, number>();
+  let rem = taxableDraw;
+  for (const a of taxableAccts.filter((x) => x.kind === "cash")) {
+    const take = Math.min(Math.max(0, a.balance), Math.max(0, rem));
+    left.set(a.id, Math.max(0, a.balance) - take);
+    rem -= take;
+  }
+  const ratio = brokerageBal > 0 ? Math.min(1, Math.max(0, rem) / brokerageBal) : 0;
+  for (const a of brokerageAccts) left.set(a.id, Math.max(0, a.balance) * (1 - ratio));
+  return left;
 }
 
 export function planYear(household: Household, params: PlanParams): YearPlan {
@@ -769,33 +812,75 @@ export function planYear(household: Household, params: PlanParams): YearPlan {
     const source = params.conversionTaxSource ?? "outside";
     const incomeTax = conversionTax;
     const convTaxResult = taxResult;
-    const cashLeft = Math.max(0, cashTaxable - draws.taxable);
-    const brokerageLeft = Math.max(0, balances.taxable - draws.taxable - cashLeft);
-    let fromCash = 0;
-    let brokerageSale = 0;
-    let gainTax = 0;
-    if (source !== "withhold") fromCash = Math.min(cashLeft, incomeTax);
-    const afterCash = incomeTax - fromCash;
-    if (source === "outside" && afterCash > 1 && brokerageLeft > 1) {
-      // Sell enough to cover the conversion tax AND the sale's own gain tax.
-      // Fixed point: the gain tax is a fraction of the sale, so this converges fast.
-      const evalSale = (sale: number, marginal: boolean) =>
-        evaluate(ctx, { pretax: draws.pretax + conversion, taxable: draws.taxable + fromCash + sale, roth: draws.roth }, marginal);
-      let sale = Math.min(brokerageLeft, afterCash);
-      for (let i = 0; i < 8; i++) {
-        const extra = Math.max(0, evalSale(sale, false).tax.totalTax - convTaxResult.totalTax);
-        const next = Math.min(brokerageLeft, afterCash + extra);
-        if (Math.abs(next - sale) < 0.5) {
-          sale = next;
-          break;
+    // What each cash/brokerage account still holds after this year's spending
+    // draw — taken the way the projection takes it: cash accounts first (in
+    // order), then brokerage pro-rata.
+    const left = taxableLeftAfterDraw(household.accounts, draws.taxable);
+    const gainFrac = (a: Account) =>
+      a.kind === "cash" || a.balance <= 0 ? 0 : Math.min(1, Math.max(0, a.balance - (a.costBasis ?? a.balance)) / a.balance);
+    // Who pays, in order. Each group is used up before the next; within a group
+    // the accounts share pro-rata (the "outside" option sells brokerage evenly).
+    const cashAccts = taxableAccts.filter((x) => x.kind === "cash");
+    const groups: Account[][] =
+      source === "withhold"
+        ? []
+        : source === "cash"
+          ? cashAccts.map((a) => [a])
+          : source === "accounts"
+            ? (params.conversionTaxAccounts ?? [])
+                .map((id) => taxableAccts.find((a) => a.id === id))
+                .filter((a): a is Account => !!a)
+                .map((a) => [a])
+            : [...cashAccts.map((a) => [a]), brokerageAccts];
+    // Allocate `need` across the groups; returns each account's take.
+    const allocate = (need: number) => {
+      const takes: { a: Account; amount: number }[] = [];
+      let rem = need;
+      for (const g of groups) {
+        if (rem <= 0.005) break;
+        const cap = g.reduce((t, a) => t + (left.get(a.id) ?? 0), 0);
+        if (cap <= 0.005) continue;
+        const use = Math.min(cap, rem);
+        for (const a of g) {
+          const amt = (use * (left.get(a.id) ?? 0)) / cap;
+          if (amt > 0.005) takes.push({ a, amount: amt });
         }
-        sale = next;
+        rem -= use;
       }
-      const final = evalSale(sale, true);
+      return takes;
+    };
+    // Selling brokerage realizes gain, and that gain's tax must be paid too:
+    // iterate to a fixed point (the gain tax is a fraction of the sale).
+    let takes = allocate(incomeTax);
+    let gainTax = 0;
+    for (let i = 0; i < 10; i++) {
+      const ltg = takes.reduce((t, x) => t + x.amount * gainFrac(x.a), 0);
+      if (ltg <= 0.5) break;
+      const extra = Math.max(
+        0,
+        evaluate(ctx, { pretax: draws.pretax + conversion, taxable: draws.taxable, roth: draws.roth }, false, ltg).tax.totalTax -
+          convTaxResult.totalTax,
+      );
+      const done = Math.abs(extra - gainTax) < 0.5;
+      gainTax = extra;
+      takes = allocate(incomeTax + gainTax);
+      if (done) break;
+    }
+    const ltg = takes.reduce((t, x) => t + x.amount * gainFrac(x.a), 0);
+    if (ltg > 0.5) {
+      const final = evaluate(ctx, { pretax: draws.pretax + conversion, taxable: draws.taxable, roth: draws.roth }, true, ltg);
       gainTax = Math.max(0, final.tax.totalTax - convTaxResult.totalTax);
-      brokerageSale = sale;
       taxResult = final.tax;
     }
+    const byAccount: ConversionTaxPayment[] = takes.map((x) => ({
+      id: x.a.id,
+      label: x.a.label || x.a.kind,
+      kind: x.a.kind === "cash" ? "cash" : "brokerage",
+      amount: x.amount,
+      gain: x.amount * gainFrac(x.a),
+    }));
+    const fromCash = byAccount.filter((x) => x.kind === "cash").reduce((t, x) => t + x.amount, 0);
+    const brokerageSale = byAccount.filter((x) => x.kind === "brokerage").reduce((t, x) => t + x.amount, 0);
     // Whatever cash and the sale didn't cover is withheld from the conversion.
     const unpaid = Math.max(0, incomeTax + gainTax - fromCash - brokerageSale);
     // Withheld dollars are a distribution; under 59½ the 10% additional tax applies
@@ -818,6 +903,7 @@ export function planYear(household: Household, params: PlanParams): YearPlan {
       gainTax,
       withheld,
       penalty,
+      byAccount,
       toRoth: Math.max(0, conversion - withheld),
     };
     notes.push(conversionFundingNote(conversion, conversionFunding));

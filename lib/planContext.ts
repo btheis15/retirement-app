@@ -39,6 +39,7 @@ export function activeAssumptions(settings: PlannerSettings): ProjectionAssumpti
     spendingStrategy: settings.spendingStrategy,
     dividendMode: settings.dividendMode,
     conversionTaxSource: settings.conversionTaxSource,
+    conversionTaxAccounts: settings.conversionTaxAccounts,
   };
 }
 
@@ -60,6 +61,7 @@ export function yearPlanFor(
     irmaaMagi: household.priorMagi?.twoYearsAgo || undefined,
     dividendMode: settings.dividendMode,
     conversionTaxSource: settings.conversionTaxSource,
+    conversionTaxAccounts: settings.conversionTaxAccounts,
     conversion:
       withConversion && settings.useConversions
         ? conversionPickFor(settings, year) != null

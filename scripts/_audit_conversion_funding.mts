@@ -6,7 +6,8 @@
  *   - converted = withheld + what lands in the Roth
  *   - total conversion tax (income + capital gains on any sale + any penalty)
  *     = paid from cash + brokerage sold + withheld
- *   - "cash" never sells brokerage; "withhold" pays nothing from savings
+ *   - "cash" never sells brokerage; "withhold" pays nothing from savings;
+ *     "accounts" only touches the accounts the user picked, in their order
  *   - savings / brokerage are used only up to what's left after spending
  *   - the 10% penalty only under 59½, and equal to 10% of what's withheld
  *   - the YearPlan's conversionTax is that same total (the number every view shows)
@@ -17,6 +18,7 @@
  */
 import { projectLifetime } from "../lib/projection.ts";
 import { archetypes, DEFAULT_INPUTS, toAssumptions, fmt } from "./audit-kit.mts";
+import { bucketOf } from "../lib/accounts.ts";
 
 let failures = 0;
 let checked = 0;
@@ -25,11 +27,18 @@ const fail = (msg: string) => {
   if (failures <= 15) console.log("FAIL  " + msg);
 };
 
-const sources = ["outside", "cash", "withhold"] as const;
+const sources = ["outside", "cash", "withhold", "accounts"] as const;
 for (const { label, hh } of archetypes()) {
   const byS: Record<string, any> = {};
+  // "accounts": the user's picks, in their order — here the taxable accounts
+  // reversed with the first one left out (off-limits).
+  const taxable = hh.accounts.filter((a: any) => bucketOf(a.kind) === "taxable").map((a: any) => a.id);
+  const picks = taxable.slice(1).reverse();
   for (const src of sources) {
-    const A = toAssumptions({ strategy: "smart", bracketTarget: 0.24, conv: true, convMode: "fillBracket" }, DEFAULT_INPUTS, { conversionTaxSource: src });
+    const A = toAssumptions({ strategy: "smart", bracketTarget: 0.24, conv: true, convMode: "fillBracket" }, DEFAULT_INPUTS, {
+      conversionTaxSource: src,
+      conversionTaxAccounts: src === "accounts" ? picks : undefined,
+    });
     const p = projectLifetime(hh, A as any);
     byS[src] = p;
     for (const r of p.rows as any[]) {
@@ -45,6 +54,14 @@ for (const { label, hh } of archetypes()) {
         fail(`${tag}: paid ${fmt(f.fromCash + f.brokerageSale + f.withheld)} ≠ tax ${fmt(total)}`);
       if (src === "cash" && (f.brokerageSale > 0.5 || f.gainTax > 0.5)) fail(`${tag}: cash option sold brokerage`);
       if (src === "withhold" && (f.fromCash > 0.5 || f.brokerageSale > 0.5)) fail(`${tag}: withhold option used savings`);
+      if (src === "accounts") {
+        const used = f.byAccount.filter((p: any) => p.amount > 0.5).map((p: any) => p.id);
+        if (used.some((id: string) => !picks.includes(id))) fail(`${tag}: paid from an account the user left out`);
+        const order = used.map((id: string) => picks.indexOf(id));
+        if (order.some((v: number, i: number) => i > 0 && v < order[i - 1])) fail(`${tag}: accounts used out of the user's order`);
+      }
+      if (Math.abs(f.byAccount.reduce((t: number, p: any) => t + p.amount, 0) - (f.fromCash + f.brokerageSale)) > 0.5)
+        fail(`${tag}: per-account amounts don't add up`);
       if (f.penalty > 0.5 && r.selfAge > 59) fail(`${tag}: penalty at age ${r.selfAge}`);
       if (f.penalty > 0.5 && Math.abs(f.penalty - 0.1 * f.withheld) > 0.5) fail(`${tag}: penalty ${fmt(f.penalty)} ≠ 10% of withheld ${fmt(f.withheld)}`);
       if (f.withheld > 0.5 && r.selfAge <= 59 && f.penalty < 0.5) fail(`${tag}: withheld under 59½ without the penalty`);

@@ -62,6 +62,7 @@ export default function ProjectionPage() {
     sp: settings.spendingStrategy,
     dm: settings.dividendMode,
     cts: settings.conversionTaxSource,
+    cta: (settings.conversionTaxAccounts ?? []).join(","),
     cp: settings.conversionPick ?? null,
   });
 
@@ -76,6 +77,7 @@ export default function ProjectionPage() {
       spendingStrategy: settings.spendingStrategy,
       dividendMode: settings.dividendMode,
       conversionTaxSource: settings.conversionTaxSource,
+      conversionTaxAccounts: settings.conversionTaxAccounts,
     };
     const chosen = projectLifetime(household, {
       ...base,
@@ -121,6 +123,7 @@ export default function ProjectionPage() {
         spendingStrategy: settings.spendingStrategy,
       dividendMode: settings.dividendMode,
       conversionTaxSource: settings.conversionTaxSource,
+      conversionTaxAccounts: settings.conversionTaxAccounts,
       },
       model: returnModel(household.accounts),
       runs: MC_RUNS,
@@ -154,6 +157,7 @@ export default function ProjectionPage() {
         spendingStrategy: settings.spendingStrategy,
       dividendMode: settings.dividendMode,
       conversionTaxSource: settings.conversionTaxSource,
+      conversionTaxAccounts: settings.conversionTaxAccounts,
       }),
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [household, computeKey],
@@ -230,6 +234,7 @@ export default function ProjectionPage() {
     spendingStrategy: settings.spendingStrategy,
       dividendMode: settings.dividendMode,
       conversionTaxSource: settings.conversionTaxSource,
+      conversionTaxAccounts: settings.conversionTaxAccounts,
   });
 
   const runBootstrap = () => {

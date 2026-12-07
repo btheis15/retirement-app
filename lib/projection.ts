@@ -68,6 +68,8 @@ export interface ProjectionAssumptions {
   /** How each conversion's tax is paid: from savings then brokerage ("outside",
    *  default), savings only ("cash"), or withheld from the conversion. */
   conversionTaxSource?: ConversionTaxSource;
+  /** With "accounts": which cash/brokerage accounts pay it, in order. */
+  conversionTaxAccounts?: string[];
 }
 
 export interface ProjectionRow {
@@ -241,17 +243,23 @@ function creditRoth(accounts: Account[], amount: number) {
 
 /**
  * Move a Roth conversion through the real accounts, paying its tax the way the
- * user chose (planYear's conversionFunding): pull the gross from pre-tax, take the
- * cash part and any brokerage sale from the taxable bucket (cash first, then a
- * pro-rata brokerage sale, exactly as the tax was computed), and credit what isn't
- * withheld to the Roth.
+ * user chose (planYear's conversionFunding): pull the gross from pre-tax, take
+ * each account's share of the tax from exactly that account (cash, or a brokerage
+ * sale at its own basis, as the tax was computed), and credit what isn't withheld
+ * to the Roth.
  */
 function applyConversion(accounts: Account[], plan: YearPlan) {
   const gross = plan.conversion;
   if (gross <= 0) return;
   const f = plan.conversionFunding;
   drawFromBucket(accounts, "pretax", gross);
-  if (f) drawFromBucket(accounts, "taxable", f.fromCash + f.brokerageSale);
+  for (const p of f?.byAccount ?? []) {
+    const a = accounts.find((x) => x.id === p.id);
+    if (!a || a.balance <= 0) continue;
+    const take = Math.min(a.balance, p.amount);
+    if (a.costBasis != null) a.costBasis = a.costBasis * (1 - take / a.balance);
+    a.balance -= take;
+  }
   creditRoth(accounts, f ? f.toRoth : gross);
 }
 
@@ -556,6 +564,7 @@ export function projectLifetime(household: Household, assumptions: ProjectionRes
       irmaaMagi: magiByYear.get(year - 2), // IRMAA's 2-year MAGI lookback
       dividendMode: assumptions.dividendMode,
       conversionTaxSource: assumptions.conversionTaxSource,
+      conversionTaxAccounts: assumptions.conversionTaxAccounts,
     });
     magiByYear.set(year, plan.tax.magi);
     for (const e of plan.earningsTest) monthsWithheld[e.who] += e.monthsWithheldEquivalent;

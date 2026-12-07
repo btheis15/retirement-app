@@ -44,6 +44,8 @@ export interface LabAssumptions {
   dividendMode?: "reinvest" | "spend";
   /** How a Roth conversion's tax is paid — the user's choice (see optimizer). */
   conversionTaxSource?: ConversionTaxSource;
+  /** With "accounts": which cash/brokerage accounts pay it, in order. */
+  conversionTaxAccounts?: string[];
 }
 
 function toProjAssumptions(base: LabAssumptions, c: PlanConfig): ProjectionAssumptions {
@@ -59,6 +61,7 @@ function toProjAssumptions(base: LabAssumptions, c: PlanConfig): ProjectionAssum
     spendingStrategy: base.spendingStrategy ?? "constant",
     dividendMode: base.dividendMode,
     conversionTaxSource: base.conversionTaxSource,
+    conversionTaxAccounts: base.conversionTaxAccounts,
   };
 }
 

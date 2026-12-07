@@ -860,8 +860,8 @@ export function ClientReport({
               <P className="mt-1 text-[11px] text-[#5b6b70]">
                 &ldquo;Tax on it&rdquo; is the extra tax the conversion causes that year (plus any capital-gains tax from
                 selling brokerage to pay it, and any early-withdrawal penalty). &ldquo;Withheld&rdquo; is the part taken
-                out of the conversion itself; the rest is paid from savings
-                {settings.conversionTaxSource === "outside" ? " and brokerage" : ""}, as you chose.
+                out of the conversion itself; the rest is paid the way you chose:{" "}
+                {TAX_SOURCE_META[settings.conversionTaxSource].phrase}.
               </P>
               <P className="mt-1 text-[11px] text-[#5b6b70]">Future amounts re-size every year with your actual balances and income — treat them as the plan&apos;s current estimate.</P>
             </>

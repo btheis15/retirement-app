@@ -67,6 +67,8 @@ export interface PlanInputs {
   spendingStrategy?: "constant" | "flatNominal" | "guardrails";
   /** How a Roth conversion's tax is paid — the user's choice (see optimizer). */
   conversionTaxSource?: ConversionTaxSource;
+  /** With "accounts": which cash/brokerage accounts pay it, in order. */
+  conversionTaxAccounts?: string[];
 }
 
 export interface PlanMetrics {
@@ -198,6 +200,7 @@ export function evaluateConfig(household: Household, inputs: PlanInputs, c: { co
     heirTaxRate: inputs.heirTaxRate,
     dividendMode: inputs.dividendMode,
     conversionTaxSource: inputs.conversionTaxSource,
+    conversionTaxAccounts: inputs.conversionTaxAccounts,
     spendingStrategy: inputs.spendingStrategy ?? "constant",
   });
   return { config: c.config, label: c.label, projection, metrics: metricsOf(projection) };

@@ -94,6 +94,10 @@ export interface PlannerSettings {
    *  only; the rest is withheld), or "withhold" (withheld from the conversion).
    *  Every projection models it, so the numbers follow the choice. */
   conversionTaxSource: ConversionTaxSource;
+  /** For conversionTaxSource "accounts": the cash/brokerage account ids the user
+   *  allows to pay the conversion tax, in the order to use them. Any account left
+   *  out (say, one set aside for the long term) is never touched for it. */
+  conversionTaxAccounts?: string[];
   /** The year the user last chose conversionTaxSource for. The choice is made
    *  fresh each year (like the conversion amount): in a new year it still drives
    *  the numbers, but the walkthrough asks again and shows last year's choice. */
@@ -142,6 +146,8 @@ export interface YearDecision {
   taxFromCash?: number;
   taxBrokerageSale?: number;
   toRoth?: number;
+  /** Exactly which accounts paid it, e.g. "$19,762 from Savings and $9,893 from Brokerage". */
+  taxPaidFrom?: string;
 }
 
 /** Whether the user chose how to pay the conversion tax for `year`. */

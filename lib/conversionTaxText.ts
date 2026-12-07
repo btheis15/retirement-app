@@ -22,6 +22,12 @@ export const TAX_SOURCE_META: Record<ConversionTaxSource, { label: string; short
     phrase: "paying it from savings only",
     how: "The tax comes from your cash savings (checking, savings, money market, CDs). Your investments are never sold for it. Once savings run out, the rest is withheld from the conversion.",
   },
+  accounts: {
+    label: "From accounts you pick",
+    short: "accounts you picked",
+    phrase: "paying it from the accounts you picked",
+    how: "You pick exactly which savings and brokerage accounts may pay it, and in what order. Accounts you leave out are never touched for this tax. Whatever your picks can't cover is withheld from the conversion.",
+  },
   withhold: {
     label: "Withhold it from the conversion",
     short: "withheld from the conversion",
@@ -36,6 +42,13 @@ const penaltyLine = (f: ConversionFunding) =>
     ? `Because you're under 59½, the withheld money counts as an early withdrawal: the IRS adds a 10% penalty of about ${money(f.penalty)}, which the withholding covers.`
     : null;
 
+/** "$X from Savings, $Y from Brokerage" — the exact accounts, in order. */
+export function accountList(f: ConversionFunding, kind?: "cash" | "brokerage"): string {
+  const parts = f.byAccount.filter((p) => (!kind || p.kind === kind) && p.amount > 0.5).map((p) => `${money(p.amount)} from ${p.label}`);
+  if (parts.length <= 1) return parts.join("");
+  return `${parts.slice(0, -1).join(", ")} and ${parts[parts.length - 1]}`;
+}
+
 /** The exact steps for one year's conversion, in order. */
 export function conversionSteps(conversion: number, f: ConversionFunding | null): string[] {
   if (conversion <= 0.5) return [];
@@ -48,13 +61,17 @@ export function conversionSteps(conversion: number, f: ConversionFunding | null)
   );
   if (f.brokerageSale > 0.5)
     steps.push(
-      `Sell about ${money(f.brokerageSale)} of your brokerage investments to pay ${f.fromCash > 0.5 ? "the rest of " : ""}the tax. That sale adds about ${money(f.gainTax)} of capital-gains tax, which this amount already covers.`,
+      `Sell ${accountList(f, "brokerage")} to pay ${f.fromCash > 0.5 ? "the rest of " : ""}the tax. Selling realizes about ${money(
+        f.byAccount.reduce((t, p) => t + p.gain, 0),
+      )} of capital gain, which adds about ${money(f.gainTax)} of tax; this amount already covers it.`,
     );
   const outside = f.fromCash + f.brokerageSale;
   if (outside > 0.5)
     steps.push(
-      `Pay ${money(outside)} to the IRS${f.fromCash > 0.5 ? ` (${f.brokerageSale > 0.5 ? `${money(f.fromCash)} of it ` : ""}from your cash savings)` : ""} as an estimated tax payment (IRS Direct Pay or Form 1040-ES), by the next quarterly due date after you convert: Apr 15, Jun 15, Sep 15 or Jan 15.`,
+      `Pay ${money(outside)} to the IRS (${accountList(f, "cash") ? `${accountList(f, "cash")}${f.brokerageSale > 0.5 ? ", plus the sale proceeds" : ""}` : "the sale proceeds"}) as an estimated tax payment (IRS Direct Pay or Form 1040-ES), by the next quarterly due date after you convert: Apr 15, Jun 15, Sep 15 or Jan 15.`,
     );
+  if (f.source === "accounts" && f.withheld > 0.5)
+    steps.push(`The accounts you picked can't cover all of it, so the rest (${money(f.withheld)}) is withheld from the conversion.`);
   const pen = penaltyLine(f);
   if (pen) steps.push(pen);
   return steps;
@@ -64,8 +81,8 @@ export function conversionSteps(conversion: number, f: ConversionFunding | null)
 export function fundingSummary(conversion: number, f: ConversionFunding | null, chosen = true): string {
   if (!f || conversion <= 0.5) return "";
   const parts: string[] = [];
-  if (f.fromCash > 0.5) parts.push(`${money(f.fromCash)} from savings`);
-  if (f.brokerageSale > 0.5) parts.push(`${money(f.brokerageSale)} from selling brokerage investments`);
+  if (f.fromCash > 0.5) parts.push(accountList(f, "cash"));
+  if (f.brokerageSale > 0.5) parts.push(`selling ${accountList(f, "brokerage")}`);
   if (f.withheld > 0.5) parts.push(`${money(f.withheld)} withheld from the conversion`);
   const total = f.incomeTax + f.gainTax + f.penalty;
   return `Tax on it: about ${money(total)}, paid ${parts.join(" + ")} (${chosen ? "your choice" : "not chosen for this year yet, so using"}: ${TAX_SOURCE_META[f.source].short}). ${money(f.toRoth)} lands in your Roth.`;
@@ -74,6 +91,7 @@ export function fundingSummary(conversion: number, f: ConversionFunding | null, 
 /** Why the choice didn't fully hold this year (savings or brokerage ran out). */
 export function fundingShortfallNote(f: ConversionFunding | null): string | null {
   if (!f || f.withheld <= 0.5 || f.source === "withhold") return null;
+  if (f.source === "accounts") return `The accounts you picked can't cover all of it this year, so ${money(f.withheld)} is withheld from the conversion.`;
   return f.source === "cash"
     ? `Your cash savings can't cover all of it this year, so ${money(f.withheld)} is withheld from the conversion.`
     : `Your savings and brokerage can't cover all of it this year, so ${money(f.withheld)} is withheld from the conversion.`;
