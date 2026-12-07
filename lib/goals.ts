@@ -13,7 +13,7 @@
  */
 
 import { Household } from "./accounts";
-import { BracketTarget, StrategyId } from "./optimizer";
+import { BracketTarget, StrategyId, ConversionTaxSource, ConversionTaxPick } from "./optimizer";
 import { projectLifetime, ProjectionResult } from "./projection";
 import { fullRetirementAge } from "./socialSecurity";
 import { GoalId } from "./defaults";
@@ -65,6 +65,11 @@ export interface PlanInputs {
   /** How spending moves year to year — the same setting every projection uses, so
    *  the recommender scores plans exactly as the app then shows them. */
   spendingStrategy?: "constant" | "flatNominal" | "guardrails";
+  /** How a Roth conversion's tax is paid — the user's choice (see optimizer). */
+  conversionTaxSource?: ConversionTaxSource;
+  /** With "accounts": which cash/brokerage accounts pay it, in order. */
+  conversionTaxAccounts?: ConversionTaxPick[];
+  conversionTaxByYear?: Record<string, { source: ConversionTaxSource; accounts?: ConversionTaxPick[] }>;
 }
 
 export interface PlanMetrics {
@@ -195,6 +200,9 @@ export function evaluateConfig(household: Household, inputs: PlanInputs, c: { co
     survivor: inputs.survivor ?? null,
     heirTaxRate: inputs.heirTaxRate,
     dividendMode: inputs.dividendMode,
+    conversionTaxSource: inputs.conversionTaxSource,
+    conversionTaxAccounts: inputs.conversionTaxAccounts,
+    conversionTaxByYear: inputs.conversionTaxByYear,
     spendingStrategy: inputs.spendingStrategy ?? "constant",
   });
   return { config: c.config, label: c.label, projection, metrics: metricsOf(projection) };

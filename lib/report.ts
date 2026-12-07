@@ -9,7 +9,7 @@
  */
 
 import { Account, Household, Holding, ageInYear, bucketOf, holdingValue, sumBuckets, BucketTotals, ACCOUNT_KIND_META } from "./accounts";
-import { PlannerSettings } from "./defaults";
+import { PlannerSettings, taxSourceChosenFor } from "./defaults";
 import { buildPlanContext, conversionImpact, ConversionImpact, PlanContext } from "./planContext";
 import { buildChecklist, ChecklistItem } from "./checklist";
 import { buildIrmaaStatus, IrmaaStatus, irmaaRoomPhrase } from "./irmaaStatus";
@@ -88,7 +88,7 @@ export interface ReportData {
   irmaa: IrmaaStatus | null;
   pace: YearPace;
   conv: ConversionImpact | null;
-  convSchedule: { year: number; age: number; amount: number; marginalRate: number; irmaaLabel: string }[];
+  convSchedule: { year: number; age: number; amount: number; marginalRate: number; irmaaLabel: string; tax: number; withheld: number; toRoth: number }[];
   strategies: StrategyRow[];
   milestones: Milestone[];
   opportunities: Opportunity[];
@@ -167,9 +167,11 @@ export function buildReport(household: Household, settings: PlannerSettings, now
     : irmaa.inSurcharge
       ? `This year's income sets your ${irmaa.billingYear} Medicare premium${irmaa.enrolleesAtBilling > 1 ? "s" : ""} at ${irmaa.label.toLowerCase()} — about $${Math.round(irmaa.perPersonMonthly)}/mo per person above the standard premium.`
       : `No Medicare surcharge at this income${irmaa.atTop ? "" : ` — ${irmaaRoomPhrase(irmaa)}`}.`;
-  const todo = buildChecklist(household, planConv, { yearTaxTotal, irmaaLine });
+  const todo = buildChecklist(household, planConv, { yearTaxTotal, irmaaLine, taxSourceChosen: taxSourceChosenFor(settings, year) });
   const medicareEligible = plan.selfAge >= 65 || (hasSpouse && plan.spouseAge >= 65);
-  const pace = buildYearPace(plan, { now, medicareEligible, extraTax: yearTaxTotal - plan.tax.totalTax });
+  // Tax withheld from the conversion is paid by the custodian, not set aside.
+  const convWithheld = activeProj.rows[0]?.conversionFunding?.withheld ?? 0;
+  const pace = buildYearPace(plan, { now, medicareEligible, extraTax: Math.max(0, yearTaxTotal - plan.tax.totalTax - convWithheld) });
   const pretaxGross = planConv.withdrawals.pretax;
   const pct = pretaxGross > 0 ? Math.ceil((yearTaxTotal / pretaxGross) * 100) : Infinity;
   const withholdPct = pct <= 90 ? pct : null;
@@ -179,7 +181,19 @@ export function buildReport(household: Household, settings: PlannerSettings, now
   const conv = conversionImpact(household, settings, activeProj);
   const convSchedule = activeProj.rows
     .filter((r) => r.conversion > 0.5)
-    .map((r) => ({ year: r.year, age: r.selfAge, amount: r.conversion, marginalRate: r.marginalRate, irmaaLabel: r.irmaaLabel }));
+    .map((r) => {
+      const f = r.conversionFunding;
+      return {
+        year: r.year,
+        age: r.selfAge,
+        amount: r.conversion,
+        marginalRate: r.marginalRate,
+        irmaaLabel: r.irmaaLabel,
+        tax: f ? f.incomeTax + f.gainTax + f.penalty : 0,
+        withheld: f ? f.withheld : 0,
+        toRoth: f ? f.toRoth : r.conversion,
+      };
+    });
   const strategies: StrategyRow[] = (["conventional", "smart", "proportional"] as StrategyId[]).map((id) => {
     const p = id === settings.strategy ? activeProj : projectLifetime(household, { ...ctx.assumptions, strategy: id });
     return {

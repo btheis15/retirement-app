@@ -1,5 +1,5 @@
 import { Household, defaultRetirementYear } from "./accounts";
-import { BracketTarget, StrategyId } from "./optimizer";
+import { BracketTarget, ConversionTaxSource, ConversionTaxPick, StrategyId } from "./optimizer";
 import type { Sex } from "./mortality";
 import type { ReturnChoice } from "./returnOptions";
 
@@ -88,6 +88,27 @@ export interface PlannerSettings {
    *  spending. Either way they're taxed each year. No effect on retirement-account
    *  holdings (those aren't taxed until withdrawn). */
   dividendMode: "reinvest" | "spend";
+  /** How the tax on a Roth conversion gets paid — the user's choice, made on its
+   *  own walkthrough step: "outside" (cash savings first, then selling brokerage
+   *  investments; the whole conversion reaches the Roth), "cash" (cash savings
+   *  only; the rest is withheld), or "withhold" (withheld from the conversion).
+   *  Every projection models it, so the numbers follow the choice. */
+  conversionTaxSource: ConversionTaxSource;
+  /** For conversionTaxSource "accounts": the cash/brokerage account ids the user
+   *  allows to pay the conversion tax, in the order to use them. Any account left
+   *  out (say, one set aside for the long term) is never touched for it. */
+  conversionTaxAccounts?: ConversionTaxPick[];
+  /** Each year's own confirmed choice of how to pay that year's conversion
+   *  tax (keyed by year). A year without one isn't confirmed yet and uses the
+   *  method above (conversionTaxSource / conversionTaxAccounts), which is
+   *  also what the forecast uses for every later year. Each new year the user
+   *  confirms again, with last year's choice shown. */
+  conversionTaxPlans?: Record<string, ConversionTaxPlan>;
+  /** Whether the forecast assumes each year's choice carries into the years
+   *  after it (the default). Forecast only: every year is still chosen fresh.
+   *  When false, conversionTaxSource / conversionTaxAccounts are the user's own
+   *  separate method for all future years. */
+  conversionTaxFutureSame?: boolean;
   /** For the "most money" goal: how to rank candidate plans across simulated markets.
    *  "winRate" (most often ends richest — the default), "median" (highest typical
    *  ending estate), or "mean" (highest average/upside). All run on common random
@@ -122,6 +143,46 @@ export interface YearDecision {
   rmd: number;
   /** Total savings when the year was first recorded (≈ start of year). */
   startBalance: number;
+  /** How that year's conversion tax was paid, and whether the user chose it
+   *  for that year (false = the plan's carried-over or default choice). */
+  taxSource?: ConversionTaxSource;
+  taxSourceChosen?: boolean;
+  /** That year's split: withheld from the conversion, paid from cash savings,
+   *  brokerage sold to pay it, and what landed in the Roth. */
+  taxWithheld?: number;
+  taxFromCash?: number;
+  taxBrokerageSale?: number;
+  toRoth?: number;
+  /** Exactly which accounts paid it, e.g. "$19,762 from Savings and $9,893 from Brokerage". */
+  taxPaidFrom?: string;
+}
+
+/** One year's choice of how to pay that year's conversion tax. */
+export interface ConversionTaxPlan {
+  source: ConversionTaxSource;
+  accounts?: ConversionTaxPick[];
+}
+
+/** Whether the forecast reuses each year's choice for the years after it. */
+export function taxFutureSame(s: PlannerSettings): boolean {
+  return s.conversionTaxFutureSame !== false;
+}
+
+/** Whether the user confirmed how to pay the conversion tax for `year`. */
+export function taxSourceChosenFor(s: PlannerSettings, year: number = new Date().getFullYear()): boolean {
+  return !!s.conversionTaxPlans?.[String(year)];
+}
+
+/** How `year`'s conversion tax is paid: that year's confirmed choice, else the
+ *  method the forecast assumes for years not yet chosen. */
+export function taxPlanFor(s: PlannerSettings, year: number = new Date().getFullYear()): ConversionTaxPlan {
+  return s.conversionTaxPlans?.[String(year)] ?? { source: s.conversionTaxSource, accounts: s.conversionTaxAccounts };
+}
+
+/** planYear params for `year`'s conversion tax. */
+export function taxPlanParams(s: PlannerSettings, year: number = new Date().getFullYear()) {
+  const t = taxPlanFor(s, year);
+  return { conversionTaxSource: t.source, conversionTaxAccounts: t.accounts };
 }
 
 export interface ConversionPick {
@@ -171,6 +232,7 @@ export const DEFAULT_SETTINGS: PlannerSettings = {
   heirTaxRate: 0.24,
   spendingStrategy: "constant",
   dividendMode: "reinvest",
+  conversionTaxSource: "outside",
   mostMoneyMetric: "winRate",
   selfSex: "blended",
   spouseSex: "blended",

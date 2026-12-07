@@ -13,6 +13,7 @@
 import Link from "next/link";
 import { money, moneyCompact } from "@/lib/format";
 import { YearDecision } from "@/lib/defaults";
+import { TAX_SOURCE_META } from "@/lib/conversionTaxText";
 
 const adjustHref = (step: string) => `/?step=${step}`;
 
@@ -35,6 +36,8 @@ export function YearCheckIn({
   balanceNow,
   prev,
   prevConversionDone,
+  taxSourceLabel,
+  taxSourceChosen,
   onKeep,
 }: {
   year: number;
@@ -53,6 +56,9 @@ export function YearCheckIn({
   prev: (YearDecision & { year: number }) | null;
   /** Dollars the user marked done for last year's conversion, if they did. */
   prevConversionDone: number | null;
+  /** How the conversion's tax is paid (the user's choice, or the default in use). */
+  taxSourceLabel?: string;
+  taxSourceChosen?: boolean;
   onKeep: () => void;
 }) {
   const py = prev?.year;
@@ -106,6 +112,24 @@ export function YearCheckIn({
       href: adjustHref("rollconfirm"),
       action: "Customize",
     });
+    if (conversionsOn && taxSourceLabel) {
+      rows.push({
+        icon: "🧾",
+        label: "How the conversion's tax is paid",
+        value: taxSourceLabel,
+        note: taxSourceChosen
+          ? `Your choice for ${year}. It decides how much of the tax comes out of the converted money and how much lands in your Roth.`
+          : `Not chosen for ${year} yet, so the plan carries this over for now. Choose again for this year.`,
+        prev:
+          prev?.taxSource && py != null
+            ? `${TAX_SOURCE_META[prev.taxSource].short}${
+                (prev.taxWithheld ?? 0) > 0.5 ? `, ${money(prev.taxWithheld!)} out of the converted money` : ", none out of the converted money"
+              }${prev.toRoth != null ? `, ${money(prev.toRoth)} into the Roth` : ""}`
+            : undefined,
+        href: adjustHref("convtax"),
+        action: "Change",
+      });
+    }
   }
   if (rmd > 0.5) {
     rows.push({

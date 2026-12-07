@@ -33,11 +33,13 @@ import {
   CLAIM_MAX,
 } from "@/lib/socialSecurity";
 import { ageInYear, bucketOf, Household, wageForYear, monthsWorkedInYear } from "@/lib/accounts";
-import { conversionPickFor, convertFromSettings, GoalId, PlannerSettings, survivorFromSettings, YearDecision } from "@/lib/defaults";
+import { conversionPickFor, convertFromSettings, GoalId, PlannerSettings, survivorFromSettings, taxFutureSame, taxPlanFor, taxSourceChosenFor, YearDecision } from "@/lib/defaults";
 import { MonteCarloResult } from "@/lib/monteCarlo";
 import { computeMonteCarlo } from "@/lib/mcClient";
 import { returnModel } from "@/lib/returns";
 import { money, moneyCompact, percent, oddsText } from "@/lib/format";
+import { TAX_SOURCE_META, fundingSummary, accountList, describePicks } from "@/lib/conversionTaxText";
+import { normalizeTaxPicks } from "@/lib/optimizer";
 import { HEX } from "@/lib/palette";
 import { SOURCES } from "@/lib/sources";
 import { AdjustSheet } from "@/components/AdjustSheet";
@@ -87,6 +89,7 @@ export default function PlanPage() {
   // Active lifetime plan (respects the conversion mode) — its first row is this year.
   const activeProj = useMemo(() => projectLifetime(household, activeAssumptions(settings)), [household, settings]);
   const thisYearConversion = activeProj.rows[0]?.conversion ?? 0;
+  const thisYearFunding = activeProj.rows[0]?.conversionFunding ?? null;
   // This year's recommended conversion — only differs from thisYearConversion
   // when the user picked their own amount (or skipped) for this year.
   const thisYearPick = conversionPickFor(settings, year);
@@ -120,14 +123,31 @@ export default function PlanPage() {
       conversionChoice,
       rmd: Math.round(plan.rmd),
       startBalance: prev?.startBalance ?? Math.round(household.accounts.reduce((t, a) => t + a.balance, 0)),
+      // How this year's conversion tax gets paid — shown next year for reference.
+      ...(thisYearFunding && thisYearConversion > 0.5
+        ? {
+            taxSource: thisYearFunding.source,
+            taxSourceChosen: taxSourceChosenFor(settings, year),
+            taxWithheld: Math.round(thisYearFunding.withheld),
+            taxFromCash: Math.round(thisYearFunding.fromCash),
+            taxBrokerageSale: Math.round(thisYearFunding.brokerageSale),
+            toRoth: Math.round(thisYearFunding.toRoth),
+            taxPaidFrom: accountList(thisYearFunding) || undefined,
+          }
+        : {}),
     };
-    if (prev && (Object.keys(next) as (keyof YearDecision)[]).every((k) => prev[k] === next[k])) return;
+    if (
+      prev &&
+      (Object.keys(next) as (keyof YearDecision)[]).every((k) => prev[k] === next[k]) &&
+      (Object.keys(prev) as (keyof YearDecision)[]).every((k) => prev[k] === next[k])
+    )
+      return;
     const kept = Object.fromEntries(
       Object.entries({ ...settings.yearDecisions, [key]: next }).filter(([y]) => Number(y) >= year - 5),
     );
     updateSettings({ yearDecisions: kept }, { quiet: true });
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [ready, mode, year, plan.spendingTarget, plan.rmd, thisYearConversion, recommendedConversion, settings.useConversions, thisYearPick, settings.walkthroughDone?.own]);
+  }, [ready, mode, year, plan.spendingTarget, plan.rmd, thisYearConversion, recommendedConversion, settings.useConversions, thisYearPick, settings.walkthroughDone?.own, thisYearFunding, settings.conversionTaxPlans]);
 
   // The year's FULL tax bill includes the Roth conversion's tax — quoting only
   // the spending tax next to a step list that orders a six-figure conversion
@@ -147,8 +167,10 @@ export default function PlanPage() {
   const pace = useMemo(() => {
     const spouseReal = household.spouse && household.spouse.birthYear > 1900;
     const medicareEligible = plan.selfAge >= 65 || (spouseReal && plan.spouseAge >= 65);
-    return buildYearPace(plan, { now: new Date(), medicareEligible, extraTax: thisYearConversionTax });
-  }, [plan, household.spouse, thisYearConversionTax]);
+    // Tax withheld from the conversion is paid by the custodian, not set aside.
+    const withheld = activeProj.rows[0]?.conversionFunding?.withheld ?? 0;
+    return buildYearPace(plan, { now: new Date(), medicareEligible, extraTax: Math.max(0, thisYearConversionTax - withheld) });
+  }, [plan, household.spouse, thisYearConversionTax, activeProj]);
 
   // This year WITH the active conversion — the same YearPlan the walkthrough's
   // finale previews, so the to-do list (named accounts, conversion, tax) matches
@@ -181,7 +203,7 @@ export default function PlanPage() {
   const confKey = JSON.stringify([
     settings.strategy, settings.bracketTarget, settings.useConversions, settings.convertMode, settings.convertUntilAge,
     settings.returnRate, settings.inflationRate, settings.endAge, settings.survivorModel, settings.firstDeathAge,
-    settings.heirTaxRate, settings.spendingStrategy, settings.dividendMode,
+    settings.heirTaxRate, settings.spendingStrategy, settings.dividendMode, settings.conversionTaxSource,
   ]);
   useEffect(() => {
     if (!ready) return;
@@ -269,7 +291,7 @@ export default function PlanPage() {
   // couple's two RMDs get their own "Mark done" records. ----
   const rmdCount = planConv.rmdDetails.filter((d) => d.amount > 0.5).length;
   let rmdSeen = 0;
-  const todoItems = buildChecklist(household, planConv, { yearTaxTotal })
+  const todoItems = buildChecklist(household, planConv, { yearTaxTotal, taxSourceChosen: taxSourceChosenFor(settings, year) })
     .filter((i) => i.kind !== "irmaa") // Medicare has its own card under "Why"
     .map((i) => {
       const step = doneStepOf(i.kind);
@@ -342,6 +364,8 @@ export default function PlanPage() {
           balanceNow={household.accounts.reduce((t, a) => t + a.balance, 0)}
           prev={prevDecision && prevDecisionYear != null ? { year: prevDecisionYear, ...prevDecision } : null}
           prevConversionDone={prevDecisionYear != null ? settings.doneActions?.[`${prevDecisionYear}:conversion`]?.amount ?? null : null}
+          taxSourceLabel={TAX_SOURCE_META[taxPlanFor(settings, year).source].label}
+          taxSourceChosen={taxSourceChosenFor(settings, year)}
           onKeep={() => {
             updateSettings({ checkInYear: year });
             markReviewed();
@@ -708,8 +732,12 @@ export default function PlanPage() {
         )}
         {thisYearConversionTax > 0.5 && (
           <p className="mt-2 text-[11px] leading-snug text-foreground/65">
-            The Roth conversion adds <strong>{money(thisYearConversionTax)}</strong> of tax on top of this table — paid
-            from cash, not from the spending money above.
+            The Roth conversion adds <strong>{money(thisYearConversionTax)}</strong> of tax on top of this table. It
+            isn&apos;t paid from the spending money above.{" "}
+            {fundingSummary(planConv.conversion, planConv.conversionFunding, taxSourceChosenFor(settings, year))}{" "}
+            <Link href="/?step=convtax" className="font-semibold text-primary underline-offset-2 hover:underline">
+              Change how it&apos;s paid →
+            </Link>
           </p>
         )}
         {ssPending.length > 0 && (
@@ -1278,6 +1306,9 @@ function GoalAndRecommendation() {
     ea: settings.endAge,
     cua: recWindow,
     dm: settings.dividendMode,
+    cts: settings.conversionTaxSource,
+    ctp: JSON.stringify(settings.conversionTaxPlans ?? {}),
+    cta: (settings.conversionTaxAccounts ?? []).map((x) => (typeof x === "string" ? x : `${x.id}:${x.mode}:${x.value}`)).join(","),
     sm: settings.survivorModel,
     fda: settings.firstDeathAge,
     htr: settings.heirTaxRate,
@@ -1300,6 +1331,9 @@ function GoalAndRecommendation() {
         heirTaxRate: settings.heirTaxRate,
         spendingStrategy: settings.spendingStrategy,
         dividendMode: settings.dividendMode,
+        conversionTaxSource: settings.conversionTaxSource,
+        conversionTaxAccounts: settings.conversionTaxAccounts,
+        conversionTaxByYear: settings.conversionTaxPlans,
       },
       model: returnModel(household.accounts),
       // 1,000 runs + fixed seed → matches the Forecast tab's confidence number
@@ -1469,6 +1503,9 @@ function LookingAhead() {
         survivor: survivorFromSettings(settings),
         spendingStrategy: settings.spendingStrategy,
         dividendMode: settings.dividendMode,
+        conversionTaxSource: settings.conversionTaxSource,
+        conversionTaxAccounts: settings.conversionTaxAccounts,
+        conversionTaxByYear: settings.conversionTaxPlans,
         heirTaxRate: settings.heirTaxRate,
       }),
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -1646,6 +1683,35 @@ function RolloverPlanCard({ conv }: { conv: ConversionImpact }) {
             <AdjustLink step="rollconfirm" />
           </div>
         </div>
+        {settings.useConversions && (
+          <div className="mt-2 rounded-xl border border-border bg-background/60 px-3 py-2.5">
+            <div className="flex items-center justify-between gap-3">
+              <div className="min-w-0">
+                <div className="text-[13px] font-semibold">
+                  Tax on {year}&apos;s conversion: {TAX_SOURCE_META[taxPlanFor(settings, year).source].phrase}
+                </div>
+                <div className="mt-0.5 text-[12px] leading-snug text-foreground/65">
+                  {taxSourceChosenFor(settings, year)
+                    ? `Your choice for ${year}. `
+                    : `Not confirmed for ${year} yet, so the plan assumes this until you choose. `}
+                  {TAX_SOURCE_META[taxPlanFor(settings, year).source].how}
+                  {taxPlanFor(settings, year).source === "accounts" && (
+                    <>
+                      {" "}Your split:{" "}
+                      {describePicks(normalizeTaxPicks(taxPlanFor(settings, year).accounts), household.accounts)}.
+                    </>
+                  )}
+                  {" "}
+                  {settings.conversionTaxSource === taxPlanFor(settings, year).source && taxFutureSame(settings)
+                    ? "The forecast assumes the same way in later years"
+                    : `The forecast assumes ${settings.conversionTaxSource === "accounts" ? `your own split (${describePicks(normalizeTaxPicks(settings.conversionTaxAccounts), household.accounts)})` : TAX_SOURCE_META[settings.conversionTaxSource].phrase} in later years`}
+                  ; you choose again each year.
+                </div>
+              </div>
+              <AdjustLink step="convtax" label="Choose" />
+            </div>
+          </div>
+        )}
         <div className="mt-3 flex flex-wrap gap-x-3 gap-y-1">
           {[SOURCES.rothConversion, SOURCES.rmd, SOURCES.rothNoRmd].map((s, i) => (
             <a

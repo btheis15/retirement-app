@@ -9,7 +9,7 @@
  * numbers"); this is the calm front door so nobody has to study the page.
  */
 
-import { useMemo, useState, useEffect, useRef, useDeferredValue, useTransition, ReactNode } from "react";
+import { useCallback, useMemo, useState, useEffect, useRef, useDeferredValue, useTransition, ReactNode } from "react";
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 import { useStore } from "@/components/HouseholdProvider";
@@ -20,7 +20,8 @@ import { spendingSweep } from "@/lib/spendingSweep";
 import { spendImpact } from "@/lib/spendImpact";
 import { dividendBreakdown, dividendIncomeTrajectory } from "@/lib/dividends";
 import { AnimatedNumber, FanChart } from "@/components/charts";
-import { planYear, STRATEGY_META } from "@/lib/optimizer";
+import { planYear, STRATEGY_META, ConversionTaxSource, ConversionTaxPick, ConversionFunding, WITHHOLD_PICK, normalizeTaxPicks, taxableLeftAfterDraw } from "@/lib/optimizer";
+import { TAX_SOURCE_META, conversionSteps, fundingSummary, describePicks } from "@/lib/conversionTaxText";
 import { buildChecklist } from "@/lib/checklist";
 import { ltcgZeroCeiling, arbitrageCeiling, ordinaryBracketCeiling } from "@/lib/tax/engine";
 import { FILING_CONSTANTS, FilingStatus } from "@/lib/tax/constants";
@@ -38,7 +39,7 @@ import { returnModel } from "@/lib/returns";
 import { buildReturnOptions, matchReturnChoice, describeMix } from "@/lib/returnOptions";
 import { ReturnMethodInfo } from "@/components/ReturnMethodInfo";
 import { YearField } from "@/components/inputs";
-import { conversionPickFor, convertFromSettings, GoalId, survivorFromSettings, SPEND_MAX } from "@/lib/defaults";
+import { conversionPickFor, convertFromSettings, GoalId, survivorFromSettings, SPEND_MAX, taxFutureSame, taxSourceChosenFor, taxPlanFor, taxPlanParams, ConversionTaxPlan } from "@/lib/defaults";
 import { adjustedAnnualBenefit, fullRetirementAge, earningsTestWithholding } from "@/lib/socialSecurity";
 import { useMarketPulse } from "@/components/MarketCheck";
 import { rmdStartAge } from "@/lib/tax/constants";
@@ -79,6 +80,7 @@ const STEP_CHAPTER: Record<string, ChapterId> = {
   "spend-growth": "spending",
   markets: "markets",
   rollconfirm: "conversion",
+  convtax: "conversion",
   roll: "markets",
 };
 
@@ -631,6 +633,11 @@ export function GuidedPlan({ onSeeDetails }: { onSeeDetails: () => void }) {
     setDir(clamped >= step ? "fwd" : "back");
     setStep(clamped);
   };
+  // Jump to a step by key (for "Change →" links that point back to a decision).
+  const goKey = (key: string) => {
+    const i = steps.findIndex((x) => x.key === key);
+    if (i >= 0) go(i);
+  };
   // Always land at the TOP of each new step (desktop AND mobile) — run it AFTER the
   // new step renders, instantly, and cover whichever element is the scroller. Doing
   // it in the click handler (pre-render) or with smooth behavior let the slide
@@ -665,6 +672,9 @@ export function GuidedPlan({ onSeeDetails }: { onSeeDetails: () => void }) {
       heirTaxRate: settings.heirTaxRate,
       spendingStrategy: settings.spendingStrategy,
       dividendMode: settings.dividendMode,
+      conversionTaxSource: settings.conversionTaxSource,
+      conversionTaxAccounts: settings.conversionTaxAccounts,
+      conversionTaxByYear: settings.conversionTaxPlans,
     }),
     [settings],
   );
@@ -689,6 +699,7 @@ export function GuidedPlan({ onSeeDetails }: { onSeeDetails: () => void }) {
         filingStatus,
         irmaaMagi: household.priorMagi?.twoYearsAgo || undefined,
         dividendMode: settings.dividendMode,
+        ...taxPlanParams(settings, year),
         conversion: settings.useConversions
           ? thisYearPick != null
             ? { mode: "fixed", amount: thisYearPick.amount }
@@ -733,12 +744,13 @@ export function GuidedPlan({ onSeeDetails }: { onSeeDetails: () => void }) {
             filingStatus,
             irmaaMagi: household.priorMagi?.twoYearsAgo || undefined,
             dividendMode: settings.dividendMode,
+            ...taxPlanParams(settings, year),
             conversion:
               settings.convertMode === "fillBracket"
                 ? { mode: "fillBracket", toBracket: settings.bracketTarget }
                 : { mode: "recommended", futureRate: futureRateStable },
           }),
-    [settings.useConversions, thisYearPick, plan, household, settings.strategy, settings.bracketTarget, settings.convertMode, settings.dividendMode, futureRateStable, year, filingStatus],
+    [settings.useConversions, thisYearPick, plan, household, settings.strategy, settings.bracketTarget, settings.convertMode, settings.dividendMode, settings.conversionTaxSource, settings.conversionTaxAccounts, settings.conversionTaxPlans, futureRateStable, year, filingStatus],
   );
   // The conversion amount the user is looking at on the confirmation step: their
   // own pick while dragging (live, before it's committed) or saved, else the
@@ -785,10 +797,58 @@ export function GuidedPlan({ onSeeDetails }: { onSeeDetails: () => void }) {
               filingStatus,
               irmaaMagi: household.priorMagi?.twoYearsAgo || undefined,
               dividendMode: settings.dividendMode,
+              ...taxPlanParams(settings, year),
               conversion: { mode: "fixed", amount: localConv },
             }),
-    [localConv, planRec, plan, household, savedCustomConv, settings.strategy, settings.bracketTarget, settings.dividendMode, year, filingStatus],
+    [localConv, planRec, plan, household, savedCustomConv, settings.strategy, settings.bracketTarget, settings.dividendMode, settings.conversionTaxSource, settings.conversionTaxAccounts, settings.conversionTaxPlans, year, filingStatus],
   );
+  // The cash & brokerage accounts that could pay a conversion's tax, and the
+  // user's own pick of them (in order). Until they pick, every one is allowed,
+  // savings first — the same order the "savings, then brokerage" option uses.
+  const taxPayableAccounts = useMemo(
+    () =>
+      household.accounts
+        .filter((a) => bucketOf(a.kind) === "taxable")
+        .sort((a, b) => (a.kind === "cash" ? 0 : 1) - (b.kind === "cash" ? 0 : 1)),
+    [household.accounts],
+  );
+  // The FUTURE-YEARS method's accounts (in order, for "your own split"): the
+  // forecast uses them for every year not yet confirmed.
+  const cleanPicks = useCallback(
+    (list: ConversionTaxPick[] | undefined): ConversionTaxPick[] => {
+      const ids = new Set([...taxPayableAccounts.map((a) => a.id), WITHHOLD_PICK]);
+      return list
+        ? normalizeTaxPicks(list).filter((p) => ids.has(p.id))
+        : taxPayableAccounts.map((a) => ({ id: a.id, mode: "rest" as const, value: 0 }));
+    },
+    [taxPayableAccounts],
+  );
+  const taxAccountsList = useMemo(() => cleanPicks(settings.conversionTaxAccounts), [cleanPicks, settings.conversionTaxAccounts]);
+  // THIS year's own split: the one confirmed for this year, else the method the forecast assumes.
+  const yearTaxPlan = settings.conversionTaxPlans?.[String(year)];
+  const yearPicks = useMemo(
+    () => (yearTaxPlan?.accounts ? cleanPicks(yearTaxPlan.accounts) : taxAccountsList),
+    [cleanPicks, yearTaxPlan, taxAccountsList],
+  );
+  // The tax-payment step: THIS year's conversion paid each way (where every
+  // dollar comes from, what lands in the Roth), so the options show their real
+  // split, not a description.
+  const taxSourceYear = useMemo(() => {
+    const amount = plan.conversion > 1 ? plan.conversion : planWithRoll.conversion;
+    const mk = (s: ConversionTaxSource) =>
+      planYear(household, {
+        strategy: settings.strategy,
+        bracketTarget: settings.bracketTarget,
+        year,
+        filingStatus,
+        irmaaMagi: household.priorMagi?.twoYearsAgo || undefined,
+        dividendMode: settings.dividendMode,
+        conversionTaxSource: s,
+        conversionTaxAccounts: yearPicks,
+        conversion: amount > 1 ? { mode: "fixed", amount } : null,
+      });
+    return { amount, outside: mk("outside"), cash: mk("cash"), withhold: mk("withhold"), accounts: mk("accounts") };
+  }, [plan.conversion, planWithRoll.conversion, household, settings.strategy, settings.bracketTarget, settings.dividendMode, year, filingStatus, yearPicks]);
   // The two heaviest computations (a 150-sim Monte Carlo and the 7-config plan
   // grid) run off DEFERRED inputs at low priority, so they catch up a beat after
   // a drag/goal change without ever blocking the slider, buttons, or animations.
@@ -920,6 +980,28 @@ export function GuidedPlan({ onSeeDetails }: { onSeeDetails: () => void }) {
       aggressive: mk({ convert: { untilAge: settings.convertUntilAge, mode: "fillBracket" }, bracketTarget: 0.32 }),
     };
   }, [dHousehold, dAssumptions, settings.convertUntilAge, settings.convertMode]);
+  // The same plan with each way of paying the conversion tax, whole lifetime —
+  // the long-run implication of the choice on the tax-payment step.
+  // Lifetime "family keeps" for each way of paying THIS year's tax. With "use
+  // this method for future years" on (the default), later years follow the same
+  // option; otherwise they keep the user's own future-years method.
+  const futureSame = taxFutureSame(settings);
+  const taxSourceLife = useMemo(() => {
+    const mk = (s: ConversionTaxSource) =>
+      projectLifetime(dHousehold, {
+        ...dAssumptions,
+        ...(futureSame ? { conversionTaxSource: s, conversionTaxAccounts: yearPicks } : {}),
+        conversionTaxByYear: { ...dAssumptions.conversionTaxByYear, [String(year)]: { source: s, accounts: yearPicks } },
+      });
+    return { outside: mk("outside"), cash: mk("cash"), withhold: mk("withhold"), accounts: mk("accounts") };
+  }, [dHousehold, dAssumptions, yearPicks, year, futureSame]);
+  // Each method for all FUTURE years (this year as chosen), for the separate
+  // future-years choice.
+  const taxPriorityLife = useMemo(() => {
+    const mk = (s: ConversionTaxSource) =>
+      projectLifetime(dHousehold, { ...dAssumptions, conversionTaxSource: s, conversionTaxAccounts: taxAccountsList });
+    return { outside: mk("outside"), cash: mk("cash"), withhold: mk("withhold"), accounts: mk("accounts") };
+  }, [dHousehold, dAssumptions, taxAccountsList]);
   // Same household, three WITHDRAWAL ORDERS side by side — to show (and prove) why
   // the plan pulls where it does, rather than just asserting it. After-tax estate
   // is the apples-to-apples yardstick (it already accounts for the step-up and the
@@ -2690,7 +2772,6 @@ export function GuidedPlan({ onSeeDetails }: { onSeeDetails: () => void }) {
         const before = irmaaCliffInfo(planNoConv.tax.magi, fct, tiers, irmaaEnrollees);
         const after = irmaaCliffInfo(planWithRoll.tax.magi, fct, tiers, irmaaEnrollees);
         const rollAmt = planWithRoll.conversion;
-        const rollTax = planWithRoll.conversionTax;
         const addlMagi = Math.max(0, planWithRoll.tax.magi - planNoConv.tax.magi);
         const irmaaJump = (after?.curSurcharge ?? 0) - (before?.curSurcharge ?? 0);
         const tierName = (l: string) => l.replace(" surcharge", "").replace("Standard premium", "no surcharge");
@@ -2870,7 +2951,6 @@ export function GuidedPlan({ onSeeDetails }: { onSeeDetails: () => void }) {
                     <span className="font-medium text-gain">+ Roth conversion</span>
                     <span className="tabular text-right text-gain">
                       +{money(Math.round(addlMagi))}
-                      <span className="block text-[10px] font-normal text-foreground/65">≈{moneyCompact(rollTax)} income tax</span>
                     </span>
                     <span className="tabular text-right text-foreground/70">
                       {irmaaEnrollees === 0 ? "—" : irmaaJump > 1 ? `+${moneyCompact(irmaaJump)}/yr` : "none"}
@@ -3008,6 +3088,11 @@ export function GuidedPlan({ onSeeDetails }: { onSeeDetails: () => void }) {
                       </>
                     )}
                   </p>
+                  {convChoice !== "skip" && rollAmt > 1 && (
+                    <p className="mt-1 text-[11px] leading-snug text-foreground/65">
+                      ➡️ Next step: you choose how the tax on this conversion gets paid, and see what each way means.
+                    </p>
+                  )}
                   {settings.useConversions && settings.convertUntilAge > (household.self ? year - household.self.birthYear : 0) && (
                     <p className="mt-1 text-[11px] leading-snug text-foreground/65">
                       📅 This choice is for <strong>{year}</strong> only. Your plan assumes the recommended amount in later
@@ -3071,6 +3156,619 @@ export function GuidedPlan({ onSeeDetails }: { onSeeDetails: () => void }) {
               you&apos;re under 59½. After 59½ the clock only matters for earnings in a brand-new Roth. It never blocks
               you from converting.
             </Info>
+          </div>
+        );
+      },
+    });
+  }
+
+  // ── How to pay the conversion's tax — its own decision, after the amount. Each
+  // option shows exactly where the money comes from this year, what lands in the
+  // Roth, and what it means long-term; the choice re-runs every number. ──
+  if (pretaxShare > 0.2) {
+    steps.push({
+      key: "convtax",
+      chapter: "conversion",
+      render: () => {
+        const anyConversion =
+          settings.useConversions && (plan.conversion > 1 || taxSourceLife.outside.rows.some((r) => r.conversion > 1));
+        if (!anyConversion)
+          return (
+            <div>
+              <h2 className="text-xl font-bold leading-snug">How do you want to pay the tax on your conversion?</h2>
+              <p className="mt-2 text-[13px] leading-relaxed text-foreground/70">
+                Your plan doesn&apos;t convert anything right now, so there&apos;s no conversion tax to pay. If you add a
+                conversion on the previous step, come back here to choose how its tax gets paid.
+              </p>
+              <button
+                onClick={() => goKey("rollconfirm")}
+                className="press mt-3 text-[13px] font-semibold text-primary underline-offset-2 hover:underline"
+              >
+                ← Back to the conversion
+              </button>
+            </div>
+          );
+        const sources: ConversionTaxSource[] = ["outside", "cash", "withhold", "accounts"];
+        // THIS year's choice: the one confirmed for this year, else what the plan
+        // assumes until the user picks (last year's method, or the default).
+        const chosen = taxPlanFor(settings, year).source;
+        const picked = taxSourceChosenFor(settings, year);
+        const future = settings.conversionTaxSource;
+        // Last year, for reference: the most recent recorded year with a
+        // conversion (as the plan ran it), and the most recent confirmed choice.
+        const lastRec = Object.entries(settings.yearDecisions ?? {})
+          .map(([y, d]) => ({ year: Number(y), ...d }))
+          .filter((d) => d.year < year && d.taxSource && d.conversion > 0.5)
+          .sort((a, b) => b.year - a.year)[0];
+        const lastPlanYear =
+          Object.keys(settings.conversionTaxPlans ?? {})
+            .map(Number)
+            .filter((y) => y < year)
+            .sort((a, b) => b - a)[0] ?? null;
+        const lastPlan = lastPlanYear != null ? settings.conversionTaxPlans![String(lastPlanYear)] : null;
+        const lastSource: ConversionTaxSource | null =
+          lastPlan && (lastRec == null || lastPlanYear! >= lastRec.year) ? lastPlan.source : (lastRec?.taxSource ?? null);
+        const lastYearNum = lastPlan && (lastRec == null || lastPlanYear! >= lastRec.year) ? lastPlanYear : (lastRec?.year ?? null);
+        // Save THIS year's choice (and, with "use for future years" on, make it
+        // the forecast's method for the years after). Keeps the last few years.
+        const saveYear = (t: ConversionTaxPlan) =>
+          updateSettings({
+            conversionTaxPlans: Object.fromEntries(
+              Object.entries({ ...settings.conversionTaxPlans, [String(year)]: t }).filter(([y]) => Number(y) >= year - 5),
+            ),
+            ...(futureSame ? { conversionTaxSource: t.source, conversionTaxAccounts: t.accounts } : {}),
+          });
+        const pickYear = (s: ConversionTaxSource) => saveYear({ source: s, accounts: yearPicks });
+        const setYearPicks = (next: ConversionTaxPick[]) => saveYear({ source: "accounts", accounts: next });
+        const setFutureSame = (on: boolean) =>
+          updateSettings({
+            conversionTaxFutureSame: on,
+            // Turning it back on: future years follow this year's choice again.
+            ...(on ? { conversionTaxSource: chosen, conversionTaxAccounts: yearPicks } : {}),
+          });
+        const setFuturePicks = (next: ConversionTaxPick[]) =>
+          updateSettings({ conversionTaxAccounts: next, conversionTaxSource: "accounts" });
+        // This year's conversion, or (none this year) the first year the plan converts.
+        const thisYear = taxSourceYear.amount > 1;
+        const firstRow = (s: ConversionTaxSource) => taxPriorityLife[s].rows.find((r) => r.conversion > 1) ?? null;
+        const yearOf = thisYear ? year : (firstRow(future)?.year ?? year);
+        const split = (s: ConversionTaxSource) => ({ amount: taxSourceYear[s].conversion, f: taxSourceYear[s].conversionFunding });
+        const keeps = (s: ConversionTaxSource) => taxSourceLife[s].endingEstateAfterTaxReal;
+        const best = sources.reduce((b, s) => (keeps(s) > keeps(b) + 1 ? s : b), sources[0]);
+        const ranked = [...sources].sort((a, b) => keeps(b) - keeps(a));
+        const edge = keeps(ranked[0]) - keeps(ranked[1]);
+        const keepsF = (s: ConversionTaxSource) => taxPriorityLife[s].endingEstateAfterTaxReal;
+        const bestF = sources.reduce((b, s) => (keepsF(s) > keepsF(b) + 1 ? s : b), sources[0]);
+        // Future years where a method can't hold (savings / brokerage ran out).
+        const shortYears = (s: ConversionTaxSource, picks: ConversionTaxPick[]) =>
+          s === "withhold" || (s === "accounts" && picks.some((p) => p.id === WITHHOLD_PICK))
+            ? []
+            : taxPriorityLife[s].rows.filter((r) => r.year > year && r.conversion > 1 && (r.conversionFunding?.withheld ?? 0) > 0.5);
+        const laterYears = taxPriorityLife[future].rows.filter((r) => r.year > year && r.conversion > 1).length;
+        const base = split("outside");
+        const why: Record<ConversionTaxSource, string> = {
+          outside:
+            "Paying from outside the IRA lets every converted dollar grow tax-free in the Roth. Selling some brokerage investments costs a little capital-gains tax, but that costs less than shrinking the Roth.",
+          cash:
+            "Cash earns little, so spending it on the tax costs less than selling investments or shrinking the Roth. Keeping the brokerage invested also avoids capital-gains tax on a sale.",
+          withhold:
+            "For your numbers, keeping your savings and brokerage untouched comes out ahead of moving every dollar into the Roth.",
+          accounts:
+            "Paying from the accounts you picked, in your order, keeps the most growing tax-free in the Roth while leaving the accounts you excluded alone.",
+        };
+        // The account picker: which cash and brokerage accounts may pay, in
+        // order, and how much each. Unchecked = off-limits. Used for this year's
+        // split and (separately) for a future-years method.
+        const availAfterSpend = taxableLeftAfterDraw(household.accounts, plan.withdrawals.taxable);
+        const picker = (
+          list: ConversionTaxPick[],
+          setList: (next: ConversionTaxPick[]) => void,
+          cfg: { title: string; note: string; mine: ConversionFunding | null; thisYear: boolean },
+        ) => {
+          const pickIdx = (id: string) => list.findIndex((p) => p.id === id);
+          const updatePick = (id: string, patch: Partial<ConversionTaxPick>) =>
+            setList(list.map((p) => (p.id === id ? { ...p, ...patch } : p)));
+          // Rows: picked pieces in order, then the unpicked accounts, then
+          // withholding (if it isn't a piece yet).
+          const rowIds = [
+            ...list.map((p) => p.id),
+            ...taxPayableAccounts.filter((a) => pickIdx(a.id) < 0).map((a) => a.id),
+            ...(pickIdx(WITHHOLD_PICK) < 0 ? [WITHHOLD_PICK] : []),
+          ];
+          const mine = cfg.mine;
+          const need = mine ? mine.incomeTax + mine.gainTax : 0;
+          const setTotal = list
+            .filter((p) => p.mode !== "rest")
+            .reduce((t, p) => t + (p.mode === "pct" ? (need * p.value) / 100 : p.value), 0);
+          const shortPieces = mine
+            ? list
+                .filter((p) => p.mode !== "rest" && p.id !== WITHHOLD_PICK)
+                .map((p) => {
+                  const asked = Math.min(p.mode === "pct" ? (need * p.value) / 100 : p.value, need);
+                  const got = mine.byAccount.find((x) => x.id === p.id)?.amount ?? 0;
+                  return { p, asked, got };
+                })
+                .filter((x) => x.asked - x.got > 1 && setTotal <= need + 1)
+            : [];
+          return (
+            <div className="mt-2 rounded-2xl border border-primary/30 bg-primary/[0.03] p-3">
+              <div className="text-[12.5px] font-semibold">{cfg.title}</div>
+              <p className="mt-0.5 text-[11.5px] leading-snug text-foreground/65">
+                Check each place the tax may come from, and say how much: a set <strong>$ amount</strong>, a{" "}
+                <strong>% of the tax</strong>, or <strong>the rest</strong>{" "}(whatever&apos;s still owed, in the order
+                shown, so put the account you want used first at the top). Set amounts and percents are paid first.
+                Unchecked accounts are off-limits. Anything left over comes out of the converted money.
+              </p>
+              <ul className="mt-2 space-y-1.5">
+                {rowIds.map((id) => {
+                  const isW = id === WITHHOLD_PICK;
+                  const a = isW ? null : taxPayableAccounts.find((x) => x.id === id)!;
+                  const i = pickIdx(id);
+                  const p = i >= 0 ? list[i] : null;
+                  const on = !!p;
+                  const avail = a ? (cfg.thisYear ? (availAfterSpend.get(a.id) ?? a.balance) : a.balance) : 0;
+                  const gainPct = a && a.kind !== "cash" && a.balance > 0 ? Math.max(0, a.balance - (a.costBasis ?? a.balance)) / a.balance : 0;
+                  const move = (d: -1 | 1) => {
+                    const next = [...list];
+                    const j = i + d;
+                    if (j < 0 || j >= next.length) return;
+                    [next[i], next[j]] = [next[j], next[i]];
+                    setList(next);
+                  };
+                  return (
+                    <li key={id} className={`rounded-xl border px-2.5 py-2 ${on ? "border-border bg-card" : "border-dashed border-border/70 opacity-75"}`}>
+                      <div className="flex items-center gap-2">
+                        <input
+                          type="checkbox"
+                          checked={on}
+                          onChange={() => setList(on ? list.filter((x) => x.id !== id) : [...list, { id, mode: "rest", value: 0 }])}
+                          className="h-4 w-4 shrink-0 accent-[var(--color-primary)]"
+                          aria-label={isW ? "Pay part of the tax out of the converted money" : `Use ${a!.label} to pay the conversion tax`}
+                        />
+                        <span className="min-w-0 flex-1 text-[12.5px] leading-snug">
+                          {on && <span className="mr-1 font-semibold text-primary">{i + 1}.</span>}
+                          <span className="font-medium">{isW ? "Out of the converted money" : a!.label || ACCOUNT_KIND_META[a!.kind].label}</span>
+                          <span className="block text-[10.5px] text-foreground/60">
+                            {isW ? (
+                              <>The custodian sends it to the IRS; that part doesn&apos;t reach the Roth{plan.selfAge <= 59 ? " (and adds a 10% penalty under 59½)" : ""}.</>
+                            ) : (
+                              <>
+                                {money(avail)}{" "}
+                                {cfg.thisYear ? "left after this year’s spending" : "today"}
+                                {cfg.thisYear && Math.abs(avail - a!.balance) > 1 ? ` (of ${money(a!.balance)})` : ""} ·{" "}
+                                {a!.kind === "cash" ? "cash (no tax to use it)" : `brokerage · about ${Math.round(gainPct * 100)}% of it is gain, taxed when sold`}
+                                {on ? "" : " · off-limits"}
+                              </>
+                            )}
+                          </span>
+                        </span>
+                        {on && list.length > 1 && (
+                          <span className="flex shrink-0 gap-1">
+                            <button onClick={() => move(-1)} disabled={i === 0} className="press rounded-md border border-border px-1.5 text-[12px] disabled:opacity-30" aria-label="Move up">↑</button>
+                            <button onClick={() => move(1)} disabled={i === list.length - 1} className="press rounded-md border border-border px-1.5 text-[12px] disabled:opacity-30" aria-label="Move down">↓</button>
+                          </span>
+                        )}
+                      </div>
+                      {p && (
+                        <div className="mt-1.5 flex flex-wrap items-center gap-1.5 pl-6">
+                          {(["rest", "amount", "pct"] as const).map((m) => (
+                            <button
+                              key={m}
+                              onClick={() =>
+                                updatePick(id, {
+                                  mode: m,
+                                  value:
+                                    m === p.mode
+                                      ? p.value
+                                      : m === "pct"
+                                        ? 50
+                                        : m === "amount"
+                                          ? Math.max(100, Math.round(Math.min((need || 2000) / 2, avail || (need || 2000) / 2) / 100) * 100)
+                                          : 0,
+                                })
+                              }
+                              className={`press rounded-full border px-2.5 py-0.5 text-[11.5px] font-semibold ${
+                                p.mode === m ? "border-primary bg-primary text-white" : "border-border text-foreground/70"
+                              }`}
+                            >
+                              {m === "rest" ? "The rest" : m === "amount" ? "$ amount" : "% of tax"}
+                            </button>
+                          ))}
+                          {p.mode !== "rest" && (
+                            <label className="flex items-center gap-1 text-[12px]">
+                              {p.mode === "amount" && <span className="text-foreground/60">$</span>}
+                              <input
+                                key={`${id}-${p.mode}-${p.value}`}
+                                type="number"
+                                inputMode="numeric"
+                                min={0}
+                                max={p.mode === "pct" ? 100 : undefined}
+                                step={p.mode === "pct" ? 5 : 100}
+                                defaultValue={p.value}
+                                onBlur={(e) => {
+                                  const v = Math.max(0, Math.min(p.mode === "pct" ? 100 : 1e9, Math.round(Number(e.target.value) || 0)));
+                                  if (v !== p.value) updatePick(id, { value: v });
+                                }}
+                                onKeyDown={(e) => {
+                                  if (e.key === "Enter") (e.target as HTMLInputElement).blur();
+                                }}
+                                className="tabular w-24 rounded-lg border border-border bg-transparent px-2 py-0.5"
+                                aria-label={p.mode === "pct" ? "Percent of the tax" : "Dollar amount"}
+                              />
+                              {p.mode === "pct" && <span className="text-foreground/60">% {need > 0 ? `≈ ${money((need * p.value) / 100)}` : ""}</span>}
+                            </label>
+                          )}
+                        </div>
+                      )}
+                    </li>
+                  );
+                })}
+              </ul>
+              <div className="mt-2 space-y-1 text-[11px] leading-snug text-foreground/70">
+                <p>
+                  <strong>{mine ? "Your split, as applied:" : "Your order:"}</strong> {describePicks(list, household.accounts)}.
+                </p>
+                {mine && setTotal > need + 1 && (
+                  <p className="text-tax">
+                    Your set amounts and percents add up to {money(setTotal)}, more than this year&apos;s {money(need)} of
+                    tax, so the pieces lower in the list are trimmed.
+                  </p>
+                )}
+                {shortPieces.map(({ p, asked, got }) => (
+                  <p key={p.id} className="text-tax">
+                    {household.accounts.find((x) => x.id === p.id)?.label} only has {money(got)} available for its{" "}
+                    {money(asked)} share this year; the rest goes to your &ldquo;rest&rdquo; picks, or out of the converted money.
+                  </p>
+                ))}
+              </div>
+              <p className="mt-2 text-[10.5px] leading-snug text-foreground/60">
+                Retirement accounts aren&apos;t listed: paying from a Roth gives up tax-free growth, and taking it from a
+                pre-tax account is the same as paying it out of the converted money. {cfg.note}
+              </p>
+            </div>
+          );
+        };
+        const sel = split(chosen);
+        const todo = conversionSteps(sel.amount, sel.f);
+        // The separate future-years method (only when "use this year's method for
+        // future years" is off, or there's no conversion this year to choose for).
+        const futureChooser = (
+          <div className="mt-2 space-y-1.5">
+            {sources.map((s) => {
+              const isSel = s === future;
+              const short = shortYears(s, taxAccountsList);
+              const diff = keepsF(s) - keepsF(bestF);
+              return (
+                <div key={s}>
+                  <button
+                    onClick={() => updateSettings({ conversionTaxSource: s })}
+                    aria-pressed={isSel}
+                    className={`press block w-full rounded-xl border px-3 py-2 text-left ${
+                      isSel ? "border-primary bg-primary/[0.06] ring-1 ring-primary/40" : "border-border"
+                    }`}
+                  >
+                    <div className="flex items-start gap-2">
+                      <span
+                        className={`mt-0.5 inline-block h-3.5 w-3.5 shrink-0 rounded-full border-2 ${isSel ? "border-primary bg-primary" : "border-foreground/30"}`}
+                        aria-hidden
+                      />
+                      <div className="min-w-0 flex-1">
+                        <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
+                          <span className="text-[13px] font-semibold">{TAX_SOURCE_META[s].label}</span>
+                          {s === bestF && (
+                            <span className="rounded-full bg-gain/15 px-2 py-0.5 text-[10px] font-semibold uppercase tracking-wide text-gain">
+                              Recommended
+                            </span>
+                          )}
+                        </div>
+                        <div className="mt-0.5 flex flex-wrap items-baseline justify-between gap-x-3 text-[11.5px]">
+                          <span className="text-foreground/65">Your family keeps (today&apos;s dollars)</span>
+                          <span className="tabular font-semibold">
+                            {moneyCompact(keepsF(s))}
+                            {Math.abs(diff) >= 500 && <span className="ml-1 font-normal text-tax">({moneyCompact(Math.abs(diff))} less)</span>}
+                          </span>
+                        </div>
+                        {short.length > 0 && (
+                          <p className="mt-0.5 text-[10.5px] leading-snug text-foreground/65">
+                            {`In ${short.length} future conversion year${short.length > 1 ? "s" : ""} (${
+                              short.length > 1 ? `${short[0].year}–${short[short.length - 1].year}` : short[0].year
+                            }), ${s === "cash" ? "your cash savings" : s === "accounts" ? "the accounts you picked" : "your savings and brokerage"} likely won't cover all of it, so the forecast takes the rest out of the converted money.`}
+                          </p>
+                        )}
+                      </div>
+                    </div>
+                  </button>
+                  {s === "accounts" &&
+                    isSel &&
+                    picker(taxAccountsList, setFuturePicks, {
+                      title: "Your order for future years",
+                      note: "Set dollar amounts apply in each future year; percents scale with each year’s tax.",
+                      mine: null,
+                      thisYear: false,
+                    })}
+                </div>
+              );
+            })}
+          </div>
+        );
+        return (
+          <div>
+            <h2 className="text-xl font-bold leading-snug">
+              {thisYear ? `How do you want to pay ${year}’s conversion tax?` : "How do you want to pay the tax on your conversion?"}
+            </h2>
+            <p className="mt-1 text-[13px] leading-relaxed text-foreground/65">
+              {thisYear ? (
+                <>
+                  Converting <strong>{money(base.amount)}</strong> in {year} adds about{" "}
+                  <strong>{money(base.f?.incomeTax ?? 0)}</strong>{" "}to this year&apos;s income tax (plus capital-gains tax on
+                  any investments you sell to pay it). That tax must be paid from somewhere, and you choose where.{" "}
+                  <strong>This choice is for {year} only.</strong>{" "}Next year you&apos;ll choose again, with this
+                  year&apos;s choice shown. Each option shows exactly where the money comes from, how much ends up in
+                  your Roth, and what it means for what your family keeps. Every number in the app follows your choice.
+                </>
+              ) : (
+                <>
+                  No conversion this year, so there&apos;s no conversion tax to pay in {year}. Your next one is in{" "}
+                  <strong>{yearOf}</strong>
+                  {firstRow(future) ? (
+                    <>
+                      {" "}(about <strong>{money(firstRow(future)!.conversion)}</strong>)
+                    </>
+                  ) : null}
+                  , and you&apos;ll choose how to pay its tax that year. For the forecast, pick the method the plan
+                  should assume until then. You can change it any time.
+                </>
+              )}
+            </p>
+
+            {lastRec ? (
+              <div className="mt-3 rounded-xl border border-border bg-foreground/[0.03] px-3 py-2 text-[12.5px] leading-relaxed text-foreground/75">
+                <div className="text-[10px] font-semibold uppercase tracking-wide text-foreground/60">
+                  What you did in {lastRec.year}
+                </div>
+                How the tax was paid: <strong>{TAX_SOURCE_META[lastRec.taxSource!].phrase}</strong>{" "}
+                ({lastRec.taxSourceChosen ? "your choice" : "the plan’s default; you didn’t pick that year"}). On your{" "}
+                {money(lastRec.conversion)} conversion:{" "}
+                {[
+                  lastRec.taxPaidFrom ? `paid ${lastRec.taxPaidFrom}` : null,
+                  !lastRec.taxPaidFrom && (lastRec.taxFromCash ?? 0) > 0.5 ? `${money(lastRec.taxFromCash!)} paid from savings` : null,
+                  !lastRec.taxPaidFrom && (lastRec.taxBrokerageSale ?? 0) > 0.5 ? `${money(lastRec.taxBrokerageSale!)} of brokerage sold to pay the tax` : null,
+                  (lastRec.taxWithheld ?? 0) > 0.5 ? `${money(lastRec.taxWithheld!)} out of the converted money` : "none out of the converted money",
+                ]
+                  .filter(Boolean)
+                  .join(", ")}
+                , and {money(lastRec.toRoth ?? lastRec.conversion)} landed in your Roth.
+                {thisYear ? <> You can choose the same again or change it for {year}.</> : null}
+              </div>
+            ) : lastPlan && lastPlanYear != null ? (
+              <p className="mt-3 rounded-xl border border-border bg-foreground/[0.03] px-3 py-2 text-[12.5px] leading-relaxed text-foreground/75">
+                In {lastPlanYear} you chose <strong>{TAX_SOURCE_META[lastPlan.source].phrase}</strong>.
+                {thisYear ? <> You can choose the same again or change it for {year}.</> : null}
+              </p>
+            ) : null}
+
+            {thisYear && (
+              <>
+                {!picked && (
+                  <div className="mt-3 rounded-xl border border-accent/40 bg-accent/10 px-3 py-2 text-[12.5px] leading-relaxed text-foreground/80">
+                    You haven&apos;t chosen for {year} yet. Until you do, the plan assumes{" "}
+                    <strong>{TAX_SOURCE_META[chosen].phrase}</strong>
+                    {lastSource === chosen && lastYearNum != null ? <> (what you chose in {lastYearNum})</> : <> (the starting default)</>}.
+                    <div className="mt-1.5 flex flex-wrap gap-2">
+                      <button
+                        onClick={() => pickYear(chosen)}
+                        className="press rounded-full bg-primary px-3 py-1 text-[12px] font-semibold text-white"
+                      >
+                        {lastSource === chosen && lastYearNum != null ? `Same as ${lastYearNum}` : "Use this"} for {year}
+                      </button>
+                      {best !== chosen && (
+                        <button
+                          onClick={() => pickYear(best)}
+                          className="press rounded-full border border-primary px-3 py-1 text-[12px] font-semibold text-primary"
+                        >
+                          Use the recommended way
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                )}
+
+                <div className="mt-3 space-y-2.5">
+                  {sources.map((s) => {
+                    const { amount, f } = split(s);
+                    const isSel = s === chosen;
+                    const total = f ? f.incomeTax + f.gainTax + f.penalty : 0;
+                    const diff = keeps(s) - keeps(best);
+                    return (
+                      <div key={s}>
+                        <button
+                          onClick={() => pickYear(s)}
+                          aria-pressed={isSel && picked}
+                          className={`press block w-full rounded-2xl border p-3 text-left ${
+                            isSel ? "border-primary bg-primary/[0.06] ring-1 ring-primary/40" : "border-border"
+                          }`}
+                        >
+                          <div className="flex items-start gap-2">
+                            <span
+                              className={`mt-0.5 inline-block h-4 w-4 shrink-0 rounded-full border-2 ${isSel ? "border-primary bg-primary" : "border-foreground/30"}`}
+                              aria-hidden
+                            />
+                            <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
+                              <span className="text-[14px] font-semibold">{TAX_SOURCE_META[s].label}</span>
+                              {s === best && (
+                                <span className="rounded-full bg-gain/15 px-2 py-0.5 text-[10px] font-semibold uppercase tracking-wide text-gain">
+                                  Recommended
+                                </span>
+                              )}
+                              {isSel && picked && (
+                                <span className="rounded-full bg-primary/15 px-2 py-0.5 text-[10px] font-semibold uppercase tracking-wide text-primary">
+                                  Your {year} choice
+                                </span>
+                              )}
+                              {lastSource === s && lastYearNum != null && (
+                                <span className="rounded-full bg-foreground/10 px-2 py-0.5 text-[10px] font-semibold uppercase tracking-wide text-foreground/70">
+                                  Chosen in {lastYearNum}
+                                </span>
+                              )}
+                            </div>
+                          </div>
+                          <p className="mt-1 text-[12px] leading-relaxed text-foreground/70">{TAX_SOURCE_META[s].how}</p>
+
+                          {f && (
+                            <div className="mt-2 rounded-xl bg-foreground/[0.03] px-2.5 py-2 text-[12px]">
+                              <div className="text-[10px] font-semibold uppercase tracking-wide text-foreground/60">This year ({year})</div>
+                              <div className="mt-1 grid grid-cols-[1fr_auto] gap-x-3 gap-y-0.5 tabular">
+                                {f.byAccount
+                                  .filter((p) => p.amount > 0.5)
+                                  .map((p) => (
+                                    <span key={p.id} className="contents">
+                                      <span className="text-foreground/70">
+                                        {p.kind === "cash" ? "From" : "Sell from"} {p.label}
+                                        {p.kind === "brokerage" && p.gain > 0.5 && (
+                                          <span className="block text-[10px] text-foreground/60">realizes {money(p.gain)} of capital gain</span>
+                                        )}
+                                      </span>
+                                      <span className="text-right">{money(p.amount)}</span>
+                                    </span>
+                                  ))}
+                                {f.gainTax > 0.5 && (
+                                  <span className="col-span-2 text-[10px] text-foreground/60">
+                                    The sale adds {money(f.gainTax)} of capital-gains tax; the amounts above already cover it.
+                                  </span>
+                                )}
+                                {f.withheld > 0.5 && (
+                                  <>
+                                    <span className="text-foreground/70">
+                                      Out of the converted money (sent to the IRS)
+                                      {f.penalty > 0.5 && (
+                                        <span className="block text-[10px] text-tax">
+                                          includes a {money(f.penalty)} early-withdrawal penalty (you&apos;re under 59½)
+                                        </span>
+                                      )}
+                                    </span>
+                                    <span className="text-right">{money(f.withheld)}</span>
+                                  </>
+                                )}
+                                <span className="border-t border-border/60 pt-0.5 font-medium">Total tax for the conversion</span>
+                                <span className="border-t border-border/60 pt-0.5 text-right font-medium">{money(total)}</span>
+                                <span className="font-semibold text-gain">Lands in your Roth</span>
+                                <span className="text-right font-semibold text-gain">
+                                  {money(f.toRoth)} <span className="font-normal text-foreground/60">of {money(amount)}</span>
+                                </span>
+                              </div>
+                              {s !== "withhold" && f.withheld > 0.5 && !(s === "accounts" && yearPicks.some((p) => p.id === WITHHOLD_PICK)) && (
+                                <p className="mt-1 text-[10.5px] leading-snug text-foreground/65">
+                                  {s === "cash"
+                                    ? "Your cash savings can't cover all of it"
+                                    : s === "accounts"
+                                      ? "Your picks don't cover all of it"
+                                      : "Your savings and brokerage can't cover all of it"}
+                                  , so the rest comes out of the converted money.
+                                </p>
+                              )}
+                              {s === "withhold" && f.withheld > 0.5 && (
+                                <p className="mt-1 text-[10.5px] leading-snug text-foreground/65">
+                                  {`${money(f.withheld)} less goes into the Roth than if you paid the tax separately. To get the full ${money(amount)} in this way, you'd have to convert more, and owe tax on that extra too.`}
+                                </p>
+                              )}
+                            </div>
+                          )}
+
+                          <div className="mt-2 flex flex-wrap items-baseline justify-between gap-x-3 text-[12px]">
+                            <span className="text-foreground/70">
+                              Your family keeps, after every tax (today&apos;s dollars)
+                              {futureSame ? <span className="block text-[10px] text-foreground/55">if future years are paid the same way</span> : null}
+                            </span>
+                            <span className="tabular font-semibold">
+                              {moneyCompact(keeps(s))}
+                              {Math.abs(diff) >= 500 && <span className="ml-1 font-normal text-tax">({moneyCompact(Math.abs(diff))} less)</span>}
+                            </span>
+                          </div>
+                        </button>
+                        {s === "accounts" &&
+                          isSel &&
+                          picker(yearPicks, setYearPicks, {
+                            title: `Split ${year}’s tax your way`,
+                            note: `This split is for ${year} only.`,
+                            mine: f,
+                            thisYear: true,
+                          })}
+                      </div>
+                    );
+                  })}
+                </div>
+
+                <p className="mt-3 rounded-xl bg-gain/[0.06] px-3 py-2 text-[12px] leading-relaxed text-foreground/75">
+                  💡 <strong>Recommended: {TAX_SOURCE_META[best].phrase}.</strong> It leaves your family the most —{" "}
+                  {edge >= 500 ? <>about {moneyCompact(edge)} more than the next-best way</> : <>though the options land within a few hundred dollars of each other</>}
+                  . {why[best]}{" "}It&apos;s your call; pick whichever fits how you want to manage your money.
+                </p>
+
+                {todo.length > 0 && (
+                  <div className="mt-3 rounded-2xl border border-border p-3">
+                    <div className="text-[10px] font-semibold uppercase tracking-wide text-foreground/65">
+                      Exactly what to do in {year} ({TAX_SOURCE_META[chosen].short})
+                    </div>
+                    <ol className="mt-1.5 list-decimal space-y-1 pl-4 text-[12.5px] leading-relaxed text-foreground/80">
+                      {todo.map((t, i) => (
+                        <li key={i}>{t}</li>
+                      ))}
+                    </ol>
+                    <p className="mt-1.5 text-[11px] leading-snug text-foreground/60">
+                      These same steps appear on your Plan to-do list and in the report, with this choice named, so you
+                      don&apos;t have to remember it.
+                    </p>
+                  </div>
+                )}
+              </>
+            )}
+
+            {(laterYears > 0 || !thisYear) && (
+              <div className="mt-3 rounded-2xl border border-border p-3">
+                <div className="text-[10px] font-semibold uppercase tracking-wide text-foreground/65">
+                  Future years: what you expect to do (forecast only)
+                </div>
+                <p className="mt-1 text-[12px] leading-snug text-foreground/70">
+                  Nothing is paid, moved or set aside now for future years. The forecast just needs a guess at how
+                  you&apos;ll pay each future year&apos;s conversion tax when that year comes, so its long-run numbers
+                  are realistic. When each year arrives, you&apos;ll choose for real on this step.
+                </p>
+                {thisYear ? (
+                  <>
+                    <label className="mt-1.5 flex items-start gap-2 text-[12.5px] leading-snug">
+                      <input
+                        type="checkbox"
+                        checked={futureSame}
+                        onChange={(e) => setFutureSame(e.target.checked)}
+                        className="mt-0.5 h-4 w-4 shrink-0 accent-[var(--color-primary)]"
+                      />
+                      <span>
+                        <strong>Assume I&apos;ll pay the same way in future years</strong>
+                        {laterYears > 0 ? <> ({laterYears} more conversion year{laterYears > 1 ? "s" : ""} in the plan)</> : null}.
+                      </span>
+                    </label>
+                    {futureSame && (
+                      <p className="mt-1 pl-6 text-[11px] leading-snug text-foreground/60">
+                        Expect to pay differently later? Uncheck it and pick how you think you&apos;ll pay.
+                      </p>
+                    )}
+                    {!futureSame && (
+                      <>
+                        <p className="mt-2 text-[12px] leading-snug text-foreground/70">
+                          In the years after {year}, I expect to pay the tax:
+                        </p>
+                        {futureChooser}
+                      </>
+                    )}
+                  </>
+                ) : (
+                  <>
+                    <p className="mt-2 text-[12px] leading-snug text-foreground/70">I expect to pay the tax:</p>
+                    {futureChooser}
+                  </>
+                )}
+              </div>
+            )}
           </div>
         );
       },
@@ -3247,8 +3945,11 @@ export function GuidedPlan({ onSeeDetails }: { onSeeDetails: () => void }) {
               {conversion > 0.5 && (
                 <p className="mt-2 rounded-xl bg-roth/[0.08] px-3 py-2 text-[12px] leading-relaxed text-foreground/75">
                   🔄 Separately, you&apos;ll move about <strong>{money(conversion)}</strong>{" "}from pre-tax into your Roth
-                  (the conversion you just confirmed). That&apos;s <em>not</em> spending — it lands in your Roth and grows tax-free; its tax is best paid
-                  from cash.
+                  (the conversion you confirmed). That&apos;s <em>not</em> spending, and it isn&apos;t in the list above.{" "}
+                  {fundingSummary(conversion, plan.conversionFunding, taxSourceChosenFor(settings, year))}{" "}
+                  <button onClick={() => goKey("convtax")} className="press font-semibold text-primary underline-offset-2 hover:underline">
+                    Change how it&apos;s paid →
+                  </button>
                 </p>
               )}
 
@@ -3360,13 +4061,35 @@ export function GuidedPlan({ onSeeDetails }: { onSeeDetails: () => void }) {
             const lowTax = t.taxableIncome < 2000;
             return (
               <div className="mt-5 border-t border-border pt-4">
-                <h3 className="text-base font-bold leading-snug">Set aside about {money(shown.totalTax)} for tax</h3>
-                {convOn && (
-                  <p className="mt-1 text-[13px] leading-relaxed text-foreground/65">
-                    That includes ≈<strong>{money(plan.conversionTax)}</strong> for the Roth conversion you just
-                    confirmed — best paid from cash — and about {money(t.totalTax)} on the spending itself.
-                  </p>
-                )}
+                <h3 className="text-base font-bold leading-snug">
+                  Set aside about {money(Math.max(0, shown.totalTax - (convOn ? plan.conversionFunding?.withheld ?? 0 : 0)))} for tax
+                </h3>
+                {convOn && (() => {
+                  const f = plan.conversionFunding;
+                  const withheld = f?.withheld ?? 0;
+                  return (
+                    <p className="mt-1 text-[13px] leading-relaxed text-foreground/65">
+                      That includes ≈<strong>{money(plan.conversionTax)}</strong> for the Roth conversion and about{" "}
+                      {money(t.totalTax)} on the spending itself.{" "}
+                      {f && (
+                        <>
+                          {taxSourceChosenFor(settings, year) ? "You chose to pay" : `Not chosen for ${year} yet; for now the plan pays`} the conversion&apos;s tax {f.source === "withhold" ? "out of the converted money" : `from ${TAX_SOURCE_META[f.source].short}`}
+                          {withheld > 0.5 ? (
+                            <>
+                              : <strong>{money(withheld)}</strong> comes out of the converted money (the custodian sends it to the IRS) and already counts as paid, so
+                              you set aside the other <strong>{money(Math.max(0, shown.totalTax - withheld))}</strong>.
+                            </>
+                          ) : (
+                            <>, so none comes out of the converted money and you pay all of it yourself.</>
+                          )}{" "}
+                          <button onClick={() => goKey("convtax")} className="press font-semibold text-primary underline-offset-2 hover:underline">
+                            Change →
+                          </button>
+                        </>
+                      )}
+                    </p>
+                  );
+                })()}
                 <DesktopOnly>{lowTax ? (
                   <p className="mt-1 text-[13px] leading-relaxed text-foreground/65">
                     Almost none of this year&apos;s <strong>{money(spending)}</strong> is taxable income — you funded it
@@ -3512,7 +4235,7 @@ export function GuidedPlan({ onSeeDetails }: { onSeeDetails: () => void }) {
           },
           {
             q: `🟩 Smooth${settings.useConversions ? " (your plan)" : ""} — move a little to your Roth each year, at a gentle rate`,
-            body: `Here you take the IRS's required minimum withdrawal as usual, and then quietly move a modest extra amount from your pre-tax account into a Roth — an account where the money then grows tax-free and is never forced out again. The key is the size: each year you move at most enough to fill your ${lowWord}${pctBT} bracket to its top (less when a Medicare surcharge line is close), and not a dollar more, so the tax stays small and predictable. It works best if you pay that tax from your regular savings or checking rather than from the retirement account, so the full amount keeps growing — and Illinois doesn't tax the move at all. This year's suggested move is ${moveThisYear}.${ownPickNote} The rule behind it is simple: never move a dollar at a higher tax rate than you'd pay on it later, so you're only ever paying tax you'd owe anyway, just sooner and at a known low rate. Doing this gently shrinks the pre-tax balance that drives those forced withdrawals, so your biggest RMD ever stays down around ${moneyCompact(compare.smooth.peakRmd)} instead of ${moneyCompact(compare.none.peakRmd)}. After every tax is paid your family keeps about ${moneyCompact(compare.smooth.endingEstateAfterTax)}, ${smoothVsNone} leaving it alone.`,
+            body: `Here you take the IRS's required minimum withdrawal as usual, and then quietly move a modest extra amount from your pre-tax account into a Roth — an account where the money then grows tax-free and is never forced out again. The key is the size: each year you move at most enough to fill your ${lowWord}${pctBT} bracket to its top (less when a Medicare surcharge line is close), and not a dollar more, so the tax stays small and predictable. This year's suggested move is ${moveThisYear}.${ownPickNote} The rule behind it is simple: never move a dollar at a higher tax rate than you'd pay on it later, so you're only ever paying tax you'd owe anyway, just sooner and at a known low rate. Doing this gently shrinks the pre-tax balance that drives those forced withdrawals, so your biggest RMD ever stays down around ${moneyCompact(compare.smooth.peakRmd)} instead of ${moneyCompact(compare.none.peakRmd)}. After every tax is paid your family keeps about ${moneyCompact(compare.smooth.endingEstateAfterTax)}, ${smoothVsNone} leaving it alone.`,
             upside: `A small, known tax now buys tax-free growth and smaller forced withdrawals later, all at or below your ${pctBT} bracket${
               gainVsNothing > 1000 ? `, and about ${moneyCompact(gainVsNothing)} more for your family than doing nothing` : ""
             }.`,
