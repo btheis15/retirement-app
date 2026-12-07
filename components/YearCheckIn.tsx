@@ -118,12 +118,12 @@ export function YearCheckIn({
         label: "How the conversion's tax is paid",
         value: taxSourceLabel,
         note: taxSourceChosen
-          ? `Your choice for ${year}. It decides how much is withheld and how much lands in your Roth.`
+          ? `Your choice for ${year}. It decides how much of the tax comes out of the converted money and how much lands in your Roth.`
           : `Not chosen for ${year} yet, so the plan carries this over for now. Choose again for this year.`,
         prev:
           prev?.taxSource && py != null
             ? `${TAX_SOURCE_META[prev.taxSource].short}${
-                (prev.taxWithheld ?? 0) > 0.5 ? `, ${money(prev.taxWithheld!)} withheld` : ", nothing withheld"
+                (prev.taxWithheld ?? 0) > 0.5 ? `, ${money(prev.taxWithheld!)} out of the converted money` : ", none out of the converted money"
               }${prev.toRoth != null ? `, ${money(prev.toRoth)} into the Roth` : ""}`
             : undefined,
         href: adjustHref("convtax"),

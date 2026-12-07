@@ -880,7 +880,7 @@ export default function ProjectionPage() {
         The <strong className="text-deferred">RMD</strong> column is the minimum the IRS forces out of pre-tax
         that year — it&apos;s already included in the Pre-tax withdrawal, shown separately so you can see the
         mandatory floor. <strong className="text-roth">→Roth</strong> is the amount converted that year; when part of its tax
-        is withheld from the conversion (your tax-payment choice, or savings running short), that part is shown under
+        is paid out of the converted money (your tax-payment choice, or savings running short), that part is shown under
         it and doesn&apos;t reach the Roth. <strong className="text-tax">Tax</strong> is the year&apos;s full bill,
         conversion included.
       </Explainer>
@@ -916,7 +916,7 @@ export default function ProjectionPage() {
                   {r.conversion > 0 ? moneyCompact(r.conversion * d) : "—"}
                   {r.conversion > 0 && (r.conversionFunding?.withheld ?? 0) > 0.5 && (
                     <span className="block text-[10px] font-normal text-foreground/60">
-                      {moneyCompact((r.conversionFunding?.withheld ?? 0) * d)} withheld
+                      {moneyCompact((r.conversionFunding?.withheld ?? 0) * d)} to tax
                     </span>
                   )}
                 </td>

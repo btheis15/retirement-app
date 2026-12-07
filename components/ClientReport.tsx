@@ -806,7 +806,7 @@ export function ClientReport({
             lede={`${Math.round(d.conv.pretaxShare * 100)}% of your savings is pre-tax. Left alone, required withdrawals later would stack on top of Social Security and push you into higher brackets. Converting a slice each year while your rate is low defuses that.`}
           />
           <div className="avoid-break grid grid-cols-2 sm:grid-cols-4 gap-2.5">
-            <Stat label="This year" value={moneyCompact(conversion)} sub={`about ${moneyCompact(planConv.conversionTax)} tax${planConv.conversionFunding ? ` · paid ${TAX_SOURCE_META[planConv.conversionFunding.source].short === "withheld from the conversion" ? "by withholding" : `from ${TAX_SOURCE_META[planConv.conversionFunding.source].short}`}` : ""}`} />
+            <Stat label="This year" value={moneyCompact(conversion)} sub={`about ${moneyCompact(planConv.conversionTax)} tax${planConv.conversionFunding ? ` · paid ${planConv.conversionFunding.source === "withhold" ? "out of the converted money" : `from ${TAX_SOURCE_META[planConv.conversionFunding.source].short}`}` : ""}`} />
             <Stat label="Over the window" value={moneyCompact(d.conv.totalConverted)} sub={`${plural(d.conv.windowYears, "year")}, through ${d.conv.windowEndYear}`} />
             <Stat label="Biggest RMD" value={moneyCompact(d.conv.peakRmdWithConversions)} sub={`instead of ${moneyCompact(d.conv.peakRmdBaseline)}`} />
             <Stat label="Family keeps" value={`${d.conv.estateGain >= 0 ? "+" : "−"}${moneyCompact(Math.abs(d.conv.estateGain))}`} sub="after all taxes, vs. not converting" />
@@ -844,7 +844,7 @@ export function ClientReport({
               <H3>The planned schedule</H3>
               <Table
                 compact
-                head={["Year", "Age", "Convert", "Tax on it", "Withheld", "Into Roth", "Top bracket", "Medicare tier (billed 2 yrs later)"]}
+                head={["Year", "Age", "Convert", "Tax on it", "Out of conversion", "Into Roth", "Top bracket", "Medicare tier (billed 2 yrs later)"]}
                 align={["l", "r", "r", "r", "r", "r", "r", "l"]}
                 rows={d.convSchedule.map((r) => [
                   r.year,
@@ -859,8 +859,8 @@ export function ClientReport({
               />
               <P className="mt-1 text-[11px] text-[#5b6b70]">
                 &ldquo;Tax on it&rdquo; is the extra tax the conversion causes that year (plus any capital-gains tax from
-                selling brokerage to pay it, and any early-withdrawal penalty). &ldquo;Withheld&rdquo; is the part taken
-                out of the conversion itself. The rest of {new Date().getFullYear()}&apos;s tax is paid{" "}
+                selling brokerage to pay it, and any early-withdrawal penalty). &ldquo;Out of conversion&rdquo; is the part of the
+                tax paid out of the converted money itself (the custodian sends it to the IRS). The rest of {new Date().getFullYear()}&apos;s tax is paid{" "}
                 {TAX_SOURCE_META[taxPlanFor(settings).source].phrase};{" "}
                 {settings.conversionTaxSource === taxPlanFor(settings).source
                   ? "the forecast assumes the same in later years"

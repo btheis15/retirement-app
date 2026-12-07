@@ -3297,7 +3297,7 @@ export function GuidedPlan({ onSeeDetails }: { onSeeDetails: () => void }) {
                 Check each place the tax may come from, and say how much: a set <strong>$ amount</strong>, a{" "}
                 <strong>% of the tax</strong>, or <strong>the rest</strong>{" "}(whatever&apos;s still owed, in the order
                 shown, so put the account you want used first at the top). Set amounts and percents are paid first.
-                Unchecked accounts are off-limits. Anything left over is withheld from the conversion.
+                Unchecked accounts are off-limits. Anything left over comes out of the converted money.
               </p>
               <ul className="mt-2 space-y-1.5">
                 {rowIds.map((id) => {
@@ -3323,11 +3323,11 @@ export function GuidedPlan({ onSeeDetails }: { onSeeDetails: () => void }) {
                           checked={on}
                           onChange={() => setList(on ? list.filter((x) => x.id !== id) : [...list, { id, mode: "rest", value: 0 }])}
                           className="h-4 w-4 shrink-0 accent-[var(--color-primary)]"
-                          aria-label={isW ? "Withhold part of the tax from the conversion" : `Use ${a!.label} to pay the conversion tax`}
+                          aria-label={isW ? "Pay part of the tax out of the converted money" : `Use ${a!.label} to pay the conversion tax`}
                         />
                         <span className="min-w-0 flex-1 text-[12.5px] leading-snug">
                           {on && <span className="mr-1 font-semibold text-primary">{i + 1}.</span>}
-                          <span className="font-medium">{isW ? "Withhold from the conversion" : a!.label || ACCOUNT_KIND_META[a!.kind].label}</span>
+                          <span className="font-medium">{isW ? "Out of the converted money" : a!.label || ACCOUNT_KIND_META[a!.kind].label}</span>
                           <span className="block text-[10.5px] text-foreground/60">
                             {isW ? (
                               <>The custodian sends it to the IRS; that part doesn&apos;t reach the Roth{plan.selfAge <= 59 ? " (and adds a 10% penalty under 59½)" : ""}.</>
@@ -3417,13 +3417,13 @@ export function GuidedPlan({ onSeeDetails }: { onSeeDetails: () => void }) {
                 {shortPieces.map(({ p, asked, got }) => (
                   <p key={p.id} className="text-tax">
                     {household.accounts.find((x) => x.id === p.id)?.label} only has {money(got)} available for its{" "}
-                    {money(asked)} share this year; the rest goes to your &ldquo;rest&rdquo; picks, or is withheld.
+                    {money(asked)} share this year; the rest goes to your &ldquo;rest&rdquo; picks, or out of the converted money.
                   </p>
                 ))}
               </div>
               <p className="mt-2 text-[10.5px] leading-snug text-foreground/60">
                 Retirement accounts aren&apos;t listed: paying from a Roth gives up tax-free growth, and taking it from a
-                pre-tax account is the same as withholding. {cfg.note}
+                pre-tax account is the same as paying it out of the converted money. {cfg.note}
               </p>
             </div>
           );
@@ -3472,7 +3472,7 @@ export function GuidedPlan({ onSeeDetails }: { onSeeDetails: () => void }) {
                           <p className="mt-0.5 text-[10.5px] leading-snug text-foreground/65">
                             {`In ${short.length} future conversion year${short.length > 1 ? "s" : ""} (${
                               short.length > 1 ? `${short[0].year}–${short[short.length - 1].year}` : short[0].year
-                            }), ${s === "cash" ? "your cash savings" : s === "accounts" ? "the accounts you picked" : "your savings and brokerage"} won't cover all of it, so part is withheld.`}
+                            }), ${s === "cash" ? "your cash savings" : s === "accounts" ? "the accounts you picked" : "your savings and brokerage"} likely won't cover all of it, so the forecast takes the rest out of the converted money.`}
                           </p>
                         )}
                       </div>
@@ -3533,7 +3533,7 @@ export function GuidedPlan({ onSeeDetails }: { onSeeDetails: () => void }) {
                   lastRec.taxPaidFrom ? `paid ${lastRec.taxPaidFrom}` : null,
                   !lastRec.taxPaidFrom && (lastRec.taxFromCash ?? 0) > 0.5 ? `${money(lastRec.taxFromCash!)} paid from savings` : null,
                   !lastRec.taxPaidFrom && (lastRec.taxBrokerageSale ?? 0) > 0.5 ? `${money(lastRec.taxBrokerageSale!)} of brokerage sold to pay the tax` : null,
-                  (lastRec.taxWithheld ?? 0) > 0.5 ? `${money(lastRec.taxWithheld!)} withheld` : "nothing withheld",
+                  (lastRec.taxWithheld ?? 0) > 0.5 ? `${money(lastRec.taxWithheld!)} out of the converted money` : "none out of the converted money",
                 ]
                   .filter(Boolean)
                   .join(", ")}
@@ -3639,7 +3639,7 @@ export function GuidedPlan({ onSeeDetails }: { onSeeDetails: () => void }) {
                                 {f.withheld > 0.5 && (
                                   <>
                                     <span className="text-foreground/70">
-                                      Withheld from the conversion
+                                      Out of the converted money (sent to the IRS)
                                       {f.penalty > 0.5 && (
                                         <span className="block text-[10px] text-tax">
                                           includes a {money(f.penalty)} early-withdrawal penalty (you&apos;re under 59½)
@@ -3663,7 +3663,7 @@ export function GuidedPlan({ onSeeDetails }: { onSeeDetails: () => void }) {
                                     : s === "accounts"
                                       ? "Your picks don't cover all of it"
                                       : "Your savings and brokerage can't cover all of it"}
-                                  , so the rest is withheld.
+                                  , so the rest comes out of the converted money.
                                 </p>
                               )}
                               {s === "withhold" && f.withheld > 0.5 && (
@@ -3726,8 +3726,13 @@ export function GuidedPlan({ onSeeDetails }: { onSeeDetails: () => void }) {
             {(laterYears > 0 || !thisYear) && (
               <div className="mt-3 rounded-2xl border border-border p-3">
                 <div className="text-[10px] font-semibold uppercase tracking-wide text-foreground/65">
-                  Future years (for the forecast only)
+                  Future years: what you expect to do (forecast only)
                 </div>
+                <p className="mt-1 text-[12px] leading-snug text-foreground/70">
+                  Nothing is paid, moved or set aside now for future years. The forecast just needs a guess at how
+                  you&apos;ll pay each future year&apos;s conversion tax when that year comes, so its long-run numbers
+                  are realistic. When each year arrives, you&apos;ll choose for real on this step.
+                </p>
                 {thisYear ? (
                   <>
                     <label className="mt-1.5 flex items-start gap-2 text-[12.5px] leading-snug">
@@ -3738,19 +3743,19 @@ export function GuidedPlan({ onSeeDetails }: { onSeeDetails: () => void }) {
                         className="mt-0.5 h-4 w-4 shrink-0 accent-[var(--color-primary)]"
                       />
                       <span>
-                        <strong>Use this same method for future years</strong> in the forecast
-                        {laterYears > 0 ? <> ({laterYears} more conversion year{laterYears > 1 ? "s" : ""})</> : null}.
+                        <strong>Assume I&apos;ll pay the same way in future years</strong>
+                        {laterYears > 0 ? <> ({laterYears} more conversion year{laterYears > 1 ? "s" : ""} in the plan)</> : null}.
                       </span>
                     </label>
-                    <p className="mt-1 pl-6 text-[11px] leading-snug text-foreground/60">
-                      This only shapes the long-run numbers. Nothing is locked in: each new year you&apos;ll choose
-                      again on this step, and can change it then.{" "}
-                      {futureSame ? "Uncheck it to forecast later years with a different method." : null}
-                    </p>
+                    {futureSame && (
+                      <p className="mt-1 pl-6 text-[11px] leading-snug text-foreground/60">
+                        Expect to pay differently later? Uncheck it and pick how you think you&apos;ll pay.
+                      </p>
+                    )}
                     {!futureSame && (
                       <>
                         <p className="mt-2 text-[12px] leading-snug text-foreground/70">
-                          Forecast every year after {year} with:
+                          In the years after {year}, I expect to pay the tax:
                         </p>
                         {futureChooser}
                       </>
@@ -3758,10 +3763,7 @@ export function GuidedPlan({ onSeeDetails }: { onSeeDetails: () => void }) {
                   </>
                 ) : (
                   <>
-                    <p className="mt-1 text-[12px] leading-snug text-foreground/70">
-                      The plan assumes this method for every future conversion. You&apos;ll still choose for real each
-                      year a conversion happens.
-                    </p>
+                    <p className="mt-2 text-[12px] leading-snug text-foreground/70">I expect to pay the tax:</p>
                     {futureChooser}
                   </>
                 )}
@@ -4071,14 +4073,14 @@ export function GuidedPlan({ onSeeDetails }: { onSeeDetails: () => void }) {
                       {money(t.totalTax)} on the spending itself.{" "}
                       {f && (
                         <>
-                          {taxSourceChosenFor(settings, year) ? "You chose to pay" : `Not chosen for ${year} yet; for now the plan pays`} the conversion&apos;s tax {TAX_SOURCE_META[f.source].short === "withheld from the conversion" ? "by withholding it from the conversion" : `from ${TAX_SOURCE_META[f.source].short}`}
+                          {taxSourceChosenFor(settings, year) ? "You chose to pay" : `Not chosen for ${year} yet; for now the plan pays`} the conversion&apos;s tax {f.source === "withhold" ? "out of the converted money" : `from ${TAX_SOURCE_META[f.source].short}`}
                           {withheld > 0.5 ? (
                             <>
-                              : <strong>{money(withheld)}</strong> is withheld by the custodian and already counts as paid, so
+                              : <strong>{money(withheld)}</strong> comes out of the converted money (the custodian sends it to the IRS) and already counts as paid, so
                               you set aside the other <strong>{money(Math.max(0, shown.totalTax - withheld))}</strong>.
                             </>
                           ) : (
-                            <>, so nothing is withheld and you pay all of it yourself.</>
+                            <>, so none comes out of the converted money and you pay all of it yourself.</>
                           )}{" "}
                           <button onClick={() => goKey("convtax")} className="press font-semibold text-primary underline-offset-2 hover:underline">
                             Change →
