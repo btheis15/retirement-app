@@ -11,7 +11,8 @@
  */
 
 import Link from "next/link";
-import { money } from "@/lib/format";
+import { money, moneyCompact } from "@/lib/format";
+import { YearDecision } from "@/lib/defaults";
 
 const adjustHref = (step: string) => `/?step=${step}`;
 
@@ -31,6 +32,9 @@ export function YearCheckIn({
   showConversion,
   rmd,
   balancesAt,
+  balanceNow,
+  prev,
+  prevConversionDone,
   onKeep,
 }: {
   year: number;
@@ -44,14 +48,41 @@ export function YearCheckIn({
   showConversion: boolean;
   rmd: number;
   balancesAt: number | null;
+  balanceNow: number;
+  /** What the plan decided for the last recorded year, for reference. */
+  prev: (YearDecision & { year: number }) | null;
+  /** Dollars the user marked done for last year's conversion, if they did. */
+  prevConversionDone: number | null;
   onKeep: () => void;
 }) {
-  const rows: { icon: string; label: string; value: string; note?: string; href?: string; action?: string }[] = [
+  const py = prev?.year;
+  const prevConversion = (() => {
+    if (!prev) return undefined;
+    const rec = prev.recommendedConversion;
+    let t: string;
+    switch (prev.conversionChoice) {
+      case "off":
+        t = "conversions were off";
+        break;
+      case "skipped":
+        t = rec > 0.5 ? `you skipped it (recommended was ${money(rec)})` : "you skipped it";
+        break;
+      case "custom":
+        t = `you chose ${money(prev.conversion)}${rec > 0.5 ? ` (recommended was ${money(rec)})` : ""}`;
+        break;
+      default:
+        t = prev.conversion > 0.5 ? `you took the recommended ${money(prev.conversion)}` : "none was recommended";
+    }
+    if (prevConversionDone != null) t += ` · marked done: ${money(prevConversionDone)}`;
+    return t;
+  })();
+  const rows: { icon: string; label: string; value: string; note?: string; prev?: string; href?: string; action?: string }[] = [
     {
       icon: "💰",
       label: "Account balances",
       value: balancesAt ? `updated ${new Date(balancesAt).toLocaleDateString(undefined, { month: "short", year: "numeric" })}` : "—",
       note: "Start the year from your actual January balances.",
+      prev: prev ? `started near ${moneyCompact(prev.startBalance)} · now ${moneyCompact(balanceNow)}` : undefined,
       href: "/accounts",
       action: "Update",
     },
@@ -60,6 +91,7 @@ export function YearCheckIn({
       label: "Spending",
       value: `${money(spending)}/yr`,
       note: "What you plan to spend this year, after tax.",
+      prev: prev ? `${money(prev.spending)}/yr` : undefined,
       href: adjustHref("spend"),
       action: "Change",
     },
@@ -70,6 +102,7 @@ export function YearCheckIn({
       label: `Roth conversion for ${year}`,
       value: !conversionsOn ? "off" : conversion > 0.5 ? money(conversion) : "none this year",
       note: conversionsOn ? "Freshly sized for this year's brackets. Take it, pick your own amount, or skip." : "Turned off in your plan.",
+      prev: prevConversion,
       href: adjustHref("rollconfirm"),
       action: "Customize",
     });
@@ -80,6 +113,7 @@ export function YearCheckIn({
       label: "Required withdrawal (RMD)",
       value: money(rmd),
       note: "Set by law. Must be taken by Dec 31.",
+      prev: prev && prev.rmd > 0.5 ? money(prev.rmd) : prev ? "none" : undefined,
     });
   }
 
@@ -89,7 +123,8 @@ export function YearCheckIn({
       <h2 className="mt-1 text-lg font-bold leading-snug">It&apos;s {year}. Keep your plan, or change something?</h2>
       <p className="mt-1 text-[13px] leading-relaxed text-foreground/70">
         Your plan was last confirmed for {lastYear}. A new year brings new tax brackets, a new RMD and a freshly sized
-        conversion, and this page already uses them. Here&apos;s what your plan does in {year}:
+        conversion, and this page already uses them. Here&apos;s what your plan does in {year}
+        {prev ? <>, with what you decided for {py} underneath for reference</> : null}:
       </p>
 
       <ul className="mt-3 divide-y divide-border/60 overflow-hidden rounded-xl border border-border bg-card">
@@ -102,6 +137,11 @@ export function YearCheckIn({
                 <span className="tabular text-[13px] font-semibold">{r.value}</span>
               </span>
               {r.note && <span className="block text-[11px] leading-snug text-foreground/60">{r.note}</span>}
+              {r.prev && (
+                <span className="mt-1 inline-block rounded-md bg-foreground/[0.05] px-1.5 py-0.5 text-[11px] leading-snug text-foreground/70">
+                  <span className="font-semibold">{py}:</span> {r.prev}
+                </span>
+              )}
             </span>
             {r.href ? (
               <Link
