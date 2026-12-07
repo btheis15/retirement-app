@@ -1253,7 +1253,7 @@ function GoalAndRecommendation() {
       bracketTarget: r.best.config.bracketTarget,
       useConversions: r.best.config.useConversions,
       convertMode: r.best.config.convertMode,
-      conversionAmount: null,
+      conversionPick: null,
       convertUntilAge: r.chosenConvertUntilAge,
     });
   };

@@ -33,8 +33,8 @@ export interface ProjectionAssumptions {
   convert?: {
     untilAge: number;
     mode: "recommended" | "fillBracket";
-    /** The user's own dollar pick for the FIRST (current) year; later years follow `mode`. */
-    firstYearAmount?: number | null;
+    /** The user's own dollar pick for one year (the current one); other years follow `mode`. */
+    yearAmount?: { year: number; amount: number } | null;
   } | null;
   /**
    * Model the surviving-spouse years (widow's penalty). After the OLDER spouse
@@ -556,8 +556,8 @@ export function projectLifetime(household: Household, assumptions: ProjectionRes
     const convertThisYear = convert != null && selfAge <= convert.untilAge;
     const conversionParam = !convertThisYear
       ? null
-      : year === startYear && convert!.firstYearAmount != null
-        ? ({ mode: "fixed", amount: convert!.firstYearAmount } as const)
+      : convert!.yearAmount != null && year === convert!.yearAmount.year
+        ? ({ mode: "fixed", amount: convert!.yearAmount.amount } as const)
       : convert!.mode === "recommended"
         ? ({ mode: "recommended", futureRate } as const)
         : ({ mode: "fillBracket", toBracket: bracketTarget } as const);

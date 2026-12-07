@@ -55,10 +55,12 @@ export interface PlannerSettings {
   convertMode: "recommended" | "fillBracket";
   /** Convert pre-tax → Roth each year through this (self) age. */
   convertUntilAge: number;
-  /** A custom dollar amount to convert THIS year (the user's own pick on the
-   *  conversion step). null/undefined = use the plan's recommended amount.
-   *  Later years still follow `convertMode`. Optional so old saves load as-is. */
-  conversionAmount?: number | null;
+  /** The user's own conversion choice for ONE calendar year (from the conversion
+   *  step): a custom dollar amount, or `skipped` (convert $0 that year). It only
+   *  applies while `year` is the current year — when a new year starts it lapses
+   *  and the plan goes back to its recommendation until the user chooses again.
+   *  Other years follow `convertMode`. Optional so old saves load as-is. */
+  conversionPick?: ConversionPick | null;
   /** Model the surviving-spouse years (widow's penalty). On by default. */
   survivorModel: boolean;
   /** Age of the OLDER spouse at the (assumed) first death. */
@@ -99,12 +101,26 @@ export interface PlannerSettings {
   walkthroughDone?: Partial<Record<"demo" | "own", number>>;
 }
 
+export interface ConversionPick {
+  year: number;
+  amount: number;
+  skipped?: boolean;
+}
+
+/** The user's conversion pick for `year`, or null when they haven't chosen one
+ *  for that year (an old year's pick has lapsed). */
+export function conversionPickFor(s: PlannerSettings, year: number = new Date().getFullYear()): ConversionPick | null {
+  const p = s.conversionPick;
+  return p && p.year === year ? p : null;
+}
+
 /** The projection's `convert` assumption from settings (null = conversions off). */
 export function convertFromSettings(
   s: PlannerSettings,
-): { untilAge: number; mode: "recommended" | "fillBracket"; firstYearAmount?: number | null } | null {
+): { untilAge: number; mode: "recommended" | "fillBracket"; yearAmount?: { year: number; amount: number } | null } | null {
+  const pick = conversionPickFor(s);
   return s.useConversions
-    ? { untilAge: s.convertUntilAge, mode: s.convertMode, firstYearAmount: s.conversionAmount ?? null }
+    ? { untilAge: s.convertUntilAge, mode: s.convertMode, yearAmount: pick ? { year: pick.year, amount: pick.amount } : null }
     : null;
 }
 

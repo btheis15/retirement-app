@@ -14,7 +14,7 @@
  */
 
 import { Household, bucketOf } from "./accounts";
-import { convertFromSettings, PlannerSettings, survivorFromSettings } from "./defaults";
+import { conversionPickFor, convertFromSettings, PlannerSettings, survivorFromSettings } from "./defaults";
 import { planYear, YearPlan } from "./optimizer";
 import { projectLifetime, ProjectionAssumptions, ProjectionResult } from "./projection";
 import { FilingStatus } from "./tax/constants";
@@ -58,8 +58,8 @@ export function yearPlanFor(
     dividendMode: settings.dividendMode,
     conversion:
       withConversion && settings.useConversions
-        ? settings.conversionAmount != null
-          ? { mode: "fixed", amount: settings.conversionAmount }
+        ? conversionPickFor(settings, year) != null
+          ? { mode: "fixed", amount: conversionPickFor(settings, year)!.amount }
           : settings.convertMode === "recommended"
           ? { mode: "recommended", futureRate: withConversion.futureRate }
           : { mode: "fillBracket", toBracket: settings.bracketTarget }

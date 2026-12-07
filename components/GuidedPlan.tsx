@@ -36,7 +36,7 @@ import { returnModel } from "@/lib/returns";
 import { buildReturnOptions, matchReturnChoice, describeMix } from "@/lib/returnOptions";
 import { ReturnMethodInfo } from "@/components/ReturnMethodInfo";
 import { YearField } from "@/components/inputs";
-import { convertFromSettings, GoalId, survivorFromSettings, SPEND_MAX } from "@/lib/defaults";
+import { conversionPickFor, convertFromSettings, GoalId, survivorFromSettings, SPEND_MAX } from "@/lib/defaults";
 import { adjustedAnnualBenefit, fullRetirementAge, earningsTestWithholding } from "@/lib/socialSecurity";
 import { useMarketPulse } from "@/components/MarketCheck";
 import { rmdStartAge } from "@/lib/tax/constants";
@@ -683,6 +683,10 @@ export function GuidedPlan({ onSeeDetails }: { onSeeDetails: () => void }) {
   // single ones), so a couple is read against the MFJ tables and a single person
   // against the single tables.
   const filingStatus: FilingStatus = household.spouse && household.spouse.birthYear > 1900 ? "mfj" : "single";
+  // The user's own conversion choice for THIS year (custom amount or skip). A
+  // pick from an earlier year has lapsed, so a new year starts from the plan's
+  // recommendation and the user chooses again.
+  const thisYearPick = conversionPickFor(settings, year);
   const plan = useMemo(
     () =>
       planYear(household, {
@@ -693,14 +697,14 @@ export function GuidedPlan({ onSeeDetails }: { onSeeDetails: () => void }) {
         irmaaMagi: household.priorMagi?.twoYearsAgo || undefined,
         dividendMode: settings.dividendMode,
         conversion: settings.useConversions
-          ? settings.conversionAmount != null
-            ? { mode: "fixed", amount: settings.conversionAmount }
+          ? thisYearPick != null
+            ? { mode: "fixed", amount: thisYearPick.amount }
             : settings.convertMode === "recommended"
             ? { mode: "recommended", futureRate: proj.futureRate }
             : { mode: "fillBracket", toBracket: settings.bracketTarget }
           : null,
       }),
-    [household, settings, proj.futureRate, year, filingStatus],
+    [household, settings, thisYearPick, proj.futureRate, year, filingStatus],
   );
   // Same year WITHOUT the rollover — its ordinary taxable income is the spending-
   // and-other-income "base" that fills the low brackets before any conversion. The
@@ -727,7 +731,7 @@ export function GuidedPlan({ onSeeDetails }: { onSeeDetails: () => void }) {
   // equals the active `plan`.
   const planRec = useMemo(
     () =>
-      settings.useConversions && settings.conversionAmount == null
+      settings.useConversions && thisYearPick == null
         ? plan
         : planYear(household, {
             strategy: settings.strategy,
@@ -741,7 +745,7 @@ export function GuidedPlan({ onSeeDetails }: { onSeeDetails: () => void }) {
                 ? { mode: "fillBracket", toBracket: settings.bracketTarget }
                 : { mode: "recommended", futureRate: futureRateStable },
           }),
-    [settings.useConversions, settings.conversionAmount, plan, household, settings.strategy, settings.bracketTarget, settings.convertMode, settings.dividendMode, futureRateStable, year, filingStatus],
+    [settings.useConversions, thisYearPick, plan, household, settings.strategy, settings.bracketTarget, settings.convertMode, settings.dividendMode, futureRateStable, year, filingStatus],
   );
   // The conversion amount the user is looking at on the confirmation step: their
   // own pick while dragging (live, before it's committed) or saved, else the
@@ -751,26 +755,22 @@ export function GuidedPlan({ onSeeDetails }: { onSeeDetails: () => void }) {
     () => household.accounts.filter((a) => bucketOf(a.kind) === "pretax").reduce((t, a) => t + a.balance, 0),
     [household],
   );
-  const [localConv, setLocalConv] = useState<number | null>(settings.useConversions ? (settings.conversionAmount ?? null) : null);
-  useEffect(
-    () => setLocalConv(settings.useConversions ? (settings.conversionAmount ?? null) : null),
-    [settings.useConversions, settings.conversionAmount],
-  );
+  const savedCustomConv = settings.useConversions && thisYearPick && !thisYearPick.skipped ? thisYearPick.amount : null;
+  const [localConv, setLocalConv] = useState<number | null>(savedCustomConv);
+  useEffect(() => setLocalConv(savedCustomConv), [savedCustomConv]);
   useEffect(() => {
-    const saved = settings.useConversions ? (settings.conversionAmount ?? null) : null;
-    if (localConv === saved) return;
+    if (localConv === savedCustomConv || localConv == null) return;
     const t = setTimeout(() => {
-      if (localConv == null) return;
-      updateSettings({ useConversions: true, conversionAmount: localConv, planCustomized: true });
+      updateSettings({ useConversions: true, conversionPick: { year, amount: localConv }, planCustomized: true });
     }, 250);
     return () => clearTimeout(t);
-  }, [localConv, settings.useConversions, settings.conversionAmount, updateSettings]);
+  }, [localConv, savedCustomConv, year, updateSettings]);
   // Same year WITH the conversion being shown (custom pick, or the recommendation).
   const planWithRoll = useMemo(
     () =>
       localConv == null
         ? planRec
-        : settings.useConversions && settings.conversionAmount === localConv
+        : savedCustomConv === localConv
           ? plan
           : planYear(household, {
               strategy: settings.strategy,
@@ -781,7 +781,7 @@ export function GuidedPlan({ onSeeDetails }: { onSeeDetails: () => void }) {
               dividendMode: settings.dividendMode,
               conversion: { mode: "fixed", amount: localConv },
             }),
-    [localConv, planRec, plan, household, settings.useConversions, settings.conversionAmount, settings.strategy, settings.bracketTarget, settings.dividendMode, year, filingStatus],
+    [localConv, planRec, plan, household, savedCustomConv, settings.strategy, settings.bracketTarget, settings.dividendMode, year, filingStatus],
   );
   // The two heaviest computations (a 150-sim Monte Carlo and the 7-config plan
   // grid) run off DEFERRED inputs at low priority, so they catch up a beat after
@@ -1130,7 +1130,7 @@ export function GuidedPlan({ onSeeDetails }: { onSeeDetails: () => void }) {
         bracketTarget: r.best.config.bracketTarget,
         useConversions: r.best.config.useConversions,
         convertMode: r.best.config.convertMode,
-        conversionAmount: null,
+        conversionPick: null,
         convertUntilAge: r.chosenConvertUntilAge,
       });
     });
@@ -2056,7 +2056,7 @@ export function GuidedPlan({ onSeeDetails }: { onSeeDetails: () => void }) {
                             bracketTarget: f.config.bracketTarget,
                             useConversions: f.config.useConversions,
                             convertMode: f.config.convertMode,
-                            conversionAmount: null,
+                            conversionPick: null,
                             convertUntilAge: rec.chosenConvertUntilAge,
                             planCustomized: true,
                           })
@@ -2798,8 +2798,9 @@ export function GuidedPlan({ onSeeDetails }: { onSeeDetails: () => void }) {
       key: "rollconfirm",
       chapter: "conversion",
       render: () => {
-        const on = settings.useConversions || localConv != null;
-        const convChoice: "rec" | "custom" | "skip" = localConv != null ? "custom" : settings.useConversions ? "rec" : "skip";
+        const skippedThisYear = settings.useConversions && localConv == null && !!thisYearPick?.skipped;
+        const on = (settings.useConversions && !skippedThisYear) || localConv != null;
+        const convChoice: "rec" | "custom" | "skip" = localConv != null ? "custom" : on ? "rec" : "skip";
         const convSliderMax = Math.max(
           5_000,
           Math.ceil(Math.min(pretaxBalance, Math.max(recConvAmt * 2, (localConv ?? 0) * 1.25, 100_000)) / 1_000) * 1_000,
@@ -3091,7 +3092,11 @@ export function GuidedPlan({ onSeeDetails }: { onSeeDetails: () => void }) {
                             setLocalConv(localConv ?? Math.round(recConvAmt / 1_000) * 1_000);
                           } else {
                             setLocalConv(null);
-                            updateSettings({ useConversions: k === "rec", conversionAmount: null, planCustomized: true });
+                            updateSettings({
+                              useConversions: true,
+                              conversionPick: k === "skip" ? { year, amount: 0, skipped: true } : null,
+                              planCustomized: true,
+                            });
                           }
                         }}
                         className={`press rounded-xl border px-2 py-2 text-[13px] font-semibold ${
@@ -3111,17 +3116,25 @@ export function GuidedPlan({ onSeeDetails }: { onSeeDetails: () => void }) {
                       <>Applied. Everything after this — your tax, your future RMDs, and what your family keeps — reflects this conversion.</>
                     ) : convChoice === "custom" ? (
                       <>
-                        Applied. You&apos;ll convert <strong>{money(rollAmt)}</strong>{" "}this year; later years follow the plan&apos;s
-                        recommendation through age {settings.convertUntilAge}. Everything after this reflects your amount.
+                        Applied. You&apos;ll convert <strong>{money(rollAmt)}</strong>{" "}in {year}. Everything after this reflects
+                        your amount.
                       </>
                     ) : (
                       <>
-                        Skipped. Your taxable income stays at {money(Math.round(planNoConv.tax.magi))} and your Medicare stays{" "}
+                        Skipped{skippedThisYear ? <> for {year}</> : null}. Your taxable income stays at{" "}
+                        {money(Math.round(planNoConv.tax.magi))} and your Medicare stays{" "}
                         {tierName(before?.curLabel ?? "no surcharge")} — but your pre-tax balance keeps growing, so your future
                         RMDs (and the tax on them) will be larger.
                       </>
                     )}
                   </p>
+                  {settings.useConversions && settings.convertUntilAge > (household.self ? year - household.self.birthYear : 0) && (
+                    <p className="mt-1 text-[11px] leading-snug text-foreground/65">
+                      📅 This choice is for <strong>{year}</strong> only. Your plan assumes the recommended amount in later
+                      years (through age {settings.convertUntilAge}). Each new year this step starts fresh with that
+                      year&apos;s recommendation, so you can take it, pick your own amount, or skip again.
+                    </p>
+                  )}
                 </div>
               </>
             )}
