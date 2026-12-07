@@ -11,7 +11,7 @@
 
 import { ReactNode } from "react";
 import { Household } from "@/lib/accounts";
-import { PlannerSettings } from "@/lib/defaults";
+import { PlannerSettings, taxSourceChosenFor } from "@/lib/defaults";
 import { MonteCarloResult } from "@/lib/monteCarlo";
 import { ReportData } from "@/lib/report";
 import { ReviewSnapshot, SnapshotChange } from "@/lib/quarterly";
@@ -635,7 +635,7 @@ export function ClientReport({
         {conversion > 0.5 && (
           <P className="mt-2">
             Separately, the <strong>{money(conversion)}</strong>{" "}Roth conversion is not spending — it moves money from pre-tax to Roth.{" "}
-            {fundingSummary(conversion, planConv.conversionFunding) ||
+            {fundingSummary(conversion, planConv.conversionFunding, taxSourceChosenFor(settings)) ||
               `It adds about ${money(planConv.conversionTax)} to this year's tax.`}
           </P>
         )}
@@ -829,7 +829,7 @@ export function ClientReport({
             <li>Ask your custodian for a <strong>&ldquo;Roth conversion&rdquo;</strong> (not a rollover) from a traditional IRA to a Roth IRA, by December 31.</li>
             {planConv.conversionFunding && (
               <li>
-                How you chose to pay the tax: <strong>{TAX_SOURCE_META[planConv.conversionFunding.source].label.toLowerCase()}</strong>.{" "}
+                {taxSourceChosenFor(settings) ? "How you chose to pay the tax" : `How the tax is paid (not chosen for ${new Date().getFullYear()} yet)`}: <strong>{TAX_SOURCE_META[planConv.conversionFunding.source].phrase}</strong>.{" "}
                 {TAX_SOURCE_META[planConv.conversionFunding.source].how}
               </li>
             )}

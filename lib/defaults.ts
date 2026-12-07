@@ -94,9 +94,10 @@ export interface PlannerSettings {
    *  only; the rest is withheld), or "withhold" (withheld from the conversion).
    *  Every projection models it, so the numbers follow the choice. */
   conversionTaxSource: ConversionTaxSource;
-  /** True once the user picked conversionTaxSource themselves (until then the
-   *  walkthrough shows the recommended choice as preselected). */
-  conversionTaxSourceChosen?: boolean;
+  /** The year the user last chose conversionTaxSource for. The choice is made
+   *  fresh each year (like the conversion amount): in a new year it still drives
+   *  the numbers, but the walkthrough asks again and shows last year's choice. */
+  conversionTaxSourceYear?: number;
   /** For the "most money" goal: how to rank candidate plans across simulated markets.
    *  "winRate" (most often ends richest — the default), "median" (highest typical
    *  ending estate), or "mean" (highest average/upside). All run on common random
@@ -131,6 +132,21 @@ export interface YearDecision {
   rmd: number;
   /** Total savings when the year was first recorded (≈ start of year). */
   startBalance: number;
+  /** How that year's conversion tax was paid, and whether the user chose it
+   *  for that year (false = the plan's carried-over or default choice). */
+  taxSource?: ConversionTaxSource;
+  taxSourceChosen?: boolean;
+  /** That year's split: withheld from the conversion, paid from cash savings,
+   *  brokerage sold to pay it, and what landed in the Roth. */
+  taxWithheld?: number;
+  taxFromCash?: number;
+  taxBrokerageSale?: number;
+  toRoth?: number;
+}
+
+/** Whether the user chose how to pay the conversion tax for `year`. */
+export function taxSourceChosenFor(s: PlannerSettings, year: number = new Date().getFullYear()): boolean {
+  return s.conversionTaxSourceYear === year;
 }
 
 export interface ConversionPick {

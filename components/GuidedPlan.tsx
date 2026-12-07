@@ -39,7 +39,7 @@ import { returnModel } from "@/lib/returns";
 import { buildReturnOptions, matchReturnChoice, describeMix } from "@/lib/returnOptions";
 import { ReturnMethodInfo } from "@/components/ReturnMethodInfo";
 import { YearField } from "@/components/inputs";
-import { conversionPickFor, convertFromSettings, GoalId, survivorFromSettings, SPEND_MAX } from "@/lib/defaults";
+import { conversionPickFor, convertFromSettings, GoalId, survivorFromSettings, SPEND_MAX, taxSourceChosenFor } from "@/lib/defaults";
 import { adjustedAnnualBenefit, fullRetirementAge, earningsTestWithholding } from "@/lib/socialSecurity";
 import { useMarketPulse } from "@/components/MarketCheck";
 import { rmdStartAge } from "@/lib/tax/constants";
@@ -3143,7 +3143,14 @@ export function GuidedPlan({ onSeeDetails }: { onSeeDetails: () => void }) {
           );
         const sources: ConversionTaxSource[] = ["outside", "cash", "withhold"];
         const chosen = settings.conversionTaxSource;
-        const picked = !!settings.conversionTaxSourceChosen;
+        const picked = taxSourceChosenFor(settings, year);
+        // Last year's choice, for reference: the most recent recorded year with a
+        // conversion (its split as the plan ran it), else the year last chosen.
+        const lastRec = Object.entries(settings.yearDecisions ?? {})
+          .map(([y, d]) => ({ year: Number(y), ...d }))
+          .filter((d) => d.year < year && d.taxSource && d.conversion > 0.5)
+          .sort((a, b) => b.year - a.year)[0];
+        const lastChosenYear = settings.conversionTaxSourceYear != null && settings.conversionTaxSourceYear < year ? settings.conversionTaxSourceYear : null;
         // This year's conversion, or (none this year) the first year the plan converts.
         const thisYear = taxSourceYear.amount > 1;
         const firstRow = (s: ConversionTaxSource) => taxSourceLife[s].rows.find((r) => r.conversion > 1) ?? null;
@@ -3190,16 +3197,42 @@ export function GuidedPlan({ onSeeDetails }: { onSeeDetails: () => void }) {
               )}{" "}
               That tax must be paid from somewhere, and you choose where. Each option shows exactly where the money comes
               from, how much ends up in your Roth, and what it means for what your family keeps. Every number in the app
-              follows your choice, and the plan uses it every year it converts
-              {convYears > 1 ? <> ({convYears} years)</> : null}.
+              follows your choice. You choose for <strong>{year}</strong>; the plan assumes the same choice in later years
+              {convYears > 1 ? <> ({convYears} conversion years in all)</> : null}, and asks you again each new year.
             </p>
 
             {!picked && (
               <p className="mt-3 rounded-xl border border-accent/40 bg-accent/10 px-3 py-2 text-[12.5px] leading-relaxed text-foreground/80">
-                You haven&apos;t chosen yet. Until you do, the plan uses{" "}
-                <strong>{TAX_SOURCE_META[chosen].label.toLowerCase()}</strong>.
+                You haven&apos;t chosen for {year} yet. Until you do, the plan uses{" "}
+                <strong>{TAX_SOURCE_META[chosen].phrase}</strong>
+                {lastChosenYear ? <> (your {lastChosenYear} choice, carried over)</> : <> (the starting default)</>}.
               </p>
             )}
+
+            {lastRec ? (
+              <div className="mt-3 rounded-xl border border-border bg-foreground/[0.03] px-3 py-2 text-[12.5px] leading-relaxed text-foreground/75">
+                <div className="text-[10px] font-semibold uppercase tracking-wide text-foreground/60">
+                  What you did in {lastRec.year}
+                </div>
+                How the tax was paid: <strong>{TAX_SOURCE_META[lastRec.taxSource!].phrase}</strong>{" "}
+                ({lastRec.taxSourceChosen ? "your choice" : "the plan\u2019s default; you didn\u2019t pick that year"}). On your{" "}
+                {money(lastRec.conversion)} conversion:{" "}
+                {[
+                  (lastRec.taxFromCash ?? 0) > 0.5 ? `${money(lastRec.taxFromCash!)} paid from savings` : null,
+                  (lastRec.taxBrokerageSale ?? 0) > 0.5 ? `${money(lastRec.taxBrokerageSale!)} of brokerage sold to pay the tax` : null,
+                  (lastRec.taxWithheld ?? 0) > 0.5 ? `${money(lastRec.taxWithheld!)} withheld` : "nothing withheld",
+                ]
+                  .filter(Boolean)
+                  .join(", ")}
+                , and {money(lastRec.toRoth ?? lastRec.conversion)} landed in your Roth. You can choose the same again or
+                change it for {year}.
+              </div>
+            ) : lastChosenYear != null ? (
+              <p className="mt-3 rounded-xl border border-border bg-foreground/[0.03] px-3 py-2 text-[12.5px] leading-relaxed text-foreground/75">
+                In {lastChosenYear} you chose <strong>{TAX_SOURCE_META[chosen].phrase}</strong>. You can choose
+                the same again or change it for {year}.
+              </p>
+            ) : null}
 
             <div className="mt-3 space-y-2.5">
               {sources.map((s) => {
@@ -3211,7 +3244,7 @@ export function GuidedPlan({ onSeeDetails }: { onSeeDetails: () => void }) {
                 return (
                   <button
                     key={s}
-                    onClick={() => updateSettings({ conversionTaxSource: s, conversionTaxSourceChosen: true })}
+                    onClick={() => updateSettings({ conversionTaxSource: s, conversionTaxSourceYear: year })}
                     aria-pressed={isSel && picked}
                     className={`press block w-full rounded-2xl border p-3 text-left ${
                       isSel ? "border-primary bg-primary/[0.06] ring-1 ring-primary/40" : "border-border"
@@ -3231,7 +3264,12 @@ export function GuidedPlan({ onSeeDetails }: { onSeeDetails: () => void }) {
                       )}
                       {isSel && picked && (
                         <span className="rounded-full bg-primary/15 px-2 py-0.5 text-[10px] font-semibold uppercase tracking-wide text-primary">
-                          Your choice
+                          Your {year} choice
+                        </span>
+                      )}
+                      {(lastRec ? lastRec.taxSource === s : lastChosenYear != null && !picked && s === chosen) && (
+                        <span className="rounded-full bg-foreground/10 px-2 py-0.5 text-[10px] font-semibold uppercase tracking-wide text-foreground/70">
+                          Last year
                         </span>
                       )}
                       </div>
@@ -3308,7 +3346,7 @@ export function GuidedPlan({ onSeeDetails }: { onSeeDetails: () => void }) {
             </div>
 
             <p className="mt-3 rounded-xl bg-gain/[0.06] px-3 py-2 text-[12px] leading-relaxed text-foreground/75">
-              💡 <strong>Recommended: {TAX_SOURCE_META[best].label.toLowerCase()}.</strong> It leaves your family the most —{" "}
+              💡 <strong>Recommended: {TAX_SOURCE_META[best].phrase}.</strong> It leaves your family the most —{" "}
               {edge >= 500 ? <>about {moneyCompact(edge)} more than the next-best way</> : <>though the options land within a few hundred dollars of each other</>}
               . {why[best]}{" "}It&apos;s your call; pick whichever fits how you want to manage your money.
             </p>
@@ -3506,7 +3544,7 @@ export function GuidedPlan({ onSeeDetails }: { onSeeDetails: () => void }) {
                 <p className="mt-2 rounded-xl bg-roth/[0.08] px-3 py-2 text-[12px] leading-relaxed text-foreground/75">
                   🔄 Separately, you&apos;ll move about <strong>{money(conversion)}</strong>{" "}from pre-tax into your Roth
                   (the conversion you confirmed). That&apos;s <em>not</em> spending, and it isn&apos;t in the list above.{" "}
-                  {fundingSummary(conversion, plan.conversionFunding)}{" "}
+                  {fundingSummary(conversion, plan.conversionFunding, taxSourceChosenFor(settings, year))}{" "}
                   <button onClick={() => goKey("convtax")} className="press font-semibold text-primary underline-offset-2 hover:underline">
                     Change how it&apos;s paid →
                   </button>
@@ -3633,7 +3671,7 @@ export function GuidedPlan({ onSeeDetails }: { onSeeDetails: () => void }) {
                       {money(t.totalTax)} on the spending itself.{" "}
                       {f && (
                         <>
-                          You chose to pay the conversion&apos;s tax {TAX_SOURCE_META[f.source].short === "withheld from the conversion" ? "by withholding it from the conversion" : `from ${TAX_SOURCE_META[f.source].short}`}
+                          {taxSourceChosenFor(settings, year) ? "You chose to pay" : `Not chosen for ${year} yet; for now the plan pays`} the conversion&apos;s tax {TAX_SOURCE_META[f.source].short === "withheld from the conversion" ? "by withholding it from the conversion" : `from ${TAX_SOURCE_META[f.source].short}`}
                           {withheld > 0.5 ? (
                             <>
                               : <strong>{money(withheld)}</strong> is withheld by the custodian and already counts as paid, so

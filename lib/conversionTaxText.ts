@@ -9,20 +9,23 @@
 import { money } from "./format";
 import { ConversionFunding, ConversionTaxSource } from "./optimizer";
 
-export const TAX_SOURCE_META: Record<ConversionTaxSource, { label: string; short: string; how: string }> = {
+export const TAX_SOURCE_META: Record<ConversionTaxSource, { label: string; short: string; phrase: string; how: string }> = {
   outside: {
     label: "From savings, then by selling brokerage investments",
     short: "savings, then brokerage",
+    phrase: "paying it from savings, then by selling brokerage investments",
     how: "The whole conversion lands in your Roth. You pay the tax separately: from cash savings first, then by selling some brokerage investments. Selling realizes capital gains, and that tax is included.",
   },
   cash: {
     label: "From savings only",
     short: "savings only",
+    phrase: "paying it from savings only",
     how: "The tax comes from your cash savings (checking, savings, money market, CDs). Your investments are never sold for it. Once savings run out, the rest is withheld from the conversion.",
   },
   withhold: {
     label: "Withhold it from the conversion",
     short: "withheld from the conversion",
+    phrase: "withholding it from the conversion",
     how: "On the conversion form, the custodian withholds the tax and sends it to the IRS. One step, and it counts as paid on time. Less lands in the Roth.",
   },
 };
@@ -58,14 +61,14 @@ export function conversionSteps(conversion: number, f: ConversionFunding | null)
 }
 
 /** One-sentence summary: where this year's conversion tax comes from. */
-export function fundingSummary(conversion: number, f: ConversionFunding | null): string {
+export function fundingSummary(conversion: number, f: ConversionFunding | null, chosen = true): string {
   if (!f || conversion <= 0.5) return "";
   const parts: string[] = [];
   if (f.fromCash > 0.5) parts.push(`${money(f.fromCash)} from savings`);
   if (f.brokerageSale > 0.5) parts.push(`${money(f.brokerageSale)} from selling brokerage investments`);
   if (f.withheld > 0.5) parts.push(`${money(f.withheld)} withheld from the conversion`);
   const total = f.incomeTax + f.gainTax + f.penalty;
-  return `Tax on it: about ${money(total)}, paid ${parts.join(" + ")} (your choice: ${TAX_SOURCE_META[f.source].short}). ${money(f.toRoth)} lands in your Roth.`;
+  return `Tax on it: about ${money(total)}, paid ${parts.join(" + ")} (${chosen ? "your choice" : "not chosen for this year yet, so using"}: ${TAX_SOURCE_META[f.source].short}). ${money(f.toRoth)} lands in your Roth.`;
 }
 
 /** Why the choice didn't fully hold this year (savings or brokerage ran out). */

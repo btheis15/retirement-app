@@ -52,6 +52,9 @@ export function buildChecklist(
     yearTaxTotal: number;
     /** This-year IRMAA framing line (null → omit). */
     irmaaLine?: string | null;
+    /** Whether the user chose how to pay the conversion tax for this year
+     *  (false → the steps say they're using a carried-over/default choice). */
+    taxSourceChosen?: boolean;
   },
 ): ChecklistItem[] {
   const items: ChecklistItem[] = [];
@@ -156,7 +159,13 @@ export function buildChecklist(
       detail:
         `Ask for a "Roth conversion" (not a rollover). Any mix of pre-tax accounts works — e.g. ${
           split.length ? list(split.map((s) => `${money(Math.round(s.take))} from ${acctName(household, s.account)}`)) : "your largest IRA"
-        }. ${f ? `How you chose to pay its tax: ${TAX_SOURCE_META[f.source].label.toLowerCase()}. ` : ""}${steps.slice(f ? 0 : 1).join(" ")}${
+        }. ${
+          f
+            ? opts.taxSourceChosen === false
+              ? `You haven't chosen how to pay its tax for ${plan.year} yet; these steps use ${TAX_SOURCE_META[f.source].phrase} until you do. `
+              : `How you chose to pay its tax: ${TAX_SOURCE_META[f.source].phrase}. `
+            : ""
+        }${steps.slice(f ? 0 : 1).join(" ")}${
           f ? " (Change how the tax is paid in the walkthrough's tax step.)" : ""
         }`,
     });

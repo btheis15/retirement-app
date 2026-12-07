@@ -33,7 +33,7 @@ import {
   CLAIM_MAX,
 } from "@/lib/socialSecurity";
 import { ageInYear, bucketOf, Household, wageForYear, monthsWorkedInYear } from "@/lib/accounts";
-import { conversionPickFor, convertFromSettings, GoalId, PlannerSettings, survivorFromSettings, YearDecision } from "@/lib/defaults";
+import { conversionPickFor, convertFromSettings, GoalId, PlannerSettings, survivorFromSettings, taxSourceChosenFor, YearDecision } from "@/lib/defaults";
 import { MonteCarloResult } from "@/lib/monteCarlo";
 import { computeMonteCarlo } from "@/lib/mcClient";
 import { returnModel } from "@/lib/returns";
@@ -88,6 +88,7 @@ export default function PlanPage() {
   // Active lifetime plan (respects the conversion mode) — its first row is this year.
   const activeProj = useMemo(() => projectLifetime(household, activeAssumptions(settings)), [household, settings]);
   const thisYearConversion = activeProj.rows[0]?.conversion ?? 0;
+  const thisYearFunding = activeProj.rows[0]?.conversionFunding ?? null;
   // This year's recommended conversion — only differs from thisYearConversion
   // when the user picked their own amount (or skipped) for this year.
   const thisYearPick = conversionPickFor(settings, year);
@@ -121,14 +122,30 @@ export default function PlanPage() {
       conversionChoice,
       rmd: Math.round(plan.rmd),
       startBalance: prev?.startBalance ?? Math.round(household.accounts.reduce((t, a) => t + a.balance, 0)),
+      // How this year's conversion tax gets paid — shown next year for reference.
+      ...(thisYearFunding && thisYearConversion > 0.5
+        ? {
+            taxSource: thisYearFunding.source,
+            taxSourceChosen: taxSourceChosenFor(settings, year),
+            taxWithheld: Math.round(thisYearFunding.withheld),
+            taxFromCash: Math.round(thisYearFunding.fromCash),
+            taxBrokerageSale: Math.round(thisYearFunding.brokerageSale),
+            toRoth: Math.round(thisYearFunding.toRoth),
+          }
+        : {}),
     };
-    if (prev && (Object.keys(next) as (keyof YearDecision)[]).every((k) => prev[k] === next[k])) return;
+    if (
+      prev &&
+      (Object.keys(next) as (keyof YearDecision)[]).every((k) => prev[k] === next[k]) &&
+      (Object.keys(prev) as (keyof YearDecision)[]).every((k) => prev[k] === next[k])
+    )
+      return;
     const kept = Object.fromEntries(
       Object.entries({ ...settings.yearDecisions, [key]: next }).filter(([y]) => Number(y) >= year - 5),
     );
     updateSettings({ yearDecisions: kept }, { quiet: true });
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [ready, mode, year, plan.spendingTarget, plan.rmd, thisYearConversion, recommendedConversion, settings.useConversions, thisYearPick, settings.walkthroughDone?.own]);
+  }, [ready, mode, year, plan.spendingTarget, plan.rmd, thisYearConversion, recommendedConversion, settings.useConversions, thisYearPick, settings.walkthroughDone?.own, thisYearFunding, settings.conversionTaxSourceYear]);
 
   // The year's FULL tax bill includes the Roth conversion's tax — quoting only
   // the spending tax next to a step list that orders a six-figure conversion
@@ -272,7 +289,7 @@ export default function PlanPage() {
   // couple's two RMDs get their own "Mark done" records. ----
   const rmdCount = planConv.rmdDetails.filter((d) => d.amount > 0.5).length;
   let rmdSeen = 0;
-  const todoItems = buildChecklist(household, planConv, { yearTaxTotal })
+  const todoItems = buildChecklist(household, planConv, { yearTaxTotal, taxSourceChosen: taxSourceChosenFor(settings, year) })
     .filter((i) => i.kind !== "irmaa") // Medicare has its own card under "Why"
     .map((i) => {
       const step = doneStepOf(i.kind);
@@ -346,7 +363,7 @@ export default function PlanPage() {
           prev={prevDecision && prevDecisionYear != null ? { year: prevDecisionYear, ...prevDecision } : null}
           prevConversionDone={prevDecisionYear != null ? settings.doneActions?.[`${prevDecisionYear}:conversion`]?.amount ?? null : null}
           taxSourceLabel={TAX_SOURCE_META[settings.conversionTaxSource].label}
-          taxSourceChosen={!!settings.conversionTaxSourceChosen}
+          taxSourceChosen={taxSourceChosenFor(settings, year)}
           onKeep={() => {
             updateSettings({ checkInYear: year });
             markReviewed();
@@ -715,7 +732,7 @@ export default function PlanPage() {
           <p className="mt-2 text-[11px] leading-snug text-foreground/65">
             The Roth conversion adds <strong>{money(thisYearConversionTax)}</strong> of tax on top of this table. It
             isn&apos;t paid from the spending money above.{" "}
-            {fundingSummary(planConv.conversion, planConv.conversionFunding)}{" "}
+            {fundingSummary(planConv.conversion, planConv.conversionFunding, taxSourceChosenFor(settings, year))}{" "}
             <Link href="/?step=convtax" className="font-semibold text-primary underline-offset-2 hover:underline">
               Change how it&apos;s paid →
             </Link>
@@ -1663,10 +1680,14 @@ function RolloverPlanCard({ conv }: { conv: ConversionImpact }) {
             <div className="flex items-center justify-between gap-3">
               <div className="min-w-0">
                 <div className="text-[13px] font-semibold">
-                  Tax on conversions: {TAX_SOURCE_META[settings.conversionTaxSource].label.toLowerCase()}
+                  Tax on conversions: {TAX_SOURCE_META[settings.conversionTaxSource].phrase}
                 </div>
                 <div className="mt-0.5 text-[12px] leading-snug text-foreground/65">
-                  {settings.conversionTaxSourceChosen ? "Your choice. " : "Not chosen yet, so the plan uses this for now. "}
+                  {taxSourceChosenFor(settings, year)
+                    ? `Your choice for ${year}. `
+                    : settings.conversionTaxSourceYear
+                      ? `Your ${settings.conversionTaxSourceYear} choice, carried over until you choose for ${year}. `
+                      : `Not chosen for ${year} yet, so the plan uses this for now. `}
                   {TAX_SOURCE_META[settings.conversionTaxSource].how}
                 </div>
               </div>

@@ -16,7 +16,7 @@ import { runStressTests } from "@/lib/stressTest";
 import { solveSafeSpending } from "@/lib/spendingSolver";
 import { STRATEGY_META } from "@/lib/optimizer";
 import { returnModel } from "@/lib/returns";
-import { convertFromSettings, survivorFromSettings, SURVIVOR_SPENDING_FACTOR, PlannerSettings } from "@/lib/defaults";
+import { convertFromSettings, survivorFromSettings, SURVIVOR_SPENDING_FACTOR, PlannerSettings, taxSourceChosenFor } from "@/lib/defaults";
 import { survivalCurve, planningHorizonAge, probReachAge, lifeExpectancy, paramsFor, MORTALITY_META, Sex } from "@/lib/mortality";
 import { Household } from "@/lib/accounts";
 import { ReturnMethodInfo } from "@/components/ReturnMethodInfo";
@@ -752,8 +752,8 @@ export default function ProjectionPage() {
             </p>
             {settings.useConversions && (
               <p className="mt-1 text-[12px] text-foreground/65">
-                Tax on each conversion: paid {TAX_SOURCE_META[settings.conversionTaxSource].label.toLowerCase()}
-                {settings.conversionTaxSourceChosen ? " (your choice)" : " (not chosen yet)"}.{" "}
+                Tax on each conversion: {TAX_SOURCE_META[settings.conversionTaxSource].phrase}
+                {taxSourceChosenFor(settings) ? ` (your choice for ${new Date().getFullYear()}; later years assume the same)` : ` (not chosen for ${new Date().getFullYear()} yet)`}.{" "}
                 <Link href="/?step=convtax" className="font-semibold text-primary underline-offset-2 hover:underline">
                   Change →
                 </Link>
