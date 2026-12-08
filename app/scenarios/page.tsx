@@ -13,7 +13,9 @@ import { planGist } from "@/lib/goals";
 import { whyRecommended, whySummary } from "@/lib/recommendationWhy";
 import { buildScenarios, LabAssumptions, PlanConfig } from "@/lib/scenarioLab";
 import { returnModel } from "@/lib/returns";
-import { GoalId } from "@/lib/defaults";
+import { GoalId, conversionPickFor } from "@/lib/defaults";
+import { projectLifetime } from "@/lib/projection";
+import { activeAssumptions } from "@/lib/planContext";
 import { ReturnMethodInfo } from "@/components/ReturnMethodInfo";
 import { money, moneyCompact, percent } from "@/lib/format";
 import { HEX } from "@/lib/palette";
@@ -47,18 +49,44 @@ export default function ScenariosPage() {
     convertMode: settings.convertMode,
   };
   const activeSig = sigOf(activeConfig);
+  // Your plan exactly as the rest of the app runs it (your window and this
+  // year's own conversion amount included). When none of the cards above is
+  // exactly that, it gets its own card, so "your plan" is always on the page.
+  const thisYearPick = conversionPickFor(settings);
+  const cardIsYours = (c: PlanConfig) =>
+    sigOf(c) === activeSig && (!c.useConversions || (settings.convertUntilAge === base.convertUntilAge && thisYearPick == null));
+  const yoursShown = scenarios.some((sc) => cardIsYours(sc.config));
+  const allScenarios = useMemo(
+    () =>
+      yoursShown
+        ? scenarios
+        : [
+            ...scenarios,
+            {
+              id: "yours",
+              label: "Your plan",
+              how: `${planGist(activeConfig)}${activeConfig.useConversions ? `, converting until age ${settings.convertUntilAge}` : ""}${
+                thisYearPick ? (thisYearPick.skipped ? ", no conversion this year (your choice)" : `, converting your own amount this year (${moneyCompact(thisYearPick.amount)})`) : ""
+              }. Run with all of your choices, exactly as the rest of the app shows it.`,
+              config: activeConfig,
+              projection: projectLifetime(household, activeAssumptions(settings)),
+            },
+          ],
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [yoursShown, scenarios, household, settings],
+  );
   const recSig = sigOf(recommended);
   const activeIsRecommended =
     activeSig === recSig && (!recommended.useConversions || settings.convertUntilAge === recState.targetWindow);
   // The plan is the user's decision: the recommendation is never applied for them.
   const chosen = planChosen(settings);
 
-  const resetToRecommended = () => updateSettings({ ...recommendedPlanPatch(recState, settings), conversionPick: null });
+  const resetToRecommended = () => updateSettings(recommendedPlanPatch(recState, settings));
   const keepCurrent = () => updateSettings({ decided: { ...settings.decided, plan: Date.now() } });
 
   if (!ready) return <PageSkeleton />;
 
-  const withMetrics = scenarios.map((s) => ({
+  const withMetrics = allScenarios.map((s) => ({
     ...s,
     netWealth: s.projection.endingEstateAfterTax,
     lifetimeTax: s.projection.lifetimeTax,
@@ -217,7 +245,7 @@ export default function ScenariosPage() {
       <Explainer>A tight, advisor-style set — your recommended plan plus the meaningful alternatives. &quot;Use this plan&quot; makes it the active plan across the whole app (overriding your goal&apos;s pick until you reset).</Explainer>
       <div className="space-y-2 lg:grid lg:grid-cols-2 lg:gap-3 lg:space-y-0">
         {ranked.map((p) => {
-          const isActive = sigOf(p.config) === activeSig;
+          const isActive = p.id === "yours" || cardIsYours(p.config);
           const isRec = p.id === "recommended";
           return (
             <Card as="div" key={p.id} className={isActive ? "border-primary/40 bg-primary/[0.03]" : ""}>
@@ -258,12 +286,16 @@ export default function ScenariosPage() {
               </div>
               <button
                 onClick={() =>
-                  updateSettings({
+                  p.id === "yours"
+                    ? keepCurrent()
+                    : updateSettings({
                     strategy: p.config.strategy,
                     bracketTarget: p.config.bracketTarget,
                     useConversions: p.config.useConversions,
                     convertMode: p.config.convertMode,
-                    conversionPick: null,
+                    // The window this card was projected with, so the plan you
+                    // get is the one whose numbers you just compared.
+                    ...(p.config.useConversions ? { convertUntilAge: base.convertUntilAge } : {}),
                     planCustomized: p.id !== "recommended",
                     decided: { ...settings.decided, plan: Date.now() },
                   })

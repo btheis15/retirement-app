@@ -99,6 +99,8 @@ export interface ReportData {
   nextAgenda: AgendaItem[];
   /** % to withhold on pre-tax withdrawals to cover the year's tax (null → estimates). */
   withholdPct: number | null;
+  /** How the user chose to pay this year's tax (undefined = not chosen yet). */
+  taxPayment?: "withhold" | "estimates";
   withdrawalRate: number;
 }
 
@@ -269,6 +271,7 @@ export function buildReport(household: Household, settings: PlannerSettings, now
     agenda: quarterAgenda(quarter, agendaCtx),
     nextAgenda: quarterAgenda(next, agendaCtx),
     withholdPct,
+    taxPayment: taxPaymentFor(settings, year),
     withdrawalRate: total > 0 ? totalDraw / total : 0,
   };
 }

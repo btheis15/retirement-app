@@ -75,6 +75,11 @@ export interface ProjectionAssumptions {
   conversionTaxByYear?: Record<string, { source: ConversionTaxSource; accounts?: ConversionTaxPick[] }>;
 }
 
+/** Every assumption except the plan itself (strategy, bracket, conversions):
+ *  the user's other choices, which every plan is run with. Built in one place
+ *  (planContext.baseAssumptions) so a new choice can't be left out anywhere. */
+export type BaseAssumptions = Omit<ProjectionAssumptions, "strategy" | "bracketTarget" | "convert">;
+
 export interface ProjectionRow {
   year: number;
   selfAge: number;

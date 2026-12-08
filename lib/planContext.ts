@@ -15,8 +15,8 @@
 
 import { Household, bucketOf } from "./accounts";
 import { conversionPickFor, convertFromSettings, PlannerSettings, survivorFromSettings, taxPlanParams } from "./defaults";
-import { planYear, YearPlan } from "./optimizer";
-import { projectLifetime, ProjectionAssumptions, ProjectionResult } from "./projection";
+import { planYear, PlanParams, YearPlan } from "./optimizer";
+import { projectLifetime, ProjectionAssumptions, ProjectionResult, BaseAssumptions } from "./projection";
 import { FilingStatus } from "./tax/constants";
 import { metricsOf } from "./goals";
 import { conversionTradeoff } from "./recommendationWhy";
@@ -44,15 +44,22 @@ export function activeAssumptions(settings: PlannerSettings): ProjectionAssumpti
   };
 }
 
+/** The user's choices other than the plan itself — what every candidate plan
+ *  (recommender, Compare tab, scenario lab) is run with. */
+export function baseAssumptions(settings: PlannerSettings): BaseAssumptions {
+  const { strategy: _s, bracketTarget: _b, convert: _c, ...base } = activeAssumptions(settings);
+  return base;
+}
+
 /** This year's plan. `futureRate` (from the active projection) sizes a
  *  recommended conversion; pass null for the spending-only plan. */
-export function yearPlanFor(
-  household: Household,
-  settings: PlannerSettings,
-  year: number,
-  withConversion: { futureRate: number } | null,
-): YearPlan {
-  return planYear(household, {
+/** The single-year planner's inputs from the user's choices, except the
+ *  conversion. Every this-year plan (Plan tab, walkthrough, report) is built
+ *  from this, so a choice reaches them all. (Household-level choices — whose
+ *  accounts first, cash or brokerage first, leftover money, state — travel on
+ *  the household itself.) */
+export function yearPlanParams(household: Household, settings: PlannerSettings, year: number): Omit<PlanParams, "conversion"> {
+  return {
     strategy: settings.strategy,
     bracketTarget: settings.bracketTarget,
     year,
@@ -62,6 +69,17 @@ export function yearPlanFor(
     irmaaMagi: household.priorMagi?.twoYearsAgo || undefined,
     dividendMode: settings.dividendMode,
     ...taxPlanParams(settings, year),
+  };
+}
+
+export function yearPlanFor(
+  household: Household,
+  settings: PlannerSettings,
+  year: number,
+  withConversion: { futureRate: number } | null,
+): YearPlan {
+  return planYear(household, {
+    ...yearPlanParams(household, settings, year),
     conversion:
       withConversion && settings.useConversions
         ? conversionPickFor(settings, year) != null

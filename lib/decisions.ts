@@ -133,6 +133,7 @@ export function decisionList(household: Household, settings: PlannerSettings, ye
     add(`taxPayment:${year}`, `How you pay ${year}'s tax`, tp != null, tp === "withhold" ? "Withholding" : tp === "estimates" ? "Estimated payments" : "nothing (your to-do shows both ways)", "taxpay");
     add("surplusTo", "Where leftover RMD money goes", household.surplusTo != null, to === "brokerage" ? "Invested in the brokerage" : "Kept in cash/savings", "savingsorder");
   }
+  add("heirTaxRate", "Tax rate your heirs pay on inherited pre-tax money", isDecided(settings, "heirTaxRate"), `${Math.round(settings.heirTaxRate * 100)}%`, "rollconfirm");
   add("state", "Your state (for state income tax)", household.state != null, household.state === "none" ? "Another state (no state tax counted)" : "Illinois", "aboutyou");
   return out;
 }

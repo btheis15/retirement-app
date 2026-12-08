@@ -27,6 +27,7 @@ import { ltcgZeroCeiling, arbitrageCeiling, ordinaryBracketCeiling } from "@/lib
 import { FILING_CONSTANTS, FilingStatus } from "@/lib/tax/constants";
 import { projectLifetime, ProjectionAssumptions } from "@/lib/projection";
 import { recommendPlan, planGist, configMatches, GOAL_META, metricsOf } from "@/lib/goals";
+import { activeAssumptions as activeAssumptionsOf, yearPlanFor, yearPlanParams } from "@/lib/planContext";
 import { conversionTradeoff } from "@/lib/recommendationWhy";
 import { MonteCarloResult } from "@/lib/monteCarlo";
 import { computeMonteCarlo, computeMostMoney } from "@/lib/mcClient";
@@ -743,24 +744,8 @@ export function GuidedPlan({ onSeeDetails }: { onSeeDetails: () => void }) {
     return () => clearTimeout(t);
   }, [localSpend, household.annualSpending, updateHousehold]);
 
-  const activeAssumptions = useMemo(
-    () => ({
-      strategy: settings.strategy,
-      bracketTarget: settings.bracketTarget,
-      returnRate: settings.returnRate,
-      inflationRate: settings.inflationRate,
-      endAge: settings.endAge,
-      convert: convertFromSettings(settings),
-      survivor: survivorFromSettings(settings),
-      heirTaxRate: settings.heirTaxRate,
-      spendingStrategy: settings.spendingStrategy,
-      dividendMode: settings.dividendMode,
-      conversionTaxSource: settings.conversionTaxSource,
-      conversionTaxAccounts: settings.conversionTaxAccounts,
-      conversionTaxByYear: settings.conversionTaxPlans,
-    }),
-    [settings],
-  );
+  // The one builder (lib/planContext) — the same assumptions every screen uses.
+  const activeAssumptions = useMemo(() => activeAssumptionsOf(settings), [settings]);
   const proj = useMemo(() => projectLifetime(household, activeAssumptions), [household, activeAssumptions]);
   // Filing status for THIS year's single-year planner. The app's "no spouse"
   // sentinel is spouse.birthYear <= 1900 (matches lib/goals + lib/projection); a
@@ -774,24 +759,8 @@ export function GuidedPlan({ onSeeDetails }: { onSeeDetails: () => void }) {
   // recommendation and the user chooses again.
   const thisYearPick = conversionPickFor(settings, year);
   const plan = useMemo(
-    () =>
-      planYear(household, {
-        strategy: settings.strategy,
-        bracketTarget: settings.bracketTarget,
-        year,
-        filingStatus,
-        irmaaMagi: household.priorMagi?.twoYearsAgo || undefined,
-        dividendMode: settings.dividendMode,
-        ...taxPlanParams(settings, year),
-        conversion: settings.useConversions
-          ? thisYearPick != null
-            ? { mode: "fixed", amount: thisYearPick.amount }
-            : settings.convertMode === "recommended"
-            ? { mode: "recommended", futureRate: proj.futureRate }
-            : { mode: "fillBracket", toBracket: settings.bracketTarget }
-          : null,
-      }),
-    [household, settings, thisYearPick, proj.futureRate, year, filingStatus],
+    () => yearPlanFor(household, settings, year, { futureRate: proj.futureRate }),
+    [household, settings, proj.futureRate, year],
   );
   // Same year WITHOUT the rollover — its ordinary taxable income is the spending-
   // and-other-income "base" that fills the low brackets before any conversion. The
@@ -799,8 +768,8 @@ export function GuidedPlan({ onSeeDetails }: { onSeeDetails: () => void }) {
   // vs. the part the rollover tops off. (Gross conversion can't be subtracted from
   // taxable income directly — the standard deduction sits between them.)
   const planNoConv = useMemo(
-    () => planYear(household, { strategy: settings.strategy, bracketTarget: settings.bracketTarget, year, filingStatus, irmaaMagi: household.priorMagi?.twoYearsAgo || undefined, dividendMode: settings.dividendMode, conversion: null }),
-    [household, settings.strategy, settings.bracketTarget, year, filingStatus, settings.dividendMode],
+    () => planYear(household, { ...yearPlanParams(household, settings, year), conversion: null }),
+    [household, settings, year],
   );
   // The worst future RMD-era marginal rate, computed independently of whether the
   // rollover is currently ON — proj.futureRate is only populated when conversions
@@ -821,19 +790,13 @@ export function GuidedPlan({ onSeeDetails }: { onSeeDetails: () => void }) {
       settings.useConversions && thisYearPick == null
         ? plan
         : planYear(household, {
-            strategy: settings.strategy,
-            bracketTarget: settings.bracketTarget,
-            year,
-            filingStatus,
-            irmaaMagi: household.priorMagi?.twoYearsAgo || undefined,
-            dividendMode: settings.dividendMode,
-            ...taxPlanParams(settings, year),
+            ...yearPlanParams(household, settings, year),
             conversion:
               settings.convertMode === "fillBracket"
                 ? { mode: "fillBracket", toBracket: settings.bracketTarget }
                 : { mode: "recommended", futureRate: futureRateStable },
           }),
-    [settings.useConversions, thisYearPick, plan, household, settings.strategy, settings.bracketTarget, settings.convertMode, settings.dividendMode, settings.conversionTaxSource, settings.conversionTaxAccounts, settings.conversionTaxPlans, futureRateStable, year, filingStatus],
+    [settings, thisYearPick, plan, household, futureRateStable, year],
   );
   // The conversion amount the user is looking at on the confirmation step: their
   // own pick while dragging (live, before it's committed) or saved, else the
@@ -873,17 +836,8 @@ export function GuidedPlan({ onSeeDetails }: { onSeeDetails: () => void }) {
         ? planRec
         : savedCustomConv === localConv
           ? plan
-          : planYear(household, {
-              strategy: settings.strategy,
-              bracketTarget: settings.bracketTarget,
-              year,
-              filingStatus,
-              irmaaMagi: household.priorMagi?.twoYearsAgo || undefined,
-              dividendMode: settings.dividendMode,
-              ...taxPlanParams(settings, year),
-              conversion: { mode: "fixed", amount: localConv },
-            }),
-    [localConv, planRec, plan, household, savedCustomConv, settings.strategy, settings.bracketTarget, settings.dividendMode, settings.conversionTaxSource, settings.conversionTaxAccounts, settings.conversionTaxPlans, year, filingStatus],
+          : planYear(household, { ...yearPlanParams(household, settings, year), conversion: { mode: "fixed", amount: localConv } }),
+    [localConv, planRec, plan, household, savedCustomConv, settings, year],
   );
   // The cash & brokerage accounts that could pay a conversion's tax, and the
   // user's own pick of them (in order). Until they pick, every one is allowed,
@@ -920,18 +874,13 @@ export function GuidedPlan({ onSeeDetails }: { onSeeDetails: () => void }) {
     const amount = plan.conversion > 1 ? plan.conversion : planWithRoll.conversion;
     const mk = (s: ConversionTaxSource) =>
       planYear(household, {
-        strategy: settings.strategy,
-        bracketTarget: settings.bracketTarget,
-        year,
-        filingStatus,
-        irmaaMagi: household.priorMagi?.twoYearsAgo || undefined,
-        dividendMode: settings.dividendMode,
+        ...yearPlanParams(household, settings, year),
         conversionTaxSource: s,
         conversionTaxAccounts: yearPicks,
         conversion: amount > 1 ? { mode: "fixed", amount } : null,
       });
     return { amount, outside: mk("outside"), cash: mk("cash"), withhold: mk("withhold"), accounts: mk("accounts") };
-  }, [plan.conversion, planWithRoll.conversion, household, settings.strategy, settings.bracketTarget, settings.dividendMode, year, filingStatus, yearPicks]);
+  }, [plan.conversion, planWithRoll.conversion, household, settings, year, yearPicks]);
   // The two heaviest computations (a 150-sim Monte Carlo and the 7-config plan
   // grid) run off DEFERRED inputs at low priority, so they catch up a beat after
   // a drag/goal change without ever blocking the slider, buttons, or animations.
@@ -1231,10 +1180,7 @@ export function GuidedPlan({ onSeeDetails }: { onSeeDetails: () => void }) {
       spendImpact(
         dHousehold,
         {
-          strategy: settings.strategy,
-          bracketTarget: settings.bracketTarget,
-          year,
-          filingStatus: plan.filingStatus,
+          ...yearPlanParams(dHousehold, settings, year),
           conversion: null, // spending only — the rollover is its own step
           inflationFactor: plan.inflationFactor,
         },
@@ -1242,7 +1188,7 @@ export function GuidedPlan({ onSeeDetails }: { onSeeDetails: () => void }) {
         irmaaEnrollees,
         SPEND_MAX,
       ),
-    [dHousehold, settings.strategy, settings.bracketTarget, year, plan.inflationFactor, plan.filingStatus, irmaaEnrollees],
+    [dHousehold, settings, year, plan.inflationFactor, plan.filingStatus, irmaaEnrollees],
   );
   // The picture at the CURRENT slider position — interpolated, so it updates every
   // frame of a drag without re-running the planner.
@@ -1263,7 +1209,7 @@ export function GuidedPlan({ onSeeDetails }: { onSeeDetails: () => void }) {
     startTransition(() => updateSettings({ goal, ...decide(settings, "goal") }));
   };
   const onRec = onRecommendedPlan(recState, settings);
-  const useRecPlan = () => updateSettings({ ...recommendedPlanPatch(recState, settings), conversionPick: null });
+  const useRecPlan = () => updateSettings(recommendedPlanPatch(recState, settings));
   const keepPlan = () => updateSettings(decide(settings, "plan"));
 
   // ---- Steps ----
@@ -2369,7 +2315,6 @@ export function GuidedPlan({ onSeeDetails }: { onSeeDetails: () => void }) {
                             bracketTarget: f.config.bracketTarget,
                             useConversions: f.config.useConversions,
                             convertMode: f.config.convertMode,
-                            conversionPick: null,
                             convertUntilAge: rec.chosenConvertUntilAge,
                             planCustomized: true,
                             ...decide(settings, "plan"),
@@ -3524,7 +3469,7 @@ export function GuidedPlan({ onSeeDetails }: { onSeeDetails: () => void }) {
                     {[0.12, 0.22, 0.24, 0.32].map((r) => (
                       <button
                         key={r}
-                        onClick={() => updateSettings({ heirTaxRate: r })}
+                        onClick={() => updateSettings({ heirTaxRate: r, ...decide(settings, "heirTaxRate") })}
                         className={`press rounded-xl border py-1.5 ${Math.abs(settings.heirTaxRate - r) < 1e-9 ? "border-primary bg-primary/10 font-semibold text-primary" : "border-border text-foreground/70"}`}
                       >
                         {percent(r, 0)}

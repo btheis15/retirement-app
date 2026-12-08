@@ -24,7 +24,8 @@
 
 import { useDeferredValue, useEffect, useMemo, useState } from "react";
 import { Household } from "@/lib/accounts";
-import { DEFAULT_SETTINGS, PlannerSettings, survivorFromSettings } from "@/lib/defaults";
+import { DEFAULT_SETTINGS, PlannerSettings } from "@/lib/defaults";
+import { baseAssumptions } from "@/lib/planContext";
 import { Candidate, PlanInputs, recommendPlan, Recommendation } from "@/lib/goals";
 import { computeMostMoney } from "@/lib/mcClient";
 import { argmaxByMetric, MostMoneyStat } from "@/lib/recommendMonteCarlo";
@@ -35,19 +36,11 @@ import { LabAssumptions, planAssumptions, PlanConfig } from "@/lib/scenarioLab";
 /** The recommender's inputs from settings — the same everywhere. */
 export function recommendationInputs(s: PlannerSettings): PlanInputs {
   return {
-    returnRate: s.returnRate,
-    inflationRate: s.inflationRate,
-    endAge: s.endAge,
+    // Every choice of the user's except the plan itself (one builder).
+    ...baseAssumptions(s),
     // A fixed starting window (the recommender then searches around it), so the
     // pick is a pure function of the household and assumptions.
     convertUntilAge: DEFAULT_SETTINGS.convertUntilAge,
-    survivor: survivorFromSettings(s),
-    heirTaxRate: s.heirTaxRate,
-    dividendMode: s.dividendMode,
-    conversionTaxSource: s.conversionTaxSource,
-    conversionTaxAccounts: s.conversionTaxAccounts,
-    conversionTaxByYear: s.conversionTaxPlans,
-    spendingStrategy: s.spendingStrategy,
   };
 }
 
@@ -93,11 +86,10 @@ export function useRecommendation(
 ): RecommendationState {
   const spend = opts.spend ?? household.annualSpending;
   const recHousehold = useMemo(() => ({ ...household, annualSpending: spend }), [household, spend]);
-  const inputs = useMemo(
-    () => recommendationInputs(settings),
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-    [settings.returnRate, settings.inflationRate, settings.endAge, settings.survivorModel, settings.firstDeathAge, settings.heirTaxRate, settings.dividendMode, settings.conversionTaxSource, settings.conversionTaxAccounts, settings.conversionTaxPlans, settings.spendingStrategy],
-  );
+  // Keyed on every input (not a hand-kept list), so any choice re-runs it.
+  const inputsKey = JSON.stringify(recommendationInputs(settings));
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  const inputs = useMemo(() => recommendationInputs(settings), [inputsKey]);
   // The claim-age search only feeds rec.claimAdvice (never the plan pick), so pages
   // that don't show that advice can skip it.
   const claimAdvice = opts.claimAdvice ?? true;
@@ -127,17 +119,10 @@ export function useRecommendation(
 
   const labBase: LabAssumptions = useMemo(
     () => ({
-      returnRate: inputs.returnRate,
-      inflationRate: inputs.inflationRate,
-      endAge: inputs.endAge,
+      ...inputs,
       convertUntilAge: rec.chosenConvertUntilAge,
       survivor: inputs.survivor ?? null,
       heirTaxRate: inputs.heirTaxRate ?? DEFAULT_SETTINGS.heirTaxRate,
-      spendingStrategy: inputs.spendingStrategy,
-      dividendMode: inputs.dividendMode,
-      conversionTaxSource: inputs.conversionTaxSource,
-      conversionTaxAccounts: inputs.conversionTaxAccounts,
-      conversionTaxByYear: inputs.conversionTaxByYear,
     }),
     [inputs, rec.chosenConvertUntilAge],
   );

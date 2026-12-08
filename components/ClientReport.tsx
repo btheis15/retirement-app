@@ -228,9 +228,13 @@ export function ClientReport({
           ? `Shrinks your largest future required withdrawal from ${moneyCompact(d.conv.peakRmdBaseline)} to ${moneyCompact(d.conv.peakRmdWithConversions)}${d.conv.estateGain > 0 ? ` and leaves about ${moneyCompact(d.conv.estateGain)} more after all taxes` : ""}.`
           : "Moves pre-tax money to Roth while your tax rate is low.";
       case "tax":
-        return d.withholdPct != null
-          ? `Simplest: have ${d.withholdPct}% withheld from pre-tax withdrawals — withholding counts as paid evenly all year.`
-          : "No paycheck withholding in retirement — quarterly estimates keep you clear of underpayment penalties.";
+        return d.withholdPct == null
+          ? "Pre-tax withdrawals are too small to carry it by withholding, so it's quarterly estimates."
+          : d.taxPayment === "withhold"
+            ? `As you chose: have ${d.withholdPct}% withheld from pre-tax withdrawals (counts as paid evenly all year).`
+            : d.taxPayment === "estimates"
+              ? "As you chose: quarterly estimated payments."
+              : `Not chosen yet: withhold ${d.withholdPct}% from pre-tax withdrawals, or pay quarterly estimates.`;
       default:
         return "";
     }
@@ -979,11 +983,17 @@ export function ClientReport({
         </div>
         <H3>Paying the tax</H3>
         <P>
-          {d.withholdPct != null ? (
+          {d.withholdPct != null && d.taxPayment !== "estimates" ? (
             <>
-              The simplest route: have your custodian withhold about <strong>{d.withholdPct}%</strong>{" "}federal tax from your pre-tax withdrawals.
-              Withholding counts as paid evenly through the year, whenever it actually happens. Alternatively, pay four estimates of about{" "}
-              {money(Math.round(ctx.yearTaxTotal / 4))} with Form 1040-ES (Apr 15, Jun 15, Sep 15, Jan 15).
+              {d.taxPayment === "withhold" ? "As you chose: have" : "You haven't chosen how to pay yet. One way: have"} your custodian withhold about{" "}
+              <strong>{d.withholdPct}%</strong>{" "}federal tax from your pre-tax withdrawals. Withholding counts as paid evenly through the
+              year, whenever it actually happens.
+              {d.taxPayment !== "withhold" && (
+                <>
+                  {" "}The other: pay four estimates of about {money(Math.round(ctx.yearTaxTotal / 4))} with Form 1040-ES (Apr 15, Jun 15,
+                  Sep 15, Jan 15).
+                </>
+              )}
             </>
           ) : (
             <>

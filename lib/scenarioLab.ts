@@ -14,7 +14,7 @@
 
 import { Household, bucketOf } from "./accounts";
 import { StrategyId, BracketTarget, ConversionTaxSource, ConversionTaxPick } from "./optimizer";
-import { projectLifetime, ProjectionAssumptions, ProjectionResult } from "./projection";
+import { projectLifetime, ProjectionAssumptions, ProjectionResult, BaseAssumptions } from "./projection";
 
 export interface PlanConfig {
   strategy: StrategyId;
@@ -32,38 +32,20 @@ export interface Scenario {
 }
 
 /** Base lifetime assumptions shared by every scenario (everything except the plan). */
-export interface LabAssumptions {
-  returnRate: number;
-  inflationRate: number;
-  endAge: number;
+export type LabAssumptions = BaseAssumptions & {
   convertUntilAge: number;
   survivor: { firstDeathAge: number; spendingFactor: number; firstWho?: "self" | "spouse" } | null;
   heirTaxRate: number;
-  spendingStrategy?: "constant" | "flatNominal" | "guardrails";
-  /** Dividends/interest reinvested (default) or spent — must match the rest of the app. */
-  dividendMode?: "reinvest" | "spend";
-  /** How a Roth conversion's tax is paid — the user's choice (see optimizer). */
-  conversionTaxSource?: ConversionTaxSource;
-  /** With "accounts": which cash/brokerage accounts pay it, in order. */
-  conversionTaxAccounts?: ConversionTaxPick[];
-  conversionTaxByYear?: Record<string, { source: ConversionTaxSource; accounts?: ConversionTaxPick[] }>;
-}
+};
 
 function toProjAssumptions(base: LabAssumptions, c: PlanConfig): ProjectionAssumptions {
+  const { convertUntilAge, ...rest } = base;
   return {
+    ...rest,
     strategy: c.strategy,
     bracketTarget: c.bracketTarget,
-    returnRate: base.returnRate,
-    inflationRate: base.inflationRate,
-    endAge: base.endAge,
-    convert: c.useConversions ? { untilAge: base.convertUntilAge, mode: c.convertMode } : null,
-    survivor: base.survivor,
-    heirTaxRate: base.heirTaxRate,
-    spendingStrategy: base.spendingStrategy ?? "constant",
-    dividendMode: base.dividendMode,
-    conversionTaxSource: base.conversionTaxSource,
-    conversionTaxAccounts: base.conversionTaxAccounts,
-    conversionTaxByYear: base.conversionTaxByYear,
+    convert: c.useConversions ? { untilAge: convertUntilAge, mode: c.convertMode } : null,
+    spendingStrategy: rest.spendingStrategy ?? "constant",
   };
 }
 

@@ -137,6 +137,9 @@ export interface PlannerSettings {
    *  assumed value that every view labels as "not chosen yet" (lib/decisions).
    *  Year-scoped decisions use ids like "conversion:2026". */
   decided?: Record<string, number>;
+  /** Decisions made while exploring the example household — kept apart so they
+   *  never count as the user's own (the store swaps them in while in demo mode). */
+  decidedDemo?: Record<string, number>;
   /** How the user pays each year's tax (by calendar year): withholding from
    *  pre-tax withdrawals, or quarterly estimated payments. Unset = not chosen. */
   taxPayment?: Record<string, TaxPaymentMethod>;
@@ -245,7 +248,7 @@ export function convertFromSettings(
     : null;
 }
 
-/** Survivor spends this fraction of the couple's spending (fixed internal default). */
+/** What the survivor spends, as a share of the couple, until the user chooses (settings.survivorSpendingFactor). */
 export const SURVIVOR_SPENDING_FACTOR = 0.8;
 
 /** Build the projection's `survivor` assumption from settings (null = off). */

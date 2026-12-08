@@ -1363,45 +1363,22 @@ function GoalAndRecommendation() {
   // (off the render path) so the ~1s, 600-run simulation never freezes the UI;
   // keyed on only the inputs that change the math, so display-only toggles (e.g.
   // today's-dollars) don't retrigger it.
-  const confKey = JSON.stringify({
-    st: best.config.strategy,
-    bt: best.config.bracketTarget,
-    uc: best.config.useConversions,
-    cm: best.config.convertMode,
-    rr: settings.returnRate,
-    ir: settings.inflationRate,
-    ea: settings.endAge,
-    cua: recWindow,
-    dm: settings.dividendMode,
-    cts: settings.conversionTaxSource,
-    ctp: JSON.stringify(settings.conversionTaxPlans ?? {}),
-    cta: (settings.conversionTaxAccounts ?? []).map((x) => (typeof x === "string" ? x : `${x.id}:${x.mode}:${x.value}`)).join(","),
-    sm: settings.survivorModel,
-    fda: settings.firstDeathAge,
-    htr: settings.heirTaxRate,
-    sp: settings.spendingStrategy,
-  });
+  // The recommended plan's config on top of ALL of the user's other choices
+  // (one builder, so a new choice can't be left out of this check).
+  const recAssumptions = {
+    ...activeAssumptions(settings),
+    strategy: best.config.strategy,
+    bracketTarget: best.config.bracketTarget,
+    convert: best.config.useConversions ? { untilAge: recWindow, mode: best.config.convertMode } : null,
+  };
+  const confKey = JSON.stringify(recAssumptions);
   const [confidence, setConfidence] = useState<MonteCarloResult | null>(null);
   useEffect(() => {
     let cancelled = false;
     computeMonteCarlo({
       kind: "mc",
       household,
-      assumptions: {
-        strategy: best.config.strategy,
-        bracketTarget: best.config.bracketTarget,
-        returnRate: settings.returnRate,
-        inflationRate: settings.inflationRate,
-        endAge: settings.endAge,
-        convert: best.config.useConversions ? { untilAge: recWindow, mode: best.config.convertMode } : null,
-        survivor: survivorFromSettings(settings),
-        heirTaxRate: settings.heirTaxRate,
-        spendingStrategy: settings.spendingStrategy,
-        dividendMode: settings.dividendMode,
-        conversionTaxSource: settings.conversionTaxSource,
-        conversionTaxAccounts: settings.conversionTaxAccounts,
-        conversionTaxByYear: settings.conversionTaxPlans,
-      },
+      assumptions: recAssumptions,
       model: returnModel(household.accounts),
       // 1,000 runs + fixed seed → matches the Forecast tab's confidence number
       // exactly for the same plan (no visually-disagreeing percentages).
@@ -1432,7 +1409,7 @@ function GoalAndRecommendation() {
   // The plan is the user's decision: "Use this plan" records it; nothing is
   // applied for them.
   const chosen = planChosen(settings);
-  const useRec = () => updateSettings({ ...recommendedPlanPatch(recState, settings), conversionPick: null });
+  const useRec = () => updateSettings(recommendedPlanPatch(recState, settings));
   const keepCurrent = () => updateSettings({ decided: { ...settings.decided, plan: Date.now() } });
   const activeConfig = {
     strategy: settings.strategy,
@@ -1571,35 +1548,10 @@ function LookingAhead() {
   const { household, settings } = useStore();
   const proj = useMemo(
     () =>
-      projectLifetime(household, {
-        strategy: settings.strategy,
-        bracketTarget: settings.bracketTarget,
-        returnRate: settings.returnRate,
-        inflationRate: settings.inflationRate,
-        endAge: settings.endAge,
-        convert: convertFromSettings(settings),
-        survivor: survivorFromSettings(settings),
-        spendingStrategy: settings.spendingStrategy,
-        dividendMode: settings.dividendMode,
-        conversionTaxSource: settings.conversionTaxSource,
-        conversionTaxAccounts: settings.conversionTaxAccounts,
-        conversionTaxByYear: settings.conversionTaxPlans,
-        heirTaxRate: settings.heirTaxRate,
-      }),
+      projectLifetime(household, activeAssumptions(settings)),
+    // Every choice that changes the math is in activeAssumptions; key on all of it.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [
-      household,
-      settings.strategy,
-      settings.bracketTarget,
-      settings.returnRate,
-      settings.inflationRate,
-      settings.endAge,
-      settings.spendingStrategy,
-      settings.heirTaxRate,
-      settings.useConversions,
-      settings.convertMode,
-      settings.convertUntilAge,
-    ],
+    [household, JSON.stringify(activeAssumptions(settings))],
   );
   const years = useMemo(() => buildActionPlan(household, proj, 6), [household, proj]);
   if (years.length === 0) return null;
@@ -1668,7 +1620,7 @@ function ConvertUntilControl({
         {opts.map((a) => (
           <button
             key={a}
-            onClick={() => updateSettings({ convertUntilAge: a })}
+            onClick={() => updateSettings({ convertUntilAge: a, planCustomized: true, decided: { ...settings.decided, plan: Date.now() } })}
             className={`press rounded-lg border py-1.5 text-center text-[13px] font-semibold ${
               settings.convertUntilAge === a ? "border-primary bg-primary/10 text-primary" : "border-border text-foreground/70"
             }`}

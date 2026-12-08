@@ -16,7 +16,7 @@
  */
 
 import { Household } from "./accounts";
-import { planYear, StrategyId, BracketTarget, ConversionParam } from "./optimizer";
+import { planYear, PlanParams, ConversionParam } from "./optimizer";
 import { FilingStatus } from "./tax/constants";
 
 export interface SpendImpactPoint {
@@ -52,17 +52,9 @@ export interface BracketMarker {
   toRate: number;
 }
 
-export interface SpendImpactConfig {
-  strategy: StrategyId;
-  bracketTarget: BracketTarget;
-  year: number;
-  conversion: ConversionParam;
-  /** This year's inflation index (scales the nominal IRMAA tier tops). */
-  inflationFactor?: number;
-  /** Filing status — picks the right brackets/deductions for the MAGI math (the
-   *  IRMAA tiers are passed separately). Default "mfj". */
-  filingStatus?: FilingStatus;
-}
+/** The single-year planner's inputs (planContext.yearPlanParams — every choice
+ *  that moves this year's tax), with the conversion held fixed. */
+export type SpendImpactConfig = PlanParams & { conversion: ConversionParam };
 
 export interface SpendImpact {
   points: SpendImpactPoint[];
@@ -104,14 +96,7 @@ export function spendImpact(
     const spend = Math.round((i / steps) * max);
     const yp = planYear(
       { ...household, annualSpending: spend },
-      {
-        strategy: config.strategy,
-        bracketTarget: config.bracketTarget,
-        year: config.year,
-        conversion: config.conversion,
-        inflationFactor: factor,
-        filingStatus: config.filingStatus,
-      },
+      { ...config, inflationFactor: factor },
     );
     points.push({
       spend,
