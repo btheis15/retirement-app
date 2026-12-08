@@ -212,35 +212,33 @@ export function useRecommendation(
   };
 }
 
-/**
- * Keep the active plan on the recommendation while the user hasn't customized it.
- * Every page that shows "Recommended" mounts this, so a user who lands on any of
- * them sees the recommendation actually active. It waits for the simulated-markets
- * pick, so the plan is written once, not first one pick and then another.
- */
-export function useApplyRecommendation(
-  state: RecommendationState,
-  settings: PlannerSettings,
-  updateSettings: (patch: Partial<PlannerSettings>) => void,
-  enabled = true,
-): void {
+/** Whether the active plan IS the recommendation for the user's goal (same
+ *  withdrawal method, bracket, conversions and conversion window). */
+export function onRecommendedPlan(state: RecommendationState, settings: PlannerSettings): boolean {
   const rc = state.targetConfig;
-  const win = state.targetWindow;
-  const differs =
-    settings.strategy !== rc.strategy ||
-    settings.bracketTarget !== rc.bracketTarget ||
-    settings.useConversions !== rc.useConversions ||
-    settings.convertMode !== rc.convertMode ||
-    (rc.useConversions && settings.convertUntilAge !== win);
-  const apply = enabled && !settings.planCustomized && !state.pending && differs;
-  useEffect(() => {
-    if (!apply) return;
-    updateSettings({
-      strategy: rc.strategy,
-      bracketTarget: rc.bracketTarget,
-      useConversions: rc.useConversions,
-      convertMode: rc.convertMode,
-      ...(rc.useConversions ? { convertUntilAge: win } : {}),
-    });
-  }, [apply, rc.strategy, rc.bracketTarget, rc.useConversions, rc.convertMode, win, updateSettings]);
+  return (
+    settings.strategy === rc.strategy &&
+    settings.bracketTarget === rc.bracketTarget &&
+    settings.useConversions === rc.useConversions &&
+    settings.convertMode === rc.convertMode &&
+    (!rc.useConversions || settings.convertUntilAge === state.targetWindow)
+  );
+}
+
+/**
+ * The settings patch for "Use this plan" on the recommendation. The app never
+ * applies a recommendation on its own: the user taps to choose it (and that
+ * records the "plan" decision).
+ */
+export function recommendedPlanPatch(state: RecommendationState, settings: PlannerSettings): Partial<PlannerSettings> {
+  const rc = state.targetConfig;
+  return {
+    strategy: rc.strategy,
+    bracketTarget: rc.bracketTarget,
+    useConversions: rc.useConversions,
+    convertMode: rc.convertMode,
+    ...(rc.useConversions ? { convertUntilAge: state.targetWindow } : {}),
+    planCustomized: false,
+    decided: { ...settings.decided, plan: Date.now() },
+  };
 }

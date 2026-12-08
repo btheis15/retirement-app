@@ -7,6 +7,7 @@ import { Card, PageTitle, SectionTitle, Pill, Stat, Disclaimer, Callout, Explain
 import { Donut, Legend, AnimatedNumber } from "@/components/charts";
 import { STRATEGY_META, StrategyId, BracketTarget } from "@/lib/optimizer";
 import { buildYearPace } from "@/lib/pace";
+import { DecisionsCard } from "@/components/DecisionsCard";
 import { PaceCard } from "@/components/PaceCard";
 import { SpendingOddsCard } from "@/components/SpendingOddsCard";
 import { MarketCheck } from "@/components/MarketCheck";
@@ -15,7 +16,8 @@ import { ordinaryBracketCeiling } from "@/lib/tax/engine";
 import { detectOpportunities } from "@/lib/opportunities";
 import { projectLifetime } from "@/lib/projection";
 import { recommendPlan, describePlan, planGist, configMatches, GOAL_META } from "@/lib/goals";
-import { MOST_MONEY_RUNS, useApplyRecommendation, useRecommendation } from "@/components/useRecommendation";
+import { MOST_MONEY_RUNS, recommendedPlanPatch, useRecommendation } from "@/components/useRecommendation";
+import { planChosen } from "@/lib/decisions";
 import { buildActionPlan, PlanAction } from "@/lib/actionPlan";
 import { buildChecklist } from "@/lib/checklist";
 import { activeAssumptions, yearPlanFor, yearTaxAllIn, conversionImpact, filingStatusOf, ConversionImpact } from "@/lib/planContext";
@@ -380,6 +382,7 @@ export default function PlanPage() {
   return (
     <div>
       <PageTitle title={`What to do in ${year}`} subtitle="Your plan, step by step — then the why, and the detail if you want it." />
+      <DecisionsCard year={year} className="mt-3" />
 
       {/* ---------- The plan ages: nudge when the calendar rolled or balances
            went stale. One banner at a time; new-tax-year wins (it has a real
@@ -1343,7 +1346,6 @@ function GoalAndRecommendation() {
   const { household, settings, updateSettings } = useStore();
   // The same recommendation Start and Compare show (components/useRecommendation).
   const recState = useRecommendation(household, settings);
-  useApplyRecommendation(recState, settings, updateSettings);
   const { rec, inputs } = recState;
   const best = recState.target;
   const recWindow = recState.targetWindow;
@@ -1433,29 +1435,24 @@ function GoalAndRecommendation() {
     // everywhere" truthful. The plan's metrics are computed at this window.
     (!settings.useConversions || settings.convertUntilAge === recWindow);
 
-  const applyGoal = (goal: GoalId) => {
-    // The current goal: the shared pick (including the simulated-markets pick).
-    // Another goal: its single-projection pick; the shared effect then settles it.
-    const r = goal === settings.goal ? null : recommendPlan(household, inputs, goal);
-    const c = r ? r.best.config : best.config;
-    updateSettings({
-      goal,
-      planCustomized: false,
-      strategy: c.strategy,
-      bracketTarget: c.bracketTarget,
-      useConversions: c.useConversions,
-      convertMode: c.convertMode,
-      conversionPick: null,
-      convertUntilAge: r ? r.chosenConvertUntilAge : recWindow,
-    });
+  // The plan is the user's decision: "Use this plan" records it; nothing is
+  // applied for them.
+  const chosen = planChosen(settings);
+  const useRec = () => updateSettings({ ...recommendedPlanPatch(recState, settings), conversionPick: null });
+  const keepCurrent = () => updateSettings({ decided: { ...settings.decided, plan: Date.now() } });
+  const activeConfig = {
+    strategy: settings.strategy,
+    bracketTarget: settings.bracketTarget,
+    useConversions: settings.useConversions,
+    convertMode: settings.convertMode,
   };
 
   return (
     <>
       <SectionTitle>Your goal</SectionTitle>
       <Explainer>
-        Tell the planner what matters most. It simulates your options across your whole life and picks the plan that
-        wins for that goal — then lays out exactly what to do.
+        Tell the planner what matters most. It simulates your options across your whole life and shows which plan does
+        best for that goal, and what each one does. You choose the plan; nothing changes until you do.
       </Explainer>
       <Card>
         <div className="flex items-center justify-between gap-3">
@@ -1470,7 +1467,7 @@ function GoalAndRecommendation() {
         </div>
       </Card>
 
-      <Callout tone="good" icon="🤖" title="Your recommended plan" className="mt-2">
+      <Callout tone="good" icon="🤖" title={`Recommended for your goal`} className="mt-2">
         <div className="mb-1 flex flex-wrap items-center gap-2">
           <span className="font-medium text-foreground/85">{planGist(best.config)}</span>
           {confidence ? (
@@ -1522,22 +1519,38 @@ function GoalAndRecommendation() {
             <>Running the market-risk simulation…</>
           )}
         </Info>
-        {matches ? (
-          <p className="mt-3 text-[12px] font-medium text-gain">✓ This is your plan — active everywhere, automatically.</p>
+        {matches && chosen ? (
+          <p className="mt-3 text-[12px] font-medium text-gain">✓ This is your plan — you chose it.</p>
         ) : (
-          <p className="mt-3 text-[12px] leading-relaxed text-foreground/65">
-            {!settings.planCustomized
-              ? "Setting your active plan to this recommendation…"
-              : "Your active plan differs because you changed it yourself."}{" "}
-            {settings.planCustomized && (
-              <button
-                onClick={() => applyGoal(settings.goal)}
-                className="press font-semibold text-primary underline underline-offset-2"
-              >
-                Switch back to the recommended plan
-              </button>
+          <div className="mt-3 text-[12px] leading-relaxed text-foreground/70">
+            {!chosen ? (
+              <>
+                <strong>You haven&apos;t chosen a plan yet.</strong>{" "}
+                {matches ? (
+                  <>The numbers in the app use this one as an assumption until you do.</>
+                ) : (
+                  <>
+                    The numbers in the app use <strong>{planGist(activeConfig).toLowerCase()}</strong>{" "}as an assumption
+                    until you do.
+                  </>
+                )}
+              </>
+            ) : (
+              <>
+                Your plan is different: <strong>{planGist(activeConfig).toLowerCase()}</strong>, your choice.
+              </>
             )}
-          </p>
+            <span className="mt-1.5 flex flex-wrap gap-2">
+              <button onClick={useRec} className="press rounded-full bg-primary px-3 py-1 text-[12px] font-semibold text-white">
+                {matches ? "Use this plan" : "Use the recommended plan"}
+              </button>
+              {!chosen && !matches && (
+                <button onClick={keepCurrent} className="press rounded-full border border-primary px-3 py-1 text-[12px] font-semibold text-primary">
+                  Keep the current one
+                </button>
+              )}
+            </span>
+          </div>
         )}
       </Callout>
     </>

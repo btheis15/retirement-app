@@ -1,0 +1,129 @@
+/**
+ * Every decision the user makes, and whether they've made it.
+ *
+ * The app never makes a decision for the user. Until one is made, the numbers
+ * use an assumed value so the plan can still be shown — and every view says
+ * it's an assumption, not a choice, with a link to the step where the user
+ * decides. This is the one list of those decisions (the Plan tab's "Decisions
+ * you haven't made yet" card and the walkthrough's finale read it).
+ */
+import { Household, bucketOf, pretaxOrderChosen, pretaxOrderFor } from "./accounts";
+import { PlannerSettings, isDecided, taxSourceChosenFor, conversionPickFor, taxPlanFor } from "./defaults";
+import { GOAL_META, planGist } from "./goals";
+import { TAX_SOURCE_META } from "./conversionTaxText";
+
+export interface DecisionStatus {
+  id: string;
+  /** What the decision is, as a question-free label ("How much you spend"). */
+  label: string;
+  chosen: boolean;
+  /** The value in effect (chosen, or assumed until the user chooses). */
+  value: string;
+  /** Walkthrough step key where the user decides (see adjustHref). */
+  step: string;
+}
+
+const pct = (r: number) => `${Math.round(r * 1000) / 10}%`;
+const money = (n: number) => n.toLocaleString("en-US", { style: "currency", currency: "USD", maximumFractionDigits: 0 });
+
+/** Whether the "plan" decision (withdrawal method, bracket, conversions) was made:
+ *  an explicit choice, or (older saves) a plan the user changed by hand. */
+export function planChosen(s: PlannerSettings): boolean {
+  return isDecided(s, "plan") || !!s.planCustomized;
+}
+
+/** Whether this year's conversion amount (take the plan's amount, your own, or
+ *  skip) was chosen. */
+export function conversionChosen(s: PlannerSettings, year: number): boolean {
+  return isDecided(s, `conversion:${year}`) || conversionPickFor(s, year) != null;
+}
+
+export function decisionList(household: Household, settings: PlannerSettings, year: number): DecisionStatus[] {
+  const out: DecisionStatus[] = [];
+  const spouseReal = household.spouse.birthYear > 1900;
+  const name = (w: "self" | "spouse") => household[w].label || (w === "self" ? "You" : "Spouse");
+  const total = household.accounts.reduce((t, a) => t + a.balance, 0);
+  const pretax = household.accounts.filter((a) => bucketOf(a.kind) === "pretax").reduce((t, a) => t + a.balance, 0);
+  const pretaxShare = total > 0 ? pretax / total : 0;
+  const invIncome =
+    (household.brokerageDividendsAnnual ?? 0) +
+    (household.ordinaryDividendsAnnual ?? 0) +
+    (household.taxableInterestAnnual ?? 0) +
+    (household.ltCapGainDistributionsAnnual ?? 0) +
+    (household.stCapGainDistributionsAnnual ?? 0);
+  const add = (id: string, label: string, chosen: boolean, value: string, step: string) => out.push({ id, label, chosen, value, step });
+
+  add("household", "Planning for one person or a couple", isDecided(settings, "household"), spouseReal ? "A couple" : "Just one person", "aboutyou");
+  add("endAge", "How long to plan for", isDecided(settings, "endAge"), `To age ${settings.endAge}`, "longevity");
+  if (spouseReal)
+    add(
+      "survivor",
+      "Planning for the surviving spouse's years",
+      isDecided(settings, "survivor"),
+      settings.survivorModel ? `Yes — first death at ${settings.firstDeathAge}` : "No",
+      "longevity",
+    );
+  if (household.self.socialSecurityAnnual > 0 || (spouseReal && household.spouse.socialSecurityAnnual > 0))
+    add(
+      "ssClaim",
+      "When to claim Social Security",
+      isDecided(settings, "ssClaim"),
+      spouseReal ? `${name("self")} at ${household.self.ssClaimAge}, ${name("spouse")} at ${household.spouse.ssClaimAge}` : `At ${household.self.ssClaimAge}`,
+      "ssclaim",
+    );
+  if (invIncome > 200)
+    add("dividendMode", "Dividends & interest: reinvest or spend", isDecided(settings, "dividendMode"), settings.dividendMode === "spend" ? "Spend them" : "Reinvest them", "dividends");
+  add("goal", "Your goal for this money", isDecided(settings, "goal"), GOAL_META[settings.goal].short, "goal");
+  add(
+    "plan",
+    "Your plan (how withdrawals and conversions work)",
+    planChosen(settings),
+    planGist({ strategy: settings.strategy, bracketTarget: settings.bracketTarget, useConversions: settings.useConversions, convertMode: settings.convertMode }),
+    "goal",
+  );
+  add("spending", "How much you spend", isDecided(settings, "spending"), `${money(household.annualSpending)}/yr after tax`, "spend");
+  add(
+    "spendingStrategy",
+    "How your spending changes over the years",
+    isDecided(settings, "spendingStrategy"),
+    settings.spendingStrategy === "flatNominal" ? "Same dollars every year" : settings.spendingStrategy === "guardrails" ? "Adjusts with markets (guardrails)" : "Grows with inflation",
+    "spend",
+  );
+  add("returns", "What your investments earn", isDecided(settings, "returns"), `${pct(settings.returnRate)} a year`, "markets");
+  add("inflation", "Inflation", isDecided(settings, "inflation"), `${pct(settings.inflationRate)} a year`, "markets");
+  if (pretaxShare > 0.2) {
+    const pick = conversionPickFor(settings, year);
+    add(
+      `conversion:${year}`,
+      `Roth conversion in ${year}`,
+      conversionChosen(settings, year),
+      !settings.useConversions || pick?.skipped ? "None" : pick ? `${money(pick.amount)}` : "The recommended amount",
+      "rollconfirm",
+    );
+    if (settings.useConversions && !pick?.skipped)
+      add(
+        `convtax:${year}`,
+        `How ${year}'s conversion tax is paid`,
+        taxSourceChosenFor(settings, year),
+        TAX_SOURCE_META[taxPlanFor(settings, year).source].label,
+        "convtax",
+      );
+  }
+  const owners = new Set(household.accounts.filter((a) => bucketOf(a.kind) === "pretax" && a.balance > 0).map((a) => (a.owner === "spouse" ? "spouse" : "self")));
+  if (spouseReal && owners.size === 2) {
+    const o = pretaxOrderFor(household, year);
+    add(
+      `pretaxOrder:${year}`,
+      `Whose pre-tax accounts go first in ${year}`,
+      pretaxOrderChosen(household, year),
+      o === "split" ? "Both, in proportion to the balances" : `${name(o)}'s first`,
+      "pretaxorder",
+    );
+  }
+  return out;
+}
+
+/** The decisions not made yet. */
+export function openDecisions(household: Household, settings: PlannerSettings, year: number): DecisionStatus[] {
+  return decisionList(household, settings, year).filter((d) => !d.chosen);
+}

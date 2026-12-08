@@ -132,7 +132,8 @@ export function conversionImpact(
     recommended: withConv.endingEstateAfterTax - noConv.endingEstateAfterTax > 1000,
     tradeoff: conversionTradeoff(metricsOf(activeProj), metricsOf(flipped), {
       useConversions: settings.useConversions,
-      planCustomized: !!settings.planCustomized,
+      // Not known to be the goal's recommendation unless the user chose it as such.
+      planCustomized: !!settings.planCustomized || !settings.decided?.plan,
       goal: settings.goal,
     }),
   };

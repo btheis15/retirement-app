@@ -32,14 +32,15 @@ import { MonteCarloResult } from "@/lib/monteCarlo";
 import { computeMonteCarlo, computeMostMoney } from "@/lib/mcClient";
 import { safeSpendFor, keepBalanceFor, recordLevels, type LevelCache, type KeepBalanceResult } from "@/components/spendingOdds";
 import { KeepBalanceBlock } from "@/components/KeepBalance";
-import { useApplyRecommendation, useRecommendation } from "@/components/useRecommendation";
+import { onRecommendedPlan, recommendedPlanPatch, useRecommendation } from "@/components/useRecommendation";
+import { conversionChosen } from "@/lib/decisions";
 import { MostMoneyStat, MostMoneyMetric, argmaxByMetric } from "@/lib/recommendMonteCarlo";
 import { planAssumptions } from "@/lib/scenarioLab";
 import { returnModel } from "@/lib/returns";
 import { buildReturnOptions, matchReturnChoice, describeMix } from "@/lib/returnOptions";
 import { ReturnMethodInfo } from "@/components/ReturnMethodInfo";
 import { YearField } from "@/components/inputs";
-import { conversionPickFor, convertFromSettings, GoalId, survivorFromSettings, SPEND_MAX, taxFutureSame, taxSourceChosenFor, taxPlanFor, taxPlanParams, ConversionTaxPlan } from "@/lib/defaults";
+import { conversionPickFor, convertFromSettings, decide, isDecided, GoalId, survivorFromSettings, SPEND_MAX, taxFutureSame, taxSourceChosenFor, taxPlanFor, taxPlanParams, ConversionTaxPlan } from "@/lib/defaults";
 import { adjustedAnnualBenefit, fullRetirementAge, earningsTestWithholding, ssChecksInYear, ssFirstCheckMonth } from "@/lib/socialSecurity";
 import { useMarketPulse } from "@/components/MarketCheck";
 import { rmdStartAge } from "@/lib/tax/constants";
@@ -838,7 +839,7 @@ export function GuidedPlan({ onSeeDetails }: { onSeeDetails: () => void }) {
   useEffect(() => {
     if (localConv === savedCustomConv || localConv == null) return;
     const t = setTimeout(() => {
-      updateSettings({ useConversions: true, conversionPick: { year, amount: localConv }, planCustomized: true });
+      updateSettings({ useConversions: true, conversionPick: { year, amount: localConv }, planCustomized: true, ...decide(settings, `conversion:${year}`) });
     }, 250);
     return () => clearTimeout(t);
   }, [localConv, savedCustomConv, year, updateSettings]);
@@ -1203,35 +1204,15 @@ export function GuidedPlan({ onSeeDetails }: { onSeeDetails: () => void }) {
     irmaaEnrollees,
   );
 
+  // Picking a goal only records the goal. The plan is its own decision: the
+  // goal step then shows the plan recommended for that goal next to the user's
+  // current plan, and nothing changes until the user taps "Use this plan".
   const applyGoal = (goal: GoalId) => {
-    startTransition(() => {
-      // Same household/spending/inputs as the shared recommendation. For "most
-      // money", the simulated-markets pick then replaces this once it finishes.
-      const r = goal === settings.goal ? null : recommendPlan(recHousehold, inputs, goal);
-      const c = r ? r.best.config : recState.targetConfig;
-      updateSettings({
-        goal,
-        planCustomized: false, // picking a goal = use its recommended plan
-        strategy: c.strategy,
-        bracketTarget: c.bracketTarget,
-        useConversions: c.useConversions,
-        convertMode: c.convertMode,
-        conversionPick: null,
-        convertUntilAge: r ? r.chosenConvertUntilAge : recState.targetWindow,
-      });
-    });
+    startTransition(() => updateSettings({ goal, ...decide(settings, "goal") }));
   };
-
-  // Auto-apply the recommended plan for the chosen goal so the user never has to
-  // confirm or "apply" anything after answering the goal question. This covers
-  // the default goal (never tapped) and keeps every surface (this flow + the full
-  // dashboard) showing the SAME plan. It backs off the moment the user manually
-  // adjusts the rollover (planCustomized), and converges in one pass (it only
-  // writes when the active config actually differs from the recommendation).
-  // For maxCapital, the target is the PROBABILITY winner (once the worker MC lands);
-  // until then — and for the tax/rate goals — it's the deterministic best. One target,
-  // one effect, so the two never fight.
-  useApplyRecommendation(recState, settings, updateSettings);
+  const onRec = onRecommendedPlan(recState, settings);
+  const useRecPlan = () => updateSettings({ ...recommendedPlanPatch(recState, settings), conversionPick: null });
+  const keepPlan = () => updateSettings(decide(settings, "plan"));
 
   // ---- Steps ----
   type Step = { key: string; chapter: ChapterId; render: () => ReactNode };
@@ -1943,7 +1924,7 @@ export function GuidedPlan({ onSeeDetails }: { onSeeDetails: () => void }) {
     render: () => (
       <div>
         <h2 className="text-xl font-bold leading-snug">What&apos;s your #1 goal for this money?</h2>
-        <p className="mt-1 text-[13px] text-foreground/65">We&apos;ll build the whole plan around this — you can change it anytime.</p>
+        <p className="mt-1 text-[13px] text-foreground/65">We&apos;ll show which plan does best for it. You choose the goal and the plan, and can change either any time.</p>
         <div className="mt-4 grid gap-2">
           {GOALS.map((g) => {
             const active = settings.goal === g;
@@ -1973,33 +1954,129 @@ export function GuidedPlan({ onSeeDetails }: { onSeeDetails: () => void }) {
             );
           })}
         </div>
+        {!isDecided(settings, "goal") && (
+          <p className="mt-3 rounded-xl border border-accent/40 bg-accent/10 px-3 py-2 text-[12.5px] leading-relaxed text-foreground/80">
+            You haven&apos;t picked a goal yet. Until you do, the recommendation below assumes{" "}
+            <strong>{GOAL_META[settings.goal].short.toLowerCase()}</strong>. Tap the goal you want.
+          </p>
+        )}
         <p className="mt-3 rounded-xl bg-gain/5 px-3 py-2 text-[12px] leading-relaxed text-foreground/70">
           {goalsAgree ? (
             <>
-              🤖 Good news — for your numbers, all three goals lead to the <strong>same plan</strong> (the line under each
-              is identical){recAll.maxCapital.useConversions ? <>, and it does include some Roth conversions</> : <>, and it does <strong>not</strong> call for Roth conversions</>} — so
-              you can&apos;t go wrong. Next we&apos;ll show exactly what it means.
+              🤖 For your numbers, all three goals lead to the <strong>same recommended plan</strong> (the line under each
+              is identical){recAll.maxCapital.useConversions ? <>, and it does include some Roth conversions</> : <>, and it does <strong>not</strong> call for Roth conversions</>}.
+              You still choose the goal and the plan.
             </>
           ) : (
             <>
               🤖 Your goals would lead to <strong>different plans</strong> — the one-line summary under each button shows
-              how. You picked <strong>{GOAL_META[settings.goal].short}</strong>; next we&apos;ll walk through what to do.
+              how.{" "}
+              {isDecided(settings, "goal") ? (
+                <>
+                  You picked <strong>{GOAL_META[settings.goal].short}</strong>.
+                </>
+              ) : (
+                <>Pick the one that matters most to you.</>
+              )}
             </>
           )}
         </p>
+        {(() => {
+          // The plan is its own decision: the recommendation for the goal next to
+          // the plan the numbers use now; the user taps to choose.
+          const chosen = isDecided(settings, "plan") || settings.planCustomized;
+          const active = { strategy: settings.strategy, bracketTarget: settings.bracketTarget, useConversions: settings.useConversions, convertMode: settings.convertMode };
+          const activeCand = rec.ranked.find((c) => configMatches(c.config, active));
+          const recM = recState.target.metrics;
+          const curM = activeCand?.metrics ?? metricsOf(proj);
+          const row = (label: string, a: number, b: number, lowerBetter = false) => {
+            const d = b - a;
+            return (
+              <span className="contents">
+                <span className="text-foreground/70">{label}</span>
+                <span className="text-right">{moneyCompact(a)}</span>
+                <span className="text-right">
+                  {moneyCompact(b)}
+                  {Math.abs(d) >= 1_000 && (
+                    <span className={`block text-[10px] ${(lowerBetter ? d < 0 : d > 0) ? "text-gain" : "text-tax"}`}>
+                      {d > 0 ? "+" : "−"}
+                      {moneyCompact(Math.abs(d))}
+                    </span>
+                  )}
+                </span>
+              </span>
+            );
+          };
+          return (
+            <div className={`mt-3 rounded-2xl border p-3 ${chosen ? "border-border" : "border-accent/50 bg-accent/[0.06]"}`}>
+              <div className="text-[13px] font-semibold">
+                {chosen ? (onRec ? "✓ Your plan: the one recommended for this goal" : "✓ Your plan (your choice)") : "Choose your plan"}
+              </div>
+              {recState.pending ? (
+                <p className="mt-1 text-[12px] text-foreground/65">
+                  <span className="inline-block animate-pulse">↻ Checking the top plans across simulated markets…</span>
+                </p>
+              ) : onRec ? (
+                <p className="mt-1 text-[12px] leading-relaxed text-foreground/70">
+                  {planGist(recState.target.config)}.{" "}
+                  {chosen ? (
+                    <>You chose it; the whole app follows it.</>
+                  ) : (
+                    <>
+                      This is the plan recommended for <strong>{GOAL_META[settings.goal].short.toLowerCase()}</strong>. The
+                      numbers use it as an assumption until you choose.
+                    </>
+                  )}
+                </p>
+              ) : (
+                <>
+                  <p className="mt-1 text-[12px] leading-relaxed text-foreground/70">
+                    {chosen ? "Your plan" : "The numbers use now (not chosen yet)"}: <strong>{planGist(active)}</strong>. Recommended for{" "}
+                    <strong>{GOAL_META[settings.goal].short.toLowerCase()}</strong>: <strong>{planGist(recState.target.config)}</strong>.
+                    What changes if you switch:
+                  </p>
+                  <div className="mt-1.5 grid grid-cols-[1fr_auto_auto] gap-x-3 gap-y-0.5 text-[11.5px] tabular">
+                    <span />
+                    <span className="text-right text-[10px] font-semibold uppercase tracking-wide text-foreground/55">{chosen ? "Yours" : "Now"}</span>
+                    <span className="text-right text-[10px] font-semibold uppercase tracking-wide text-foreground/55">Recommended</span>
+                    {row("Your family keeps", curM.netWealth, recM.netWealth)}
+                    {row("Lifetime tax", curM.lifetimeTax, recM.lifetimeTax, true)}
+                    {row("Medicare surcharges", curM.lifetimeIrmaa, recM.lifetimeIrmaa, true)}
+                    {row("Largest RMD", curM.peakRmd, recM.peakRmd, true)}
+                  </div>
+                </>
+              )}
+              {!recState.pending && (!chosen || !onRec) && (
+                <div className="mt-2 flex flex-wrap gap-2">
+                  <button onClick={useRecPlan} className="press rounded-full bg-primary px-3 py-1 text-[12px] font-semibold text-white">
+                    {onRec ? "Use this plan" : "Use the recommended plan"}
+                  </button>
+                  {!chosen && !onRec && (
+                    <button onClick={keepPlan} className="press rounded-full border border-primary px-3 py-1 text-[12px] font-semibold text-primary">
+                      Keep the current one
+                    </button>
+                  )}
+                </div>
+              )}
+              <p className="mt-1.5 text-[10.5px] leading-snug text-foreground/60">
+                Or pick the withdrawal method yourself below{showMostMoney ? ", or compare the top plans across markets" : ""}.
+              </p>
+            </div>
+          );
+        })()}
         {/* Advanced: the withdrawal-order machinery, for people who want to steer it
             directly. Lives HERE (the goal decision's step) so no consequential
             control exists only on a detail page. Overriding marks the plan custom. */}
         <Info q="Advanced: pick the withdrawal method yourself" className="mt-3">
           <p className="mb-2">
-            A &quot;method&quot; is the <em>order</em> we pull money from your accounts. Your goal already picks the
-            best one for your numbers — change it only to experiment. Your choice is kept until you re-pick a goal.
+            A &quot;method&quot; is the <em>order</em> money comes out of your accounts. Pick one here and it becomes
+            your plan&apos;s method; it stays until you change it.
           </p>
           <div className="flex flex-wrap gap-2">
             {(["smart", "conventional", "proportional"] as const).map((s) => (
               <button
                 key={s}
-                onClick={() => updateSettings({ strategy: s, planCustomized: true })}
+                onClick={() => updateSettings({ strategy: s, planCustomized: true, ...decide(settings, "plan") })}
                 className={`press whitespace-nowrap rounded-full px-3 py-1.5 text-[12px] font-medium ${
                   settings.strategy === s ? "bg-primary text-white" : "border border-border bg-card text-foreground/70"
                 }`}
@@ -2016,7 +2093,7 @@ export function GuidedPlan({ onSeeDetails }: { onSeeDetails: () => void }) {
                 {([0.12, 0.22, 0.24, 0.32] as const).map((b) => (
                   <button
                     key={b}
-                    onClick={() => updateSettings({ bracketTarget: b, planCustomized: true })}
+                    onClick={() => updateSettings({ bracketTarget: b, planCustomized: true, ...decide(settings, "plan") })}
                     className={`press rounded-lg border py-1.5 text-center text-[12px] font-bold ${
                       settings.bracketTarget === b ? "border-primary bg-primary/10 text-primary" : "border-border text-foreground/65"
                     }`}
@@ -2043,9 +2120,9 @@ export function GuidedPlan({ onSeeDetails }: { onSeeDetails: () => void }) {
 
   // STEP — "most money" method (only for maxCapital, when there are distinct plans to
   // weigh). Ranks the finalists by how they do across the SAME simulated markets, by
-  // the metric the user picks. The winner is auto-applied as the active plan.
+  // the metric the user picks. The user taps a plan to choose it; nothing is applied for them.
   // Folded into the goal step as an optional "Advanced" panel: the winner is
-  // auto-applied either way, so a first-time customer never has to weigh win-rate
+  // only ranked here, so a first-time customer never has to weigh win-rate
   // vs median before seeing their plan.
   const showMostMoney = settings.goal === "maxCapital" && finalists.length >= 2;
   const mostMoneyPanel = () => {
@@ -2063,7 +2140,7 @@ export function GuidedPlan({ onSeeDetails }: { onSeeDetails: () => void }) {
           <div>
             <p className="text-[13px] leading-relaxed text-foreground/65">
               &ldquo;Most money&rdquo; depends on the markets you get. So we run your top {finalists.length} plans through the{" "}
-              <strong>same</strong>{" "}hundreds of simulated markets and rank them. The winner is already your plan.
+              <strong>same</strong>{" "}hundreds of simulated markets and rank them. Tap a plan to choose it.
             </p>
             <div className="mt-3">
               <div className="mb-1.5 text-[12px] font-semibold text-foreground/70">Score plans by</div>
@@ -2071,7 +2148,7 @@ export function GuidedPlan({ onSeeDetails }: { onSeeDetails: () => void }) {
                 {(["winRate", "median", "mean"] as const).map((k) => (
                   <button
                     key={k}
-                    onClick={() => updateSettings({ mostMoneyMetric: k, planCustomized: false })}
+                    onClick={() => updateSettings({ mostMoneyMetric: k })}
                     className={`press rounded-xl border px-2 py-2 text-[12px] font-semibold ${metric === k ? "border-primary bg-primary/10 text-primary" : "border-border text-foreground/65"}`}
                   >
                     {METRIC_BTN[k]}
@@ -2113,6 +2190,7 @@ export function GuidedPlan({ onSeeDetails }: { onSeeDetails: () => void }) {
                             conversionPick: null,
                             convertUntilAge: rec.chosenConvertUntilAge,
                             planCustomized: true,
+                            ...decide(settings, "plan"),
                           })
                         }
                         className={`press block w-full rounded-2xl border p-3 text-left ${active ? "border-primary bg-primary/[0.06]" : "border-border"}`}
@@ -2121,7 +2199,7 @@ export function GuidedPlan({ onSeeDetails }: { onSeeDetails: () => void }) {
                           <span className={`text-[13px] font-semibold ${active ? "text-primary" : ""}`}>{f.label}</span>
                           <span className="flex shrink-0 items-center gap-1">
                             {winner && <Pill tone="roth">Recommended</Pill>}
-                            {active && <Pill tone="gain">✓ Active</Pill>}
+                            {active && <Pill tone="gain">{isDecided(settings, "plan") || settings.planCustomized ? "✓ Your plan" : "Assumed now"}</Pill>}
                           </span>
                         </div>
                         <div className="mt-2 grid grid-cols-3 gap-2 text-center">
@@ -2133,13 +2211,12 @@ export function GuidedPlan({ onSeeDetails }: { onSeeDetails: () => void }) {
                     );
                   })}
                 </div>
-                <p className="mt-2 text-center text-[11px] text-foreground/65">Tap any plan to make it your active plan.</p>
+                <p className="mt-2 text-center text-[11px] text-foreground/65">Tap a plan to choose it.</p>
               </>
             )}
             <p className="mt-3 rounded-xl bg-gain/[0.06] px-3 py-2 text-[12px] leading-relaxed text-foreground/70">
-              💡 The <strong>Recommended</strong> plan (best under the measure you picked) is applied as your{" "}
-              <strong>active plan</strong> — but you can tap any plan above to use it instead. Switch the measure and it
-              re-picks the recommendation. Win-rate is the default a planner would call &ldquo;most likely to leave you the
+              💡 The <strong>Recommended</strong> plan is the best under the measure you picked. Nothing is applied for
+              you: tap the plan you want. Win-rate is the measure a planner would call &ldquo;most likely to leave you the
               most&rdquo;; median is the steadier choice; average chases upside.
             </p>
           </div>
@@ -2929,7 +3006,7 @@ export function GuidedPlan({ onSeeDetails }: { onSeeDetails: () => void }) {
                           </li>
                         </ul>
                         <p className="mt-2 text-[11px] text-foreground/65">
-                          The plan does this for you automatically — there&apos;s nothing to act on this year.
+                          There&apos;s nothing to act on this year. Each year you&apos;ll decide whether to convert, with that year&apos;s amount shown.
                         </p>
                       </div>
                     </>
@@ -2942,8 +3019,8 @@ export function GuidedPlan({ onSeeDetails }: { onSeeDetails: () => void }) {
                     The plan checked every year through age <strong>{settings.convertUntilAge}</strong> and found none where
                     converting clearly wins: your taxable income never drops far enough below the{" "}
                     <strong>{percent(peakRate, 0)}</strong> your future RMDs are taxed at to make paying the tax early worth
-                    it. That&apos;s the right answer for your numbers — and the plan re-checks it automatically each year, so
-                    if a lower-income or down-market year opens up, it&apos;ll flag the conversion then.
+                    it. That&apos;s the right answer for your numbers — and the plan re-checks it each year, so
+                    if a lower-income or down-market year opens up, it&apos;ll show you the conversion then, for you to decide.
                   </Callout>
                   {pretaxBalance > 1_000 && (
                     <button
@@ -3131,6 +3208,13 @@ export function GuidedPlan({ onSeeDetails }: { onSeeDetails: () => void }) {
                   <div className="mb-1 text-[10px] font-semibold uppercase tracking-wide text-foreground/65">
                     How much do you want to convert?
                   </div>
+                  {!conversionChosen(settings, year) && (
+                    <p className="mb-2 rounded-xl border border-accent/40 bg-accent/10 px-3 py-2 text-[12.5px] leading-relaxed text-foreground/80">
+                      You haven&apos;t chosen for {year} yet. Until you do, the numbers assume{" "}
+                      <strong>{on ? `the recommended amount (${moneyCompact(recConvAmt)})` : "no conversion"}</strong>, as an
+                      assumption. Tap one below.
+                    </p>
+                  )}
                   <div className="grid grid-cols-3 gap-2">
                     {([
                       ["rec", `Recommended (${moneyCompact(recConvAmt)})`],
@@ -3148,6 +3232,7 @@ export function GuidedPlan({ onSeeDetails }: { onSeeDetails: () => void }) {
                               useConversions: true,
                               conversionPick: k === "skip" ? { year, amount: 0, skipped: true } : null,
                               planCustomized: true,
+                              ...decide(settings, `conversion:${year}`),
                             });
                           }
                         }}
@@ -3165,15 +3250,15 @@ export function GuidedPlan({ onSeeDetails }: { onSeeDetails: () => void }) {
                   </div>
                   <p className="mt-1.5 text-[11px] leading-snug text-foreground/65">
                     {convChoice === "rec" ? (
-                      <>Applied. Everything after this — your tax, your future RMDs, and what your family keeps — reflects this conversion.</>
+                      <>{conversionChosen(settings, year) ? "Your choice." : "Assumed until you choose."} Everything after this — your tax, your future RMDs, and what your family keeps — reflects this conversion.</>
                     ) : convChoice === "custom" ? (
                       <>
-                        Applied. You&apos;ll convert <strong>{money(rollAmt)}</strong>{" "}in {year}. Everything after this reflects
+                        Your choice: you&apos;ll convert <strong>{money(rollAmt)}</strong>{" "}in {year}. Everything after this reflects
                         your amount.
                       </>
                     ) : (
                       <>
-                        Skipped{skippedThisYear ? <> for {year}</> : null}. Your taxable income stays at{" "}
+                        {conversionChosen(settings, year) ? <>Skipped{skippedThisYear ? <> for {year}</> : null}.</> : <>No conversion assumed until you choose.</>} Your taxable income stays at{" "}
                         {money(Math.round(planNoConv.tax.magi))} and your Medicare stays{" "}
                         {tierName(before?.curLabel ?? "no surcharge")} — but your pre-tax balance keeps growing, so your future
                         RMDs (and the tax on them) will be larger.
@@ -3206,7 +3291,7 @@ export function GuidedPlan({ onSeeDetails }: { onSeeDetails: () => void }) {
                     {[70, 73, 75, 80].map((a) => (
                       <button
                         key={a}
-                        onClick={() => updateSettings({ convertUntilAge: a, planCustomized: true })}
+                        onClick={() => updateSettings({ convertUntilAge: a, planCustomized: true, ...decide(settings, "plan") })}
                         className={`press rounded-xl border py-1.5 ${settings.convertUntilAge === a ? "border-primary bg-primary/10 font-semibold text-primary" : "border-border text-foreground/70"}`}
                       >
                         {a}
@@ -4347,8 +4432,8 @@ export function GuidedPlan({ onSeeDetails }: { onSeeDetails: () => void }) {
                     <strong>{ranked[0].name.toLowerCase()}</strong> keeps about{" "}
                     <strong>{moneyCompact(ranked[0].v - chosen.v)}</strong> more than{" "}
                     <strong>{chosen.name.toLowerCase()}</strong>, which your plan uses.{" "}
-                    {settings.planCustomized ? (
-                      <>That&apos;s because you picked this order yourself; re-pick your goal to go back to the recommendation.</>
+                    {!onRec ? (
+                      <>That&apos;s because this isn&apos;t the plan recommended for your goal ({isDecided(settings, "plan") || settings.planCustomized ? "you chose it" : "you haven't chosen a plan yet"}); the goal step shows the recommendation.</>
                     ) : settings.goal !== "maxCapital" ? (
                       <>
                         That&apos;s because your goal is <strong>{GOAL_META[settings.goal].short.toLowerCase()}</strong>, not the
@@ -4503,7 +4588,7 @@ export function GuidedPlan({ onSeeDetails }: { onSeeDetails: () => void }) {
         const planWhy = conversionTradeoff(
           metricsOf(settings.useConversions ? compare.smooth : compare.none),
           metricsOf(settings.useConversions ? compare.none : compare.smooth),
-          { useConversions: settings.useConversions, planCustomized: !!settings.planCustomized, goal: settings.goal },
+          { useConversions: settings.useConversions, planCustomized: !onRec, goal: settings.goal },
         ).why;
 
         // ---- Detailed, plain-English scenario explanations -------------------

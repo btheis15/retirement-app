@@ -128,6 +128,11 @@ export interface PlannerSettings {
    *  re-confirm or "apply" a plan after answering the goal question. Re-picking a
    *  goal resets this to false. */
   planCustomized: boolean;
+  /** Which decisions the user has actually made (id → when). The app never
+   *  makes a decision for the user: until one is made, the numbers use an
+   *  assumed value that every view labels as "not chosen yet" (lib/decisions).
+   *  Year-scoped decisions use ids like "conversion:2026". */
+  decided?: Record<string, number>;
   /** When the walkthrough was finished, per data mode. Once set for the active
    *  mode, the app opens on the Plan tab and the Setup tab shows a summary of
    *  answers instead of restarting the questions. Optional so old saves load. */
@@ -233,6 +238,17 @@ export const SURVIVOR_SPENDING_FACTOR = 0.8;
 /** Build the projection's `survivor` assumption from settings (null = off). */
 export function survivorFromSettings(s: PlannerSettings): { firstDeathAge: number; spendingFactor: number } | null {
   return s.survivorModel ? { firstDeathAge: s.firstDeathAge, spendingFactor: SURVIVOR_SPENDING_FACTOR } : null;
+}
+
+/** Whether the user has made decision `id` (see PlannerSettings.decided). */
+export function isDecided(s: Pick<PlannerSettings, "decided">, id: string): boolean {
+  return s.decided?.[id] != null;
+}
+
+/** A settings patch recording that the user made these decisions now. */
+export function decide(s: Pick<PlannerSettings, "decided">, ...ids: string[]): Pick<PlannerSettings, "decided"> {
+  const now = Date.now();
+  return { decided: { ...s.decided, ...Object.fromEntries(ids.map((id) => [id, now])) } };
 }
 
 export const DEFAULT_SETTINGS: PlannerSettings = {

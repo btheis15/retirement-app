@@ -223,7 +223,7 @@ export function conversionTradeoff(
   if (!activeGivesUp) return { verdict, text, why: null };
   const doing = ctx.useConversions ? "converts" : "skips conversions";
   if (ctx.planCustomized)
-    return { verdict, text, why: `Your plan was customized, so it isn't necessarily what we'd recommend. Compare shows the options side by side.` };
+    return { verdict, text, why: `Your plan isn't the one recommended for your goal (you chose another, or haven't chosen yet). Compare shows the options side by side.` };
   switch (ctx.goal) {
     case "lowestTax":
       if (active.lifetimeTax < flipped.lifetimeTax - 1)

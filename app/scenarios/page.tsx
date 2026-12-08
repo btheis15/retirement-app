@@ -7,7 +7,9 @@ import { Card, PageTitle, SectionTitle, Pill, Disclaimer, Callout, Explainer, In
 import { CompareBars } from "@/components/charts";
 import { ScenarioLab } from "@/components/ScenarioLab";
 import { GOAL_META, metricsOf } from "@/lib/goals";
-import { useApplyRecommendation, useRecommendation } from "@/components/useRecommendation";
+import { recommendedPlanPatch, useRecommendation } from "@/components/useRecommendation";
+import { planChosen } from "@/lib/decisions";
+import { planGist } from "@/lib/goals";
 import { whyRecommended, whySummary } from "@/lib/recommendationWhy";
 import { buildScenarios, LabAssumptions, PlanConfig } from "@/lib/scenarioLab";
 import { returnModel } from "@/lib/returns";
@@ -47,24 +49,12 @@ export default function ScenariosPage() {
   const activeSig = sigOf(activeConfig);
   const recSig = sigOf(recommended);
   const activeIsRecommended =
-    activeSig === recSig && !settings.planCustomized && (!recommended.useConversions || settings.convertUntilAge === recState.targetWindow);
+    activeSig === recSig && (!recommended.useConversions || settings.convertUntilAge === recState.targetWindow);
+  // The plan is the user's decision: the recommendation is never applied for them.
+  const chosen = planChosen(settings);
 
-  const resetToRecommended = () =>
-    updateSettings({
-      strategy: recommended.strategy,
-      bracketTarget: recommended.bracketTarget,
-      useConversions: recommended.useConversions,
-      convertMode: recommended.convertMode,
-      conversionPick: null,
-      convertUntilAge: recState.targetWindow,
-      planCustomized: false,
-    });
-
-  // The goal's recommendation stays active while the plan isn't customized (the
-  // same shared effect Start and the Plan tab use). Without it, a visitor landing
-  // here before ever opening Start would sit on the default plan and be told they
-  // "overrode" a recommendation they never touched.
-  useApplyRecommendation(recState, settings, updateSettings, ready);
+  const resetToRecommended = () => updateSettings({ ...recommendedPlanPatch(recState, settings), conversionPick: null });
+  const keepCurrent = () => updateSettings({ decided: { ...settings.decided, plan: Date.now() } });
 
   if (!ready) return <PageSkeleton />;
 
@@ -122,40 +112,53 @@ export default function ScenariosPage() {
       </div>
 
       <Callout
-        tone={activeIsRecommended || !settings.planCustomized ? "good" : "warn"}
-        icon={activeIsRecommended || !settings.planCustomized ? "✓" : "✏️"}
+        tone={chosen ? "good" : "warn"}
+        icon={chosen ? "✓" : "🧭"}
         title={
-          activeIsRecommended
-            ? "Your active plan is the one we recommend"
-            : !settings.planCustomized
-              ? "Setting your plan to the recommendation…"
-              : "You've overridden the recommendation"
+          !chosen
+            ? "You haven't chosen a plan yet"
+            : activeIsRecommended
+              ? "You chose the plan recommended for your goal"
+              : "You chose a plan other than the recommendation"
         }
         className="mt-3"
       >
-        {pending && !activeIsRecommended && !settings.planCustomized ? (
+        {pending ? (
           <>
-            For <strong>{goalMeta.short.toLowerCase()}</strong>, we&apos;re checking the top plans across simulated markets
-            before settling the pick. It becomes your active plan everywhere in the app when that finishes.
+            For <strong>{goalMeta.short.toLowerCase()}</strong>, we&apos;re still checking the top plans across simulated
+            markets before naming a recommendation. Nothing changes until you choose.
           </>
         ) : (
-        <>
-        For <strong>{goalMeta.short.toLowerCase()}</strong>, we recommend <strong>{recState.target.label}</strong>.{" "}
-        {!activeIsRecommended && !settings.planCustomized ? (
-          <>It&apos;s becoming your active plan everywhere in the app.</>
-        ) : activeIsRecommended ? (
-          <>It&apos;s active everywhere in the app. Tapping <em>&ldquo;Use this plan&rdquo;</em> on any option below switches the whole app to that plan instead.</>
-        ) : (
           <>
-            Your active plan is currently different — you chose another option (&ldquo;Use this plan&rdquo; here, or an
-            override in the walkthrough).{" "}
-            <button onClick={resetToRecommended} className="font-semibold text-primary underline decoration-primary/30 underline-offset-2">
-              Reset to my goal&apos;s recommendation
-            </button>
-            .
+            For <strong>{goalMeta.short.toLowerCase()}</strong>, the recommendation is <strong>{recState.target.label}</strong>.{" "}
+            {!chosen ? (
+              <>
+                Until you choose, the numbers use{" "}
+                <strong>{activeIsRecommended ? "that plan" : planGist(activeConfig).toLowerCase()}</strong>, as an
+                assumption. Tap <em>&ldquo;Use this plan&rdquo;</em> on any option below, or:{" "}
+                <span className="mt-1.5 flex flex-wrap gap-2">
+                  <button onClick={resetToRecommended} className="press rounded-full bg-primary px-3 py-1 text-[12px] font-semibold text-white">
+                    Use the recommended plan
+                  </button>
+                  {!activeIsRecommended && (
+                    <button onClick={keepCurrent} className="press rounded-full border border-primary px-3 py-1 text-[12px] font-semibold text-primary">
+                      Keep the current one
+                    </button>
+                  )}
+                </span>
+              </>
+            ) : activeIsRecommended ? (
+              <>Tapping <em>&ldquo;Use this plan&rdquo;</em> on any option below switches the whole app to that plan instead.</>
+            ) : (
+              <>
+                Your plan is <strong>{planGist(activeConfig).toLowerCase()}</strong>, your choice.{" "}
+                <button onClick={resetToRecommended} className="font-semibold text-primary underline decoration-primary/30 underline-offset-2">
+                  Use the recommendation instead
+                </button>
+                .
+              </>
+            )}
           </>
-        )}
-        </>
         )}
       </Callout>
       {!pending && (
@@ -261,13 +264,14 @@ export default function ScenariosPage() {
                     useConversions: p.config.useConversions,
                     convertMode: p.config.convertMode,
                     conversionPick: null,
-                    planCustomized: true,
+                    planCustomized: p.id !== "recommended",
+                    decided: { ...settings.decided, plan: Date.now() },
                   })
                 }
-                disabled={isActive}
-                className={`press mt-3 w-full rounded-xl py-2 text-sm font-semibold ${isActive ? "bg-primary/10 text-primary" : "bg-primary text-white"}`}
+                disabled={isActive && chosen}
+                className={`press mt-3 w-full rounded-xl py-2 text-sm font-semibold ${isActive && chosen ? "bg-primary/10 text-primary" : "bg-primary text-white"}`}
               >
-                {isActive ? "✓ Currently active" : "Use this plan"}
+                {isActive && chosen ? "✓ Your plan" : isActive ? "Use this plan (the numbers assume it now)" : "Use this plan"}
               </button>
             </Card>
           );
