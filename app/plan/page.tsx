@@ -36,7 +36,7 @@ import {
   ssChecksInYear,
   ssFirstCheckMonth,
 } from "@/lib/socialSecurity";
-import { ageInYear, bucketOf, Household, wageForYear, monthsWorkedInYear } from "@/lib/accounts";
+import { ageInYear, bucketOf, Household, wageForYear, monthsWorkedInYear, taxableOrderFor } from "@/lib/accounts";
 import { conversionPickFor, convertFromSettings, GoalId, PlannerSettings, progressFor, survivorFromSettings, taxFutureSame, taxPlanFor, taxSourceChosenFor, YearDecision } from "@/lib/defaults";
 import { MonteCarloResult } from "@/lib/monteCarlo";
 import { computeMonteCarlo } from "@/lib/mcClient";
@@ -507,6 +507,7 @@ export default function PlanPage() {
           conversion: thisYearConversion,
           totalDraw,
           cashBalance,
+          cashFirst: taxableOrderFor(household, new Date().getFullYear()) === "cash",
           guardrails: settings.spendingStrategy === "guardrails",
           gainsAtZero: plan.tax.capitalGainsRate === 0,
           hasBrokerageGain: household.accounts.some(
@@ -531,19 +532,12 @@ export default function PlanPage() {
       />
 
       {markingDone && (() => {
-        // Prefill from the step: draw from the biggest account of the step's
-        // bucket (changeable in the sheet); conversions move pre-tax → Roth.
-        const biggest = (bucket: "pretax" | "taxable" | "roth") =>
-          household.accounts.filter((a) => bucketOf(a.kind) === bucket).sort((a, b) => b.balance - a.balance)[0];
-        const fromBucket = markingDone.step === "taxable" ? "taxable" : markingDone.step === "roth" ? "roth" : "pretax";
-        const fromAcct = biggest(fromBucket);
-        const toAcct = markingDone.step === "conversion" ? biggest("roth") : undefined;
+        // Prefill the kind and amount from the step. The accounts are left for
+        // the user to pick: they record what they actually did.
         return (
           <AdjustSheet
             prefill={{
               kind: markingDone.step === "conversion" ? "transfer" : "withdraw",
-              accountId: fromAcct?.id,
-              toAccountId: toAcct?.id ?? "__newroth__",
               amount: markingDone.amount,
               reason: `Marking done: ${markingDone.label}`,
             }}

@@ -44,7 +44,7 @@ import { conversionPickFor, convertFromSettings, decide, isDecided, GoalId, surv
 import { adjustedAnnualBenefit, fullRetirementAge, earningsTestWithholding, ssChecksInYear, ssFirstCheckMonth } from "@/lib/socialSecurity";
 import { useMarketPulse } from "@/components/MarketCheck";
 import { rmdStartAge } from "@/lib/tax/constants";
-import { bucketOf, ACCOUNT_KIND_META, TaxBucket, Household, Account, AccountKind, PretaxOrder, pretaxOrderFor, pretaxOrderChosen, defaultRetirementYear, wageForYear, monthsWorkedInYear, otherIncomeForYear, WorkIncome, OtherIncomeStream } from "@/lib/accounts";
+import { bucketOf, ACCOUNT_KIND_META, TaxBucket, Household, Account, AccountKind, PretaxOrder, pretaxOrderFor, pretaxOrderChosen, TaxableOrder, taxableOrderFor, taxableOrderChosen, taxableOrderPhrase, splitTaxableDraw, SurplusTo, SURPLUS_TO_UNCHOSEN, defaultRetirementYear, wageForYear, monthsWorkedInYear, otherIncomeForYear, WorkIncome, OtherIncomeStream } from "@/lib/accounts";
 import { money, moneyCompact, percent, oddsText } from "@/lib/format";
 
 const GOALS: GoalId[] = ["maxCapital", "lowestTax", "lowestRate"];
@@ -83,6 +83,7 @@ const STEP_CHAPTER: Record<string, ChapterId> = {
   rollconfirm: "conversion",
   convtax: "conversion",
   pretaxorder: "conversion",
+  savingsorder: "conversion",
   roll: "markets",
 };
 
@@ -1115,6 +1116,35 @@ export function GuidedPlan({ onSeeDetails }: { onSeeDetails: () => void }) {
     const mk = (o: PretaxOrder) => projectLifetime({ ...dHousehold, pretaxOrder: { ...dHousehold.pretaxOrder, future: o } }, dAssumptions);
     return { self: mk("self"), spouse: mk("spouse"), split: mk("split") };
   }, [orderMatters, orderFutureSame, dHousehold, dAssumptions]);
+
+  // ── Cash or brokerage first (taxable savings), and where leftover RMD money
+  // goes. Both are the user's call; each option shows what it does. ──
+  const taxableTotals = useMemo(() => {
+    const t = { cash: 0, brokerage: 0, gain: 0 };
+    for (const a of household.accounts) {
+      if (bucketOf(a.kind) !== "taxable" || a.balance <= 0) continue;
+      if (a.kind === "cash") t.cash += a.balance;
+      else {
+        t.brokerage += a.balance;
+        t.gain += Math.max(0, a.balance - (a.costBasis ?? a.balance));
+      }
+    }
+    return t;
+  }, [household.accounts]);
+  const taxableOrderMatters = taxableTotals.cash > 0.5 && taxableTotals.brokerage > 0.5;
+  const savingsLife = useMemo(() => {
+    if (!taxableOrderMatters) return null;
+    const mk = (o: TaxableOrder) =>
+      projectLifetime({ ...dHousehold, taxableOrder: { ...dHousehold.taxableOrder, byYear: { ...dHousehold.taxableOrder?.byYear, [String(year)]: o }, future: o } }, dAssumptions);
+    return { cash: mk("cash"), brokerage: mk("brokerage"), split: mk("split") };
+  }, [taxableOrderMatters, dHousehold, dAssumptions, year]);
+  // Only households with pre-tax money can be forced to withdraw more than they spend.
+  const hasPretax = pretaxByOwner.self + pretaxByOwner.spouse > 0.5;
+  const leftoverLife = useMemo(() => {
+    if (!hasPretax) return null;
+    const mk = (to: SurplusTo) => projectLifetime({ ...dHousehold, surplusTo: to }, dAssumptions);
+    return { brokerage: mk("brokerage"), cash: mk("cash") };
+  }, [hasPretax, dHousehold, dAssumptions]);
 
   // Same household, three WITHDRAWAL ORDERS side by side — to show (and prove) why
   // the plan pulls where it does, rather than just asserting it. After-tax estate
@@ -4280,6 +4310,191 @@ export function GuidedPlan({ onSeeDetails }: { onSeeDetails: () => void }) {
     });
   }
 
+  if (taxableOrderMatters || leftoverLife) {
+    steps.push({
+      key: "savingsorder",
+      chapter: "conversion",
+      render: () => {
+        const tChosen = taxableOrderChosen(household, year);
+        const tCur = taxableOrderFor(household, year);
+        const tOrders: TaxableOrder[] = ["cash", "brokerage", "split"];
+        const tLabel = (o: TaxableOrder) => (o === "cash" ? "Cash first" : o === "brokerage" ? "Brokerage first" : "Both, in proportion to the balances");
+        const tWhat = (o: TaxableOrder) =>
+          o === "cash"
+            ? "Spend from cash/savings until it runs out, then sell brokerage. No gain is taxed while cash lasts, and the investments stay invested longer, but the cash cushion is used up first."
+            : o === "brokerage"
+              ? "Sell brokerage investments first and keep the cash. Selling realizes gain (taxed at the capital-gains rate, which can be 0%), and the cash stays available for emergencies."
+              : "Take from both each year, in proportion to how much is in each. Some gain is realized every year, and both balances shrink together.";
+        const gainFrac = taxableTotals.brokerage > 0 ? taxableTotals.gain / taxableTotals.brokerage : 0;
+        const tDraw = plan.withdrawals.taxable;
+        const pickT = (o: TaxableOrder) =>
+          updateHousehold({
+            taxableOrder: {
+              ...household.taxableOrder,
+              byYear: Object.fromEntries(Object.entries({ ...household.taxableOrder?.byYear, [String(year)]: o }).filter(([y]) => Number(y) >= year - 5)),
+              future: o,
+            },
+          });
+        const sChosen = household.surplusTo != null;
+        const sCur: SurplusTo = household.surplusTo ?? SURPLUS_TO_UNCHOSEN;
+        const sLabel = (t: SurplusTo) => (t === "brokerage" ? "Invest it in the brokerage" : "Keep it in cash/savings");
+        const sWhat = (t: SurplusTo) =>
+          t === "brokerage"
+            ? "Leftover after-tax money is invested. It can grow (the forecast grows it at your return assumption), and its dividends and any later sale gains are taxed."
+            : "Leftover after-tax money sits in savings. It's available any time and doesn't move with markets; the forecast assumes it earns nothing, so it doesn't grow.";
+        const diff = (v: number, base: number, lowerIsBetter = false) => {
+          const d = v - base;
+          if (Math.abs(d) < 500) return null;
+          const good = lowerIsBetter ? d < 0 : d > 0;
+          return (
+            <span className={`ml-1 font-normal ${good ? "text-gain" : "text-tax"}`}>
+              ({d > 0 ? "+" : "−"}
+              {moneyCompact(Math.abs(d))} vs. your current choice)
+            </span>
+          );
+        };
+        const radio = (sel: boolean) => (
+          <span className={`mt-0.5 inline-block h-4 w-4 shrink-0 rounded-full border-2 ${sel ? "border-primary bg-primary" : "border-foreground/30"}`} aria-hidden />
+        );
+        const card = (sel: boolean) => `press block w-full rounded-2xl border p-3 text-left ${sel ? "border-primary bg-primary/[0.06] ring-1 ring-primary/40" : "border-border"}`;
+        const leftoverTotal = leftoverLife ? leftoverLife.brokerage.rows.reduce((t, r) => t + r.leftoverSaved, 0) : 0;
+        const firstLeftover = leftoverLife?.brokerage.rows.find((r) => r.leftoverSaved > 100);
+        return (
+          <div>
+            <h2 className="text-xl font-bold leading-snug">Your savings: which goes first, and where extra money goes</h2>
+            <p className="mt-1 text-[13px] leading-relaxed text-foreground/65">
+              These are your calls. Each option shows what happens with it; the plan, the forecast and your to-do list
+              follow whatever you choose.
+            </p>
+
+            {taxableOrderMatters && savingsLife && (
+              <div className="mt-4">
+                <h3 className="text-[15px] font-semibold">When you take money from taxable savings, cash or brokerage first?</h3>
+                <p className="mt-1 text-[12.5px] leading-relaxed text-foreground/65">
+                  You have {money(taxableTotals.cash)} in cash/savings and {money(taxableTotals.brokerage)} in brokerage
+                  ({Math.round(gainFrac * 100)}% of it is gain). {tDraw > 0.5 ? <>In {year} the plan takes <strong>{money(tDraw)}</strong> from taxable savings.</> : <>The plan takes nothing from taxable savings in {year}, so this matters for later years.</>}{" "}
+                  This choice is for <strong>{year}</strong>; the forecast assumes the same in later years, and you can change it any year.
+                </p>
+                {tOrders.every((o) => Math.abs(savingsLife[o].endingEstateAfterTaxReal - savingsLife.cash.endingEstateAfterTaxReal) < 500 && Math.abs(savingsLife[o].lifetimeTaxReal - savingsLife.cash.lifetimeTaxReal) < 500) && (
+                  <p className="mt-2 rounded-xl border border-border bg-foreground/[0.03] px-3 py-2 text-[12.5px] leading-relaxed text-foreground/75">
+                    <strong>For your numbers, the totals come out the same whichever you choose.</strong>{" "}Your plan rarely
+                    takes money from taxable savings, so the order barely changes the tax. It still decides whether you
+                    keep a cash cushion or keep the investments.
+                  </p>
+                )}
+                <div className="mt-2 space-y-2">
+                  {tOrders.map((o) => {
+                    const sel = o === tCur;
+                    const parts = splitTaxableDraw(o, tDraw, taxableTotals.cash, taxableTotals.brokerage);
+                    const life = savingsLife[o];
+                    return (
+                      <button key={o} onClick={() => pickT(o)} aria-pressed={sel && tChosen} className={card(sel)}>
+                        <div className="flex items-start gap-2">
+                          {radio(sel)}
+                          <span className="text-[14px] font-semibold">{tLabel(o)}</span>
+                          {sel && tChosen && (
+                            <span className="rounded-full bg-primary/15 px-2 py-0.5 text-[10px] font-semibold uppercase tracking-wide text-primary">Your {year} choice</span>
+                          )}
+                        </div>
+                        <p className="mt-1 text-[12px] leading-relaxed text-foreground/70">{tWhat(o)}</p>
+                        <div className="mt-2 grid grid-cols-[1fr_auto] gap-x-3 gap-y-0.5 rounded-xl bg-foreground/[0.03] px-2.5 py-2 text-[12px] tabular">
+                          {tDraw > 0.5 && (
+                            <>
+                              <span className="text-foreground/70">{year}: from cash / from brokerage</span>
+                              <span className="text-right">{money(parts.cash)} / {money(parts.brokerage)}</span>
+                              <span className="text-foreground/70">{year}: gain realized by selling</span>
+                              <span className="text-right">{money(parts.brokerage * gainFrac)}</span>
+                            </>
+                          )}
+                          <span className="text-foreground/70">Lifetime tax (today&apos;s dollars)</span>
+                          <span className="text-right">
+                            {moneyCompact(life.lifetimeTaxReal)}
+                            {!sel && diff(life.lifetimeTaxReal, savingsLife[tCur].lifetimeTaxReal, true)}
+                          </span>
+                          <span className="text-foreground/70">Your family keeps (today&apos;s dollars)</span>
+                          <span className="text-right font-semibold">
+                            {moneyCompact(life.endingEstateAfterTaxReal)}
+                            {!sel && diff(life.endingEstateAfterTaxReal, savingsLife[tCur].endingEstateAfterTaxReal)}
+                          </span>
+                        </div>
+                      </button>
+                    );
+                  })}
+                </div>
+                {!tChosen && (
+                  <NotChosen className="mt-2" assumed={taxableOrderPhrase(tCur)} onChoose={() => pickT(tCur)} />
+                )}
+              </div>
+            )}
+
+            {leftoverLife && (
+              <div className="mt-5">
+                <h3 className="text-[15px] font-semibold">Where should leftover RMD money go?</h3>
+                <p className="mt-1 text-[12.5px] leading-relaxed text-foreground/65">
+                  In some years a required withdrawal can be more than you spend. After its tax, the rest has to go
+                  somewhere.{" "}
+                  {firstLeftover ? (
+                    <>
+                      In the forecast that first happens in <strong>{firstLeftover.year}</strong>, and it adds up to about{" "}
+                      <strong>{moneyCompact(leftoverTotal)}</strong>{" "}
+                      over the years (each year&apos;s own dollars).
+                    </>
+                  ) : (
+                    <>In the forecast it doesn&apos;t happen with your current numbers, so both options come out the same; your choice applies if that changes.</>
+                  )}
+                </p>
+                <div className="mt-2 space-y-2">
+                  {(["brokerage", "cash"] as const).map((t) => {
+                    const sel = t === sCur;
+                    const life = leftoverLife[t];
+                    const base = leftoverLife[sCur];
+                    return (
+                      <button key={t} onClick={() => updateHousehold({ surplusTo: t })} aria-pressed={sel && sChosen} className={card(sel)}>
+                        <div className="flex items-start gap-2">
+                          {radio(sel)}
+                          <span className="text-[14px] font-semibold">{sLabel(t)}</span>
+                          {sel && sChosen && (
+                            <span className="rounded-full bg-primary/15 px-2 py-0.5 text-[10px] font-semibold uppercase tracking-wide text-primary">Your choice</span>
+                          )}
+                        </div>
+                        <p className="mt-1 text-[12px] leading-relaxed text-foreground/70">{sWhat(t)}</p>
+                        <div className="mt-2 grid grid-cols-[1fr_auto] gap-x-3 gap-y-0.5 rounded-xl bg-foreground/[0.03] px-2.5 py-2 text-[12px] tabular">
+                          <span className="text-foreground/70">Lifetime tax (today&apos;s dollars)</span>
+                          <span className="text-right">
+                            {moneyCompact(life.lifetimeTaxReal)}
+                            {!sel && diff(life.lifetimeTaxReal, base.lifetimeTaxReal, true)}
+                          </span>
+                          <span className="text-foreground/70">Your family keeps (today&apos;s dollars)</span>
+                          <span className="text-right font-semibold">
+                            {moneyCompact(life.endingEstateAfterTaxReal)}
+                            {!sel && diff(life.endingEstateAfterTaxReal, base.endingEstateAfterTaxReal)}
+                          </span>
+                        </div>
+                      </button>
+                    );
+                  })}
+                </div>
+                {!sChosen && (
+                  <NotChosen className="mt-2" assumed={sLabel(sCur).toLowerCase()} onChoose={() => updateHousehold({ surplusTo: sCur })} />
+                )}
+              </div>
+            )}
+
+            <Info q="What these numbers mean" className="mt-3">
+              <p>
+                &ldquo;Your family keeps&rdquo; is everything left at the end of the forecast after the income tax still owed
+                on pre-tax money, in today&apos;s dollars. The forecast uses one steady return; real markets go up and
+                down, which is when a cash cushion matters most. Within each kind of account, the to-do list splits
+                amounts across your accounts in proportion to their balances, as an assumption: you can take it from any
+                mix of accounts of that kind.
+              </p>
+            </Info>
+          </div>
+        );
+      },
+    });
+  }
+
   steps.push({
     key: "fund",
     chapter: "conversion",
@@ -4322,7 +4537,7 @@ export function GuidedPlan({ onSeeDetails }: { onSeeDetails: () => void }) {
         });
       }
       if (voluntaryPretax > 0.5) items.push({ label: "Withdraw from pre-tax (IRA/401k)", amount: voluntaryPretax, why: "Taxed as ordinary income — but done now, in a low bracket, so less is forced out at higher rates later." });
-      if (w.taxable > 0.5) items.push({ label: "Spend from taxable accounts (cash first, then brokerage)", amount: w.taxable, why: "Cash is spent first (no tax); then brokerage, where only the gain is taxed at the lower capital-gains rate." });
+      if (w.taxable > 0.5) items.push({ label: `Spend from taxable accounts (${taxableOrderPhrase(taxableOrderFor(household, year))})`, amount: w.taxable, why: `${taxableOrderChosen(household, year) ? "The order you chose" : "The order assumed until you choose it (Your savings step)"}. Cash isn't taxed; selling brokerage taxes only the gain, at the capital-gains rate.` });
       if (w.roth > 0.5) items.push({ label: "Tap your Roth (tax-free)", amount: w.roth, why: "Used last — tax-free and never forced out, so it keeps compounding the longest." });
       const keep = (p: typeof orderCompare.conventional) =>
         Math.max(0, p.endingEstateAfterTax - p.endingBuckets.taxableGain * 0.15);

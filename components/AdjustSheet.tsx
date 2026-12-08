@@ -38,9 +38,9 @@ export function AdjustSheet({
   const { household, setAccounts } = useStore();
   const accounts = household.accounts;
   const [kind, setKind] = useState<"withdraw" | "deposit" | "transfer">(prefill?.kind ?? "withdraw");
-  const [accountId, setAccountId] = useState<string>(prefill?.accountId ?? accounts[0]?.id ?? "");
+  const [accountId, setAccountId] = useState<string>(prefill?.accountId ?? (prefill ? "" : accounts[0]?.id ?? ""));
   const [toAccountId, setToAccountId] = useState<string>(
-    prefill?.toAccountId ?? accounts.find((a) => bucketOf(a.kind) === "roth")?.id ?? "__newroth__",
+    prefill?.toAccountId ?? (prefill ? "" : accounts.find((a) => bucketOf(a.kind) === "roth")?.id ?? "__newroth__"),
   );
   const [amountText, setAmountText] = useState(prefill?.amount ? String(Math.round(prefill.amount)) : "");
   const [result, setResult] = useState<{ applied: number; summary: string; undo: Account[] } | null>(null);
@@ -58,7 +58,7 @@ export function AdjustSheet({
   );
 
   const apply = () => {
-    if (!from || amount <= 0) return;
+    if (!from || amount <= 0 || (kind === "transfer" && !toAccountId)) return;
     const snapshot = accounts.map((a) => ({ ...a, holdings: a.holdings ? a.holdings.map((h) => ({ ...h })) : undefined }));
     let next: Account[];
     let applied = 0;
@@ -149,6 +149,11 @@ export function AdjustSheet({
             <div className="mt-3">
               <span className="text-[12px] font-medium text-foreground/65">{kind === "deposit" ? "Into" : "From"}</span>
               <select className={`${INPUT} mt-1`} value={accountId} onChange={(e) => setAccountId(e.target.value)}>
+                {!accountId && (
+                  <option value="" disabled>
+                    Choose the account you used
+                  </option>
+                )}
                 {accounts.map((a) => (
                   <option key={a.id} value={a.id}>
                     {a.label} ({ACCOUNT_KIND_META[a.kind].label}) — {money(Math.round(a.balance))}
@@ -160,6 +165,11 @@ export function AdjustSheet({
               <div className="mt-2">
                 <span className="text-[12px] font-medium text-foreground/65">Into</span>
                 <select className={`${INPUT} mt-1`} value={toAccountId} onChange={(e) => setToAccountId(e.target.value)}>
+                  {!toAccountId && (
+                    <option value="" disabled>
+                      Choose the account it went into
+                    </option>
+                  )}
                   {accounts
                     .filter((a) => a.id !== accountId)
                     .map((a) => (
@@ -187,8 +197,8 @@ export function AdjustSheet({
             </div>
             <button
               onClick={apply}
-              disabled={!from || amount <= 0}
-              className={`press mt-4 w-full rounded-xl py-2.5 text-[14px] font-semibold ${from && amount > 0 ? "bg-primary text-background" : "bg-foreground/10 text-foreground/65"}`}
+              disabled={!from || amount <= 0 || (kind === "transfer" && !toAccountId)}
+              className={`press mt-4 w-full rounded-xl py-2.5 text-[14px] font-semibold ${from && amount > 0 && (kind !== "transfer" || toAccountId) ? "bg-primary text-background" : "bg-foreground/10 text-foreground/65"}`}
             >
               {kind === "withdraw" ? "Record the withdrawal" : kind === "deposit" ? "Record the deposit" : "Record the move"}
             </button>

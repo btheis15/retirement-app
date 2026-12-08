@@ -31,6 +31,8 @@ import {
   monthsWorkedInYear,
   otherIncomeForYear,
   pretaxOrderFor,
+  taxableOrderFor,
+  TaxableOrder,
 } from "./accounts";
 import { adjustedAnnualBenefit, earningsTestWithholding, ssChecksInYear } from "./socialSecurity";
 import { money } from "./format";
@@ -178,6 +180,10 @@ interface YearContext {
   // preserves the most-appreciated lots for the step-up at death — and the engine's
   // tax math must match the projection's cash-first draw order.
   cashTaxable: number;
+  /** Brokerage (non-cash taxable) balance, and the order the user chose (or the
+   *  assumption) for which of cash/brokerage a taxable withdrawal comes from. */
+  brokerageTaxable: number;
+  taxableOrder: TaxableOrder;
   brokerageGainFraction: number; // unrealized-gain share of a brokerage (non-cash) sale
   balances: { pretax: number; roth: number; taxable: number };
   state: StateCode;
@@ -191,6 +197,18 @@ interface YearContext {
  *  turns on the effective-marginal-rate finite difference — a 2nd tax pass we
  *  only need on the FINAL committed plan, not on the ~40 bisection probes per
  *  year, so the default skips it (a big Monte-Carlo speedup). */
+/** Dollars of a taxable draw that SELL brokerage (and so realize gain), under the
+ *  year's cash/brokerage order. Matches projection.ts drawFromBucket. */
+export function brokerageShareOfDraw(order: TaxableOrder, draw: number, cash: number, brokerage: number): number {
+  if (draw <= 0) return 0;
+  if (order === "brokerage") return Math.min(brokerage, draw) + Math.max(0, draw - brokerage - cash);
+  if (order === "split") {
+    const tot = cash + brokerage;
+    return tot > 0 ? (Math.min(draw, tot) * brokerage) / tot + Math.max(0, draw - tot) : draw;
+  }
+  return Math.max(0, draw - cash);
+}
+
 function evaluate(
   ctx: YearContext,
   draws: Draws,
@@ -204,7 +222,7 @@ function evaluate(
   // distributions are long-term gains too (forced on you yearly, taxable even when
   // reinvested); its SHORT-TERM cap-gain distributions are ordinary income instead.
   const longTermGains =
-    Math.max(0, draws.taxable - ctx.cashTaxable) * ctx.brokerageGainFraction + ctx.ltCapGainDistributions + extraLongTermGains;
+    brokerageShareOfDraw(ctx.taxableOrder, draws.taxable, ctx.cashTaxable, ctx.brokerageTaxable) * ctx.brokerageGainFraction + ctx.ltCapGainDistributions + extraLongTermGains;
   const tax = computeTaxes({
     otherOrdinaryIncome: ctx.pension,
     wages: ctx.wages,
@@ -652,6 +670,7 @@ export function planYear(household: Household, params: PlanParams): YearPlan {
   const brokerageBal = brokerageAccts.reduce((s, a) => s + a.balance, 0);
   const brokerageGain = brokerageAccts.reduce((s, a) => s + Math.max(0, a.balance - (a.costBasis ?? a.balance)), 0);
   const brokerageGainFraction = brokerageBal > 0 ? Math.min(1, brokerageGain / brokerageBal) : 0;
+  const taxableOrder = taxableOrderFor(household, year);
 
   const ctx: YearContext = {
     year,
@@ -669,6 +688,8 @@ export function planYear(household: Household, params: PlanParams): YearPlan {
     taxExemptInterest: household.taxExemptInterestAnnual ?? 0,
     num65Plus,
     cashTaxable,
+    brokerageTaxable: brokerageBal,
+    taxableOrder,
     brokerageGainFraction,
     balances,
     state: household.state ?? "IL",
@@ -1075,7 +1096,7 @@ export function planYear(household: Household, params: PlanParams): YearPlan {
       taxableInterest: household.taxableInterestAnnual ?? 0,
       taxExemptInterest: household.taxExemptInterestAnnual ?? 0,
       saleGains:
-        Math.max(0, draws.taxable - cashTaxable) * brokerageGainFraction +
+        brokerageShareOfDraw(taxableOrder, draws.taxable, cashTaxable, brokerageBal) * brokerageGainFraction +
         (conversionFunding?.byAccount.reduce((t, x) => t + x.gain, 0) ?? 0),
       pretaxWithdrawals: draws.pretax,
       conversion,

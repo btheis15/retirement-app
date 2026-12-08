@@ -7,7 +7,7 @@
  * decides. This is the one list of those decisions (the Plan tab's "Decisions
  * you haven't made yet" card and the walkthrough's finale read it).
  */
-import { Household, bucketOf, pretaxOrderChosen, pretaxOrderFor } from "./accounts";
+import { Household, bucketOf, pretaxOrderChosen, pretaxOrderFor, taxableOrderChosen, taxableOrderFor, taxableOrderPhrase, SURPLUS_TO_UNCHOSEN } from "./accounts";
 import { PlannerSettings, isDecided, taxSourceChosenFor, conversionPickFor, taxPlanFor } from "./defaults";
 import { GOAL_META, planGist } from "./goals";
 import { TAX_SOURCE_META } from "./conversionTaxText";
@@ -119,6 +119,15 @@ export function decisionList(household: Household, settings: PlannerSettings, ye
       o === "split" ? "Both, in proportion to the balances" : `${name(o)}'s first`,
       "pretaxorder",
     );
+  }
+  const has = (pred: (a: Household["accounts"][number]) => boolean) => household.accounts.some((a) => a.balance > 0.5 && pred(a));
+  if (has((a) => a.kind === "cash") && has((a) => bucketOf(a.kind) === "taxable" && a.kind !== "cash")) {
+    const t = taxableOrderPhrase(taxableOrderFor(household, year));
+    add(`taxableOrder:${year}`, `Cash or brokerage first in ${year}`, taxableOrderChosen(household, year), t.charAt(0).toUpperCase() + t.slice(1), "savingsorder");
+  }
+  if (has((a) => bucketOf(a.kind) === "pretax")) {
+    const to = household.surplusTo ?? SURPLUS_TO_UNCHOSEN;
+    add("surplusTo", "Where leftover RMD money goes", household.surplusTo != null, to === "brokerage" ? "Invested in the brokerage" : "Kept in cash/savings", "savingsorder");
   }
   return out;
 }

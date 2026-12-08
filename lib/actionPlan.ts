@@ -10,7 +10,7 @@
  * ⚠️ Educational estimates only — not tax advice.
  */
 
-import { Household } from "./accounts";
+import { Household, taxableOrderFor, taxableOrderPhrase } from "./accounts";
 import { ProjectionResult, ProjectionRow } from "./projection";
 import { rmdStartAge } from "./tax/constants";
 import { money } from "./format";
@@ -93,7 +93,7 @@ function actionsForRow(household: Household, row: ProjectionRow, isCurrentYear: 
     });
   }
   if (row.fromTaxable > 0.5) {
-    actions.push({ kind: "taxable", amount: row.fromTaxable, text: `Draw ${money(row.fromTaxable)} from taxable savings (cash first, then brokerage)` });
+    actions.push({ kind: "taxable", amount: row.fromTaxable, text: `Draw ${money(row.fromTaxable)} from taxable savings (${taxableOrderPhrase(taxableOrderFor(household, row.year))})` });
   }
   if (row.fromRoth > 0.5) {
     actions.push({ kind: "roth", amount: row.fromRoth, text: `Tap ${money(row.fromRoth)} from Roth (tax-free)` });

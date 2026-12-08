@@ -220,11 +220,66 @@ export function pretaxOrderChosen(h: Pick<Household, "pretaxOrder">, year: numbe
   return h.pretaxOrder?.byYear?.[String(year)] != null;
 }
 
+/** Which taxable savings a withdrawal comes out of first. "cash": cash/savings
+ *  first (no gain realized), then brokerage. "brokerage": sell brokerage first
+ *  (realizes gain, keeps the cash cushion). "split": both, in proportion to their
+ *  balances. */
+export type TaxableOrder = "cash" | "brokerage" | "split";
+
+export interface TaxableOrderChoice {
+  byYear?: Record<string, TaxableOrder>;
+  future?: TaxableOrder;
+  futureSame?: boolean;
+}
+
+/** What the numbers assume until the user chooses (an assumption, not advice). */
+export const TAXABLE_ORDER_UNCHOSEN: TaxableOrder = "cash";
+
+export function taxableOrderFor(h: Pick<Household, "taxableOrder">, year: number): TaxableOrder {
+  return h.taxableOrder?.byYear?.[String(year)] ?? h.taxableOrder?.future ?? TAXABLE_ORDER_UNCHOSEN;
+}
+
+export function taxableOrderChosen(h: Pick<Household, "taxableOrder">, year: number): boolean {
+  return h.taxableOrder?.byYear?.[String(year)] != null;
+}
+
+/** Where after-tax money left over from an RMD (beyond spending) goes. */
+export type SurplusTo = "brokerage" | "cash";
+export const SURPLUS_TO_UNCHOSEN: SurplusTo = "brokerage";
+
+/** Plain words for an order, e.g. "cash first, then brokerage". */
+export function taxableOrderPhrase(order: TaxableOrder): string {
+  return order === "cash"
+    ? "cash first, then brokerage"
+    : order === "brokerage"
+      ? "brokerage first, then cash"
+      : "cash and brokerage in proportion to their balances";
+}
+
+/** Split a taxable draw into its cash and brokerage parts under `order`. */
+export function splitTaxableDraw(order: TaxableOrder, amount: number, cash: number, brokerage: number): { cash: number; brokerage: number } {
+  const amt = Math.max(0, Math.min(amount, cash + brokerage));
+  if (order === "cash") {
+    const c = Math.min(cash, amt);
+    return { cash: c, brokerage: amt - c };
+  }
+  if (order === "brokerage") {
+    const b = Math.min(brokerage, amt);
+    return { cash: amt - b, brokerage: b };
+  }
+  const tot = cash + brokerage;
+  return tot > 0 ? { cash: (amt * cash) / tot, brokerage: (amt * brokerage) / tot } : { cash: 0, brokerage: 0 };
+}
+
 export interface Household {
   self: Person;
   spouse: Person;
   /** Whose pre-tax accounts go first (couples) — see PretaxOrder. */
   pretaxOrder?: PretaxOrderChoice;
+  /** Cash or brokerage first for taxable withdrawals — see TaxableOrder. */
+  taxableOrder?: TaxableOrderChoice;
+  /** Where leftover RMD money goes; undefined = not chosen (assumes brokerage). */
+  surplusTo?: SurplusTo;
   /** Combined annual pension / annuity income (fully taxable ordinary). */
   pensionAnnual: number;
   /** Desired annual after-tax spending (today's dollars). */

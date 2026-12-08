@@ -10,7 +10,7 @@
  */
 
 import { ReactNode } from "react";
-import { Household } from "@/lib/accounts";
+import { Household, taxableOrderFor, taxableOrderPhrase } from "@/lib/accounts";
 import { PlannerSettings, taxPlanFor, taxSourceChosenFor } from "@/lib/defaults";
 import { MonteCarloResult } from "@/lib/monteCarlo";
 import { ReportData } from "@/lib/report";
@@ -210,7 +210,7 @@ export function ClientReport({
       ? `Each year we take any required withdrawal first, then deliberately pull pre-tax (IRA/401k) dollars up to the top of the ${percent(settings.bracketTarget, 0)} bracket. Those dollars are taxed at today's low rates instead of being forced out later — on top of Social Security — at higher ones. Your brokerage covers the rest, and tax-free Roth is spent last.`
       : settings.strategy === "proportional"
         ? "Each year we take any required withdrawal first, then draw from every account in proportion to its size. It keeps taxable income steady and predictable from year to year."
-        : `Each year we take any required withdrawal first, then spend from taxable savings (cash first, then brokerage). Cash isn't taxed, and selling investments taxes only the gain, at the lower capital-gains rate — so your taxable income stays low${conversion > 0.5 ? ", which leaves room to convert pre-tax money to Roth at a low rate" : ""}. Pre-tax comes next, and tax-free Roth is saved for last because it is never forced out and keeps compounding tax-free.`;
+        : `Each year we take any required withdrawal first, then spend from taxable savings (${taxableOrderPhrase(taxableOrderFor(household, new Date().getFullYear()))}). Cash isn't taxed, and selling investments taxes only the gain, at the lower capital-gains rate — so your taxable income stays low${conversion > 0.5 ? ", which leaves room to convert pre-tax money to Roth at a low rate" : ""}. Pre-tax comes next, and tax-free Roth is saved for last because it is never forced out and keeps compounding tax-free.`;
 
   /** One-line "why" per to-do, tied to this household's numbers. */
   const whyFor = (kind: string): string => {

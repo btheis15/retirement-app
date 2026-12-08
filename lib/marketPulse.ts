@@ -106,8 +106,10 @@ export interface NoticeContext {
   conversion: number;
   /** This year's planned savings draw (all buckets). */
   totalDraw: number;
-  /** Cash/savings balance available (the cash-first tranche). */
+  /** Cash/savings balance available. */
   cashBalance: number;
+  /** This year's taxable order is cash first (chosen or assumed). */
+  cashFirst?: boolean;
   /** Guyton-Klinger dynamic spending enabled. */
   guardrails: boolean;
   /** The next dollar of long-term gains would be taxed at 0% this year. */
@@ -141,13 +143,13 @@ export function marketNotices(pulse: MarketPulse, ctx: NoticeContext): MarketNot
         `planned more valuable, not less.)`,
     });
   }
-  if (dd <= DOWN_MODERATE && ctx.totalDraw > 0.5 && ctx.cashBalance > 0.5) {
+  if (dd <= DOWN_MODERATE && ctx.totalDraw > 0.5 && ctx.cashBalance > 0.5 && ctx.cashFirst !== false) {
     out.push({
       icon: "🛡️",
       tone: "info",
       title: "Down market: your withdrawals already sell cash first",
       body:
-        `The plan drains cash/savings before touching investments, so this year's spending doesn't force you to sell ` +
+        `Your withdrawals take cash/savings before touching investments, so this year's spending doesn't force you to sell ` +
         `holdings while they're ${ddPct}% below the high — that's the main defense against locking in losses early in ` +
         `retirement (sequence-of-returns risk).`,
     });

@@ -12,7 +12,7 @@
  * ⚠️ Educational estimates only — not tax advice.
  */
 
-import { Account, Household, bucketOf, pretaxOrderChosen, pretaxOrderFor } from "./accounts";
+import { Account, Household, bucketOf, pretaxOrderChosen, pretaxOrderFor, splitTaxableDraw, taxableOrderChosen, taxableOrderFor, taxableOrderPhrase } from "./accounts";
 import { YearPlan, pretaxTakes } from "./optimizer";
 import { money } from "./format";
 import { TAX_SOURCE_META, conversionSteps } from "./conversionTaxText";
@@ -141,11 +141,16 @@ export function buildChecklist(
     });
   }
 
-  // 3) Taxable: spend cash first (no tax), then sell brokerage.
+  // 3) Taxable: cash and brokerage in the order the user chose for the year
+  // (cash first until they choose).
   const taxableDraw = plan.withdrawals.taxable;
   if (taxableDraw > 100) {
     const cashTotal = cash.reduce((s, a) => s + a.balance, 0);
-    const fromCash = Math.min(taxableDraw, cashTotal);
+    const brkTotal = brokerage.reduce((s, a) => s + a.balance, 0);
+    const tOrder = taxableOrderFor(household, plan.year);
+    const tChosen = taxableOrderChosen(household, plan.year);
+    const tParts = splitTaxableDraw(tOrder, taxableDraw, cashTotal, brkTotal);
+    const fromCash = tParts.cash;
     const fromBrokerage = taxableDraw - fromCash;
     const parts: string[] = [];
     if (fromCash > 100) parts.push(`${money(Math.round(fromCash))} from ${cash.length === 1 ? acctName(household, cash[0]) : "cash/savings"} (no tax)`);
@@ -161,11 +166,18 @@ export function buildChecklist(
         } (only the gain is taxed)`,
       );
     }
+    if (tOrder === "brokerage") parts.reverse();
     items.push({
       kind: "sell",
       amount: taxableDraw,
       title: `Cover ${money(taxableDraw)} from taxable savings`,
-      detail: parts.length ? `${parts.join(", then ")}.` : undefined,
+      detail:
+        (parts.length ? `${parts.join(tOrder === "split" ? ", and " : ", then ")}. ` : "") +
+        (cashTotal > 0.5 && brkTotal > 0.5
+          ? tChosen
+            ? `Order: ${taxableOrderPhrase(tOrder)}, as you chose for ${plan.year}.`
+            : `You haven't chosen cash or brokerage first for ${plan.year}; until you do, this assumes ${taxableOrderPhrase(tOrder)}. Choose in the walkthrough (Conversion & taxes → cash or brokerage first).`
+          : ""),
     });
   }
 
