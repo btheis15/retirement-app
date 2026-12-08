@@ -40,7 +40,7 @@ import { returnModel } from "@/lib/returns";
 import { buildReturnOptions, matchReturnChoice, describeMix } from "@/lib/returnOptions";
 import { ReturnMethodInfo } from "@/components/ReturnMethodInfo";
 import { YearField } from "@/components/inputs";
-import { conversionPickFor, convertFromSettings, decide, isDecided, GoalId, survivorFromSettings, SPEND_MAX, taxFutureSame, taxSourceChosenFor, taxPlanFor, taxPlanParams, ConversionTaxPlan } from "@/lib/defaults";
+import { conversionPickFor, convertFromSettings, decide, isDecided, GoalId, survivorFromSettings, SPEND_MAX, taxFutureSame, taxSourceChosenFor, taxPlanFor, taxPlanParams, ConversionTaxPlan, taxPaymentFor, TaxPaymentMethod, progressFor, SURVIVOR_SPENDING_FACTOR } from "@/lib/defaults";
 import { adjustedAnnualBenefit, fullRetirementAge, earningsTestWithholding, ssChecksInYear, ssFirstCheckMonth } from "@/lib/socialSecurity";
 import { useMarketPulse } from "@/components/MarketCheck";
 import { rmdStartAge } from "@/lib/tax/constants";
@@ -84,6 +84,7 @@ const STEP_CHAPTER: Record<string, ChapterId> = {
   convtax: "conversion",
   pretaxorder: "conversion",
   savingsorder: "conversion",
+  taxpay: "conversion",
   roll: "markets",
 };
 
@@ -1372,6 +1373,38 @@ export function GuidedPlan({ onSeeDetails }: { onSeeDetails: () => void }) {
                 </div>
               ) : (
                 <div className="mt-4">
+                  {/* Retirement accounts belong to one person (RMDs and Roth
+                      conversions are per person), so a couple enters each
+                      person's total; brokerage and cash can be joint. */}
+                  {(b.kind === "traditional_ira" || b.kind === "roth_ira") && household.spouse.birthYear > 1900 ? (
+                    <div className="space-y-3">
+                      {(["self", "spouse"] as const).map((w) => {
+                        const id = w === "self" ? b.id : `${b.id}-spouse`;
+                        const ac = household.accounts.find((x) => x.id === id);
+                        const who = household[w].label || (w === "self" ? "You" : "Your spouse");
+                        return (
+                          <div key={w}>
+                            <div className="mb-1 text-[12.5px] font-semibold text-foreground/75">In {who === "You" ? "your" : `${who}'s`} name</div>
+                            <BucketInput
+                              ariaLabel={`${b.q} (${who})`}
+                              value={ac?.balance ?? 0}
+                              onCommit={(n) => {
+                                if (n <= 0) {
+                                  if (ac) removeAccount(id);
+                                  return;
+                                }
+                                upsertAccount({ id, label: b.label, kind: b.kind, owner: w, balance: n });
+                              }}
+                            />
+                          </div>
+                        );
+                      })}
+                      <p className="text-[12px] leading-snug text-foreground/65">
+                        Each of these accounts belongs to one person: required withdrawals and Roth conversions are
+                        figured per person, from their own accounts.
+                      </p>
+                    </div>
+                  ) : (
                   <BucketInput
                     ariaLabel={b.q}
                     value={acct?.balance ?? 0}
@@ -1390,6 +1423,7 @@ export function GuidedPlan({ onSeeDetails }: { onSeeDetails: () => void }) {
                       });
                     }}
                   />
+                  )}
                   {b.gains && acct && acct.balance > 0 && (
                     <div className="mt-3 rounded-xl border border-border bg-background/40 p-3">
                       <div className="text-[12px] font-medium text-foreground/70">Roughly how much of that is profit (gains)?</div>
@@ -1590,6 +1624,33 @@ export function GuidedPlan({ onSeeDetails }: { onSeeDetails: () => void }) {
                 are simply years with a paycheck.
               </p>
             </div>
+
+            {/* State of residence — state income tax. */}
+            <div className="mt-5 rounded-2xl border border-border p-3">
+              <div className="text-[14px] font-semibold">Which state do you live in?</div>
+              <div className="mt-2 grid grid-cols-2 gap-2">
+                {([
+                  ["IL", "Illinois", "Its 4.95% tax is counted. Illinois doesn't tax IRA/401(k) withdrawals, conversions, pensions or Social Security, only investment income."],
+                  ["none", "Another state", "This app only models Illinois, so no state tax is counted. If your state taxes retirement income, your real tax is higher than shown."],
+                ] as const).map(([code, name, what]) => {
+                  const sel = household.state != null && household.state === code;
+                  return (
+                    <button
+                      key={code}
+                      onClick={() => updateHousehold({ state: code })}
+                      aria-pressed={sel}
+                      className={`press rounded-xl border p-2.5 text-left ${sel ? "border-primary bg-primary/10" : "border-border"}`}
+                    >
+                      <div className={`text-[13.5px] font-semibold ${sel ? "text-primary" : ""}`}>{name}</div>
+                      <div className="mt-0.5 text-[11px] leading-snug text-foreground/65">{what}</div>
+                    </button>
+                  );
+                })}
+              </div>
+              {household.state == null && (
+                <NotChosen assumed="Illinois (its tax is counted)" onChoose={() => updateHousehold({ state: "IL" })} />
+              )}
+            </div>
           </div>
         );
       },
@@ -1675,21 +1736,61 @@ export function GuidedPlan({ onSeeDetails }: { onSeeDetails: () => void }) {
                     ))}
                   </span>
                 </div>
-                {settings.survivorModel && (
-                  <div className="mt-3">
-                    <div className="mb-1 text-[12px] text-foreground/65">First passing around age</div>
-                    <div className="grid grid-cols-5 gap-2 text-[13px]">
-                      {[80, 85, 88, 90, 92].map((a) => (
-                        <button key={a} onClick={() => updateSettings({ firstDeathAge: a, ...decide(settings, "survivor") })} className={btn(settings.firstDeathAge === a)}>
-                          {a}
-                        </button>
-                      ))}
-                    </div>
-                  </div>
-                )}
+                {settings.survivorModel && (() => {
+                  const olderWho: "self" | "spouse" = household.self.birthYear <= household.spouse.birthYear ? "self" : "spouse";
+                  const firstWho = settings.firstToDie ?? olderWho;
+                  const nm = (w: "self" | "spouse") => household[w].label || (w === "self" ? "You" : "Your spouse");
+                  const other = firstWho === "self" ? "spouse" : "self";
+                  const deathYear = household[firstWho].birthYear + settings.firstDeathAge;
+                  const factor = settings.survivorSpendingFactor ?? SURVIVOR_SPENDING_FACTOR;
+                  return (
+                    <>
+                      <div className="mt-3">
+                        <div className="mb-1 text-[12px] text-foreground/65">Who passes first, in the plan?</div>
+                        <div className="grid grid-cols-2 gap-2 text-[13px]">
+                          {(["self", "spouse"] as const).map((w) => (
+                            <button key={w} onClick={() => updateSettings({ firstToDie: w, ...decide(settings, "survivor") })} className={btn(firstWho === w)}>
+                              {nm(w)} (born {household[w].birthYear})
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+                      <div className="mt-3">
+                        <div className="mb-1 text-[12px] text-foreground/65">{nm(firstWho)}&apos;s age then</div>
+                        <div className="grid grid-cols-5 gap-2 text-[13px]">
+                          {[80, 85, 88, 90, 92].map((a) => (
+                            <button key={a} onClick={() => updateSettings({ firstDeathAge: a, ...decide(settings, "survivor") })} className={btn(settings.firstDeathAge === a)}>
+                              {a}
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+                      <div className="mt-3">
+                        <div className="mb-1 text-[12px] text-foreground/65">{nm(other)}&apos;s spending after that, compared with the two of you</div>
+                        <div className="grid grid-cols-5 gap-2 text-[13px]">
+                          {[0.6, 0.7, 0.8, 0.9, 1].map((f) => (
+                            <button key={f} onClick={() => updateSettings({ survivorSpendingFactor: f, ...decide(settings, "survivor") })} className={btn(Math.abs(factor - f) < 0.001)}>
+                              {Math.round(f * 100)}%
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+                      <p className="mt-2 text-[12px] leading-snug text-foreground/65">
+                        With these, the plan has {nm(firstWho)} passing in <strong>{deathYear}</strong>. From then on {nm(other)} files
+                        single, keeps the larger Social Security check, inherits {nm(firstWho) === "You" ? "your" : `${nm(firstWho)}'s`} accounts,
+                        and spends {Math.round(factor * 100)}% of what the two of you spend. Lower spending makes the money last longer;
+                        single brackets make each dollar of pre-tax income cost more tax.
+                      </p>
+                    </>
+                  );
+                })()}
                 {!isDecided(settings, "survivor") && (
                   <NotChosen
-                    assumed={settings.survivorModel ? `yes, first passing around ${settings.firstDeathAge}` : "no"}
+                    assumed={
+                      settings.survivorModel
+                        ? `yes: ${(household[settings.firstToDie ?? (household.self.birthYear <= household.spouse.birthYear ? "self" : "spouse")].label || "the older of you")} passes first, around ${settings.firstDeathAge}, and the survivor spends ${Math.round((settings.survivorSpendingFactor ?? SURVIVOR_SPENDING_FACTOR) * 100)}%`
+                        : "no"
+                    }
                     onChoose={() => updateSettings(decide(settings, "survivor"))}
                   />
                 )}
@@ -4495,6 +4596,88 @@ export function GuidedPlan({ onSeeDetails }: { onSeeDetails: () => void }) {
     });
   }
 
+  // ── How to pay the year's tax: withholding or estimated payments. The user's
+  // call each year; both are shown with what each means. ──
+  const taxItem = buildChecklist(household, plan, {
+    yearTaxTotal: plan.tax.totalTax,
+    taxSourceChosen: taxSourceChosenFor(settings, year),
+    ...progressFor(settings, year),
+  }).find((i) => i.kind === "tax" && (i.amount ?? 0) > 100);
+  if (taxItem && taxItem.withholdPct != null) {
+    steps.push({
+      key: "taxpay",
+      chapter: "conversion",
+      render: () => {
+        const chosen = taxPaymentFor(settings, year);
+        const pick = (m: TaxPaymentMethod) => updateSettings({ taxPayment: { ...Object.fromEntries(Object.entries(settings.taxPayment ?? {}).filter(([y]) => Number(y) >= year - 5)), [String(year)]: m } });
+        const est = taxItem.estimates!;
+        const opts: { m: TaxPaymentMethod; title: string; what: string; how: string }[] = [
+          {
+            m: "withhold",
+            title: "Withholding from your pre-tax withdrawals",
+            what: "The custodian sends part of each withdrawal to the IRS. The IRS counts withholding as paid evenly through the year, even if it happens in December, so there are no dates to track and no underpayment penalty for timing. Each withdrawal pays you that much less, so you take out a bit more to net the same spending.",
+            how: `Ask for ${taxItem.withholdPct}% federal withholding on your remaining pre-tax withdrawals this year.`,
+          },
+          {
+            m: "estimates",
+            title: "Quarterly estimated payments",
+            what: "You pay the IRS yourself on set dates (Form 1040-ES, or online at IRS Direct Pay). You keep the money until each date. A payment that's late or short can owe a small underpayment penalty.",
+            how:
+              est.due.length === 1
+                ? `Pay about ${money(est.each)} by ${est.due[0]}.`
+                : `Pay about ${money(est.each)} on each of: ${est.due.join(", ")}.`,
+          },
+        ];
+        return (
+          <div>
+            <h2 className="text-xl font-bold leading-snug">How do you want to pay {year}&apos;s tax?</h2>
+            <p className="mt-1 text-[13px] leading-relaxed text-foreground/65">
+              About <strong>{money(taxItem.amount ?? 0)}</strong> of tax is still to be paid for {year}. The amount is the
+              same either way; this is only how and when it reaches the IRS. This choice is for <strong>{year}</strong>.
+            </p>
+            <div className="mt-3 space-y-2.5">
+              {opts.map((o) => {
+                const sel = chosen === o.m;
+                return (
+                  <button
+                    key={o.m}
+                    onClick={() => pick(o.m)}
+                    aria-pressed={sel}
+                    className={`press block w-full rounded-2xl border p-3 text-left ${sel ? "border-primary bg-primary/[0.06] ring-1 ring-primary/40" : "border-border"}`}
+                  >
+                    <div className="flex items-start gap-2">
+                      <span className={`mt-0.5 inline-block h-4 w-4 shrink-0 rounded-full border-2 ${sel ? "border-primary bg-primary" : "border-foreground/30"}`} aria-hidden />
+                      <span className="text-[14px] font-semibold">{o.title}</span>
+                      {sel && (
+                        <span className="rounded-full bg-primary/15 px-2 py-0.5 text-[10px] font-semibold uppercase tracking-wide text-primary">Your {year} choice</span>
+                      )}
+                    </div>
+                    <p className="mt-1 text-[12px] leading-relaxed text-foreground/70">{o.what}</p>
+                    <p className="mt-1.5 rounded-xl bg-foreground/[0.03] px-2.5 py-1.5 text-[12px] font-medium">{o.how}</p>
+                  </button>
+                );
+              })}
+            </div>
+            {!chosen && (
+              <p className="mt-3 rounded-xl border border-accent/40 bg-accent/10 px-3 py-2 text-[12.5px] leading-relaxed text-foreground/80">
+                You haven&apos;t chosen for {year} yet. Your to-do list shows both ways until you pick one. Nothing is assumed
+                here: neither changes the forecast.
+              </p>
+            )}
+            <Info q="Safe harbor and late-year income" className="mt-3">
+              <p>
+                Either way, if what you&apos;ve paid during the year matches 100% of last year&apos;s total tax (110% if your
+                income was over $150,000), no underpayment penalty applies. If most of the income comes late in the year,
+                the &ldquo;annualized income&rdquo; method (Form 2210 Schedule AI) matches each payment to when the income
+                arrived.
+              </p>
+            </Info>
+          </div>
+        );
+      },
+    });
+  }
+
   steps.push({
     key: "fund",
     chapter: "conversion",
@@ -5139,7 +5322,7 @@ export function GuidedPlan({ onSeeDetails }: { onSeeDetails: () => void }) {
     key: "done",
     chapter: "review",
     render: () => {
-      const moves = buildChecklist(household, plan, { yearTaxTotal: plan.tax.totalTax })
+      const moves = buildChecklist(household, plan, { yearTaxTotal: plan.tax.totalTax, taxSourceChosen: taxSourceChosenFor(settings, year), taxPayment: taxPaymentFor(settings, year), ...progressFor(settings, year) })
         .filter((i) => i.kind !== "irmaa")
         .slice(0, 3);
       const pct = confidence ? confidence.successPct : null;

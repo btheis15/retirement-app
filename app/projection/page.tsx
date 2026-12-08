@@ -642,7 +642,7 @@ export default function ProjectionPage() {
         real={real}
         isCouple={!!household.spouse && household.spouse.birthYear > 1900}
         survivorModel={settings.survivorModel}
-        spendingFactor={SURVIVOR_SPENDING_FACTOR}
+        spendingFactor={settings.survivorSpendingFactor ?? SURVIVOR_SPENDING_FACTOR}
       />
 
       {/* What-if spending explorer — demoted and collapsed. Your SAFE number is the

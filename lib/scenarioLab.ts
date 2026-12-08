@@ -37,7 +37,7 @@ export interface LabAssumptions {
   inflationRate: number;
   endAge: number;
   convertUntilAge: number;
-  survivor: { firstDeathAge: number; spendingFactor: number } | null;
+  survivor: { firstDeathAge: number; spendingFactor: number; firstWho?: "self" | "spouse" } | null;
   heirTaxRate: number;
   spendingStrategy?: "constant" | "flatNominal" | "guardrails";
   /** Dividends/interest reinvested (default) or spent — must match the rest of the app. */

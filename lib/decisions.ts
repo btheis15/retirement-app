@@ -8,7 +8,7 @@
  * you haven't made yet" card and the walkthrough's finale read it).
  */
 import { Household, bucketOf, pretaxOrderChosen, pretaxOrderFor, taxableOrderChosen, taxableOrderFor, taxableOrderPhrase, SURPLUS_TO_UNCHOSEN } from "./accounts";
-import { PlannerSettings, isDecided, taxSourceChosenFor, conversionPickFor, taxPlanFor } from "./defaults";
+import { PlannerSettings, isDecided, taxSourceChosenFor, conversionPickFor, taxPlanFor, taxPaymentFor, SURVIVOR_SPENDING_FACTOR } from "./defaults";
 import { GOAL_META, planGist } from "./goals";
 import { TAX_SOURCE_META } from "./conversionTaxText";
 
@@ -60,7 +60,9 @@ export function decisionList(household: Household, settings: PlannerSettings, ye
       "survivor",
       "Planning for the surviving spouse's years",
       isDecided(settings, "survivor"),
-      settings.survivorModel ? `Yes — first death at ${settings.firstDeathAge}` : "No",
+      settings.survivorModel
+        ? `Yes: ${name(settings.firstToDie ?? (household.self.birthYear <= household.spouse.birthYear ? "self" : "spouse"))} passes first at ${settings.firstDeathAge}; the survivor spends ${Math.round((settings.survivorSpendingFactor ?? SURVIVOR_SPENDING_FACTOR) * 100)}%`
+        : "No",
       "longevity",
     );
   if (household.self.socialSecurityAnnual > 0 || (spouseReal && household.spouse.socialSecurityAnnual > 0))
@@ -127,8 +129,11 @@ export function decisionList(household: Household, settings: PlannerSettings, ye
   }
   if (has((a) => bucketOf(a.kind) === "pretax")) {
     const to = household.surplusTo ?? SURPLUS_TO_UNCHOSEN;
+    const tp = taxPaymentFor(settings, year);
+    add(`taxPayment:${year}`, `How you pay ${year}'s tax`, tp != null, tp === "withhold" ? "Withholding" : tp === "estimates" ? "Estimated payments" : "nothing (your to-do shows both ways)", "taxpay");
     add("surplusTo", "Where leftover RMD money goes", household.surplusTo != null, to === "brokerage" ? "Invested in the brokerage" : "Kept in cash/savings", "savingsorder");
   }
+  add("state", "Your state (for state income tax)", household.state != null, household.state === "none" ? "Another state (no state tax counted)" : "Illinois", "aboutyou");
   return out;
 }
 

@@ -57,7 +57,7 @@ export interface PlanInputs {
   endAge: number;
   convertUntilAge: number;
   /** Survivor (widow's-penalty) assumption, or null to disable. */
-  survivor?: { firstDeathAge: number; spendingFactor: number } | null;
+  survivor?: { firstDeathAge: number; spendingFactor: number; firstWho?: "self" | "spouse" } | null;
   /** Heir's assumed marginal rate on inherited pre-tax (10-year rule). Default 0.24. */
   heirTaxRate?: number;
   /** Dividends/interest reinvested (default) or spent — passed through to the engine. */

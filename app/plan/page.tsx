@@ -37,7 +37,7 @@ import {
   ssFirstCheckMonth,
 } from "@/lib/socialSecurity";
 import { ageInYear, bucketOf, Household, wageForYear, monthsWorkedInYear, taxableOrderFor } from "@/lib/accounts";
-import { conversionPickFor, convertFromSettings, GoalId, PlannerSettings, progressFor, survivorFromSettings, taxFutureSame, taxPlanFor, taxSourceChosenFor, YearDecision } from "@/lib/defaults";
+import { conversionPickFor, convertFromSettings, GoalId, PlannerSettings, progressFor, survivorFromSettings, taxFutureSame, taxPlanFor, taxSourceChosenFor, taxPaymentFor, YearDecision } from "@/lib/defaults";
 import { MonteCarloResult } from "@/lib/monteCarlo";
 import { computeMonteCarlo } from "@/lib/mcClient";
 import { returnModel } from "@/lib/returns";
@@ -326,7 +326,7 @@ export default function PlanPage() {
   // couple's two RMDs get their own "Mark done" records. ----
   const rmdCount = planConv.rmdDetails.filter((d) => d.amount > 0.5).length;
   let rmdSeen = 0;
-  const todoItems = buildChecklist(household, planConv, { yearTaxTotal, taxSourceChosen: taxSourceChosenFor(settings, year), ...progressFor(settings, year) })
+  const todoItems = buildChecklist(household, planConv, { yearTaxTotal, taxSourceChosen: taxSourceChosenFor(settings, year), taxPayment: taxPaymentFor(settings, year), ...progressFor(settings, year) })
     .filter((i) => i.kind !== "irmaa") // Medicare has its own card under "Why"
     .map((i) => {
       const step = doneStepOf(i.kind);

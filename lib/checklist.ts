@@ -26,6 +26,11 @@ export interface ChecklistItem {
   detail?: string;
   amount?: number;
   deadline?: string;
+  /** Tax item only: the withholding % that would cover what's left (undefined
+   *  when the pre-tax withdrawals still to come are too small), and the
+   *  estimated-payment dates and amount each. */
+  withholdPct?: number;
+  estimates?: { due: string[]; each: number };
 }
 
 const acctName = (household: Household, a: Account) => {
@@ -57,6 +62,9 @@ export function buildChecklist(
     /** Whether the user chose how to pay the conversion tax for this year
      *  (false → the steps say they're using a carried-over/default choice). */
     taxSourceChosen?: boolean;
+    /** How the user chose to pay this year's tax; undefined = not chosen (both
+     *  ways are shown, neither preferred). */
+    taxPayment?: "withhold" | "estimates";
     /** Today (defaults to the real date) — the tax step only lists IRS dates still ahead. */
     now?: Date;
     /** The month the user says it is (1–12); unset → `now`'s month. */
@@ -274,10 +282,23 @@ export function buildChecklist(
         ? ` You aren't expected to have paid on income before you had it: if ${plan.conversion > 100 ? "the conversion or other income" : "most of the income"} came later in the year, the "annualized income" method (Form 2210 Schedule AI, done by your tax software or CPA) matches each payment to when the income arrived, and tax withheld from an IRA withdrawal — even in December — counts as paid evenly all year.`
         : "";
     const safe = " Safe harbor: match 100% of last year's total tax (110% if income was over $150k) and no penalty applies regardless.";
+    const canWithhold = pct <= 90;
+    const method = opts.taxPayment;
+    const withholdTxt = `have the custodian withhold ${pct}% on your remaining pre-tax withdrawals (the IRS treats withholding as paid evenly through the year, so no dates to track; each withdrawal pays you that much less)`;
+    const estTxt = `${estimates} (you keep the money until each date; a late or short payment can owe a small penalty)`;
+    const howTo = !canWithhold
+      ? `${method === "withhold" ? "You chose withholding, but your" : "Your"} pre-tax withdrawals still to come are too small to carry it by withholding, so: ${estimates}.`
+      : method === "withhold"
+        ? `How you chose to pay: ${withholdTxt}.`
+        : method === "estimates"
+          ? `How you chose to pay: ${estTxt}.`
+          : `You haven't chosen how to pay it for ${calYear}. Either way works: ${withholdTxt}; or ${estTxt}. Choose in the walkthrough (Conversion & taxes → paying the year's tax).`;
     items.push({
       kind: "tax",
       amount: still,
-      deadline: pct <= 90 ? "with each withdrawal" : dueDates.map(fmtDue).join(" · "),
+      deadline: canWithhold && method === "withhold" ? "with each withdrawal" : dueDates.map(fmtDue).join(" · "),
+      withholdPct: canWithhold ? pct : undefined,
+      estimates: { due: dueDates.map(fmtDue), each: Math.round(each) },
       title:
         paid > 0
           ? `Set aside ${money(still)} more for tax${asOfMonth > 1 ? ` from ${monthName} on` : ""}`
@@ -285,9 +306,7 @@ export function buildChecklist(
       detail:
         breakdown +
         paidNote +
-        (pct <= 90
-          ? `Easiest: have the custodian withhold ${pct}% on your remaining pre-tax withdrawals (the IRS treats withholding as paid on time all year). Or ${estimates}.`
-          : `${estimates.charAt(0).toUpperCase()}${estimates.slice(1)}.`) +
+        howTo +
         late +
         safe,
     });

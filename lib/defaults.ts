@@ -24,7 +24,7 @@ export function emptyHousehold(): Household {
     pensionAnnual: 0,
     annualSpending: 120_000,
     brokerageDividendsAnnual: 0,
-    state: "IL",
+    // state is left unset: the user picks it (the numbers assume Illinois until then).
     retirementYear: defaultRetirementYear(thisYear - 63),
     accounts: [],
   };
@@ -71,8 +71,12 @@ export interface PlannerSettings {
   yearDecisions?: Record<string, YearDecision>;
   /** Model the surviving-spouse years (widow's penalty). On by default. */
   survivorModel: boolean;
-  /** Age of the OLDER spouse at the (assumed) first death. */
+  /** Age of the spouse who passes first, at the (assumed) first death. */
   firstDeathAge: number;
+  /** Who passes first in the plan; unset = the older spouse (an assumption). */
+  firstToDie?: "self" | "spouse";
+  /** The survivor's spending as a share of the couple's; unset = 80% (assumption). */
+  survivorSpendingFactor?: number;
   /** Show all future figures in today's (inflation-adjusted) dollars instead of
    *  nominal future dollars. Advanced display option; default nominal. */
   realDollars: boolean;
@@ -133,6 +137,9 @@ export interface PlannerSettings {
    *  assumed value that every view labels as "not chosen yet" (lib/decisions).
    *  Year-scoped decisions use ids like "conversion:2026". */
   decided?: Record<string, number>;
+  /** How the user pays each year's tax (by calendar year): withholding from
+   *  pre-tax withdrawals, or quarterly estimated payments. Unset = not chosen. */
+  taxPayment?: Record<string, TaxPaymentMethod>;
   /** When the walkthrough was finished, per data mode. Once set for the active
    *  mode, the app opens on the Plan tab and the Setup tab shows a summary of
    *  answers instead of restarting the questions. Optional so old saves load. */
@@ -187,6 +194,12 @@ export function progressFor(s: PlannerSettings, year: number = new Date().getFul
   return s.yearProgress?.year === year ? s.yearProgress : { year };
 }
 
+export type TaxPaymentMethod = "withhold" | "estimates";
+
+export function taxPaymentFor(s: PlannerSettings, year: number): TaxPaymentMethod | undefined {
+  return s.taxPayment?.[String(year)];
+}
+
 /** Whether the forecast reuses each year's choice for the years after it. */
 export function taxFutureSame(s: PlannerSettings): boolean {
   return s.conversionTaxFutureSame !== false;
@@ -236,8 +249,10 @@ export function convertFromSettings(
 export const SURVIVOR_SPENDING_FACTOR = 0.8;
 
 /** Build the projection's `survivor` assumption from settings (null = off). */
-export function survivorFromSettings(s: PlannerSettings): { firstDeathAge: number; spendingFactor: number } | null {
-  return s.survivorModel ? { firstDeathAge: s.firstDeathAge, spendingFactor: SURVIVOR_SPENDING_FACTOR } : null;
+export function survivorFromSettings(s: PlannerSettings): { firstDeathAge: number; spendingFactor: number; firstWho?: "self" | "spouse" } | null {
+  return s.survivorModel
+    ? { firstDeathAge: s.firstDeathAge, spendingFactor: s.survivorSpendingFactor ?? SURVIVOR_SPENDING_FACTOR, firstWho: s.firstToDie }
+    : null;
 }
 
 /** Whether the user has made decision `id` (see PlannerSettings.decided). */

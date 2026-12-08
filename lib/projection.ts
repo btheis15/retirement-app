@@ -37,12 +37,12 @@ export interface ProjectionAssumptions {
     yearAmount?: { year: number; amount: number } | null;
   } | null;
   /**
-   * Model the surviving-spouse years (widow's penalty). After the OLDER spouse
-   * reaches `firstDeathAge`, the survivor files SINGLE (half-width brackets),
+   * Model the surviving-spouse years (widow's penalty). After the spouse who
+   * passes first (`firstWho`, else the older) reaches `firstDeathAge`, the survivor files SINGLE (half-width brackets),
    * keeps only the larger Social Security check, inherits the pre-tax (RMDs
    * continue on their age), and spends `spendingFactor`× the couple's amount.
    */
-  survivor?: { firstDeathAge: number; spendingFactor: number } | null;
+  survivor?: { firstDeathAge: number; spendingFactor: number; firstWho?: "self" | "spouse" } | null;
   /** Monte Carlo: per-year nominal return (yearIndex from start). Overrides the
    *  flat returnRate for growth when present. */
   returnFor?: ((yearIndex: number) => number) | null;
@@ -443,10 +443,12 @@ export function projectLifetime(household: Household, assumptions: ProjectionRes
     }
   }
 
-  // Survivor (widow's-penalty) setup: the OLDER spouse dies at firstDeathAge; the
-  // younger spouse survives, files single, keeps the larger SS, and inherits the
-  // pre-tax (RMDs then run on the survivor's age). Applied once, at the transition.
-  const olderWho = h.self.birthYear <= h.spouse.birthYear ? "self" : "spouse";
+  // Survivor (widow's-penalty) setup: the spouse the user says passes first (the
+  // older one until they choose) dies at firstDeathAge; the other survives, files
+  // single, keeps the larger SS, and inherits the pre-tax (RMDs then run on the
+  // survivor's age). Applied once, at the transition. (`olderWho` names the one
+  // who passes first.)
+  const olderWho = survivor?.firstWho ?? (h.self.birthYear <= h.spouse.birthYear ? "self" : "spouse");
   const survivorWho = olderWho === "self" ? "spouse" : "self";
   const firstDeathYear = survivor ? h[olderWho].birthYear + survivor.firstDeathAge : Infinity;
   let survivorApplied = false;
