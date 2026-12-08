@@ -12,9 +12,8 @@
  * ⚠️ Educational estimates only — not tax advice.
  */
 
-import { Account, Household, bucketOf } from "./accounts";
+import { Account, Household, bucketOf, pretaxOrderChosen, pretaxOrderFor, splitTaxableDraw, taxableOrderChosen, taxableOrderFor, taxableOrderPhrase } from "./accounts";
 import { YearPlan, pretaxTakes } from "./optimizer";
-import { rmdStartAge } from "./tax/constants";
 import { money } from "./format";
 import { TAX_SOURCE_META, conversionSteps } from "./conversionTaxText";
 
@@ -27,6 +26,11 @@ export interface ChecklistItem {
   detail?: string;
   amount?: number;
   deadline?: string;
+  /** Tax item only: the withholding % that would cover what's left (undefined
+   *  when the pre-tax withdrawals still to come are too small), and the
+   *  estimated-payment dates and amount each. */
+  withholdPct?: number;
+  estimates?: { due: string[]; each: number };
 }
 
 const acctName = (household: Household, a: Account) => {
@@ -58,6 +62,9 @@ export function buildChecklist(
     /** Whether the user chose how to pay the conversion tax for this year
      *  (false → the steps say they're using a carried-over/default choice). */
     taxSourceChosen?: boolean;
+    /** How the user chose to pay this year's tax; undefined = not chosen (both
+     *  ways are shown, neither preferred). */
+    taxPayment?: "withhold" | "estimates";
     /** Today (defaults to the real date) — the tax step only lists IRS dates still ahead. */
     now?: Date;
     /** The month the user says it is (1–12); unset → `now`'s month. */
@@ -98,32 +105,34 @@ export function buildChecklist(
   }
 
   // Pre-tax money beyond the RMDs (a voluntary withdrawal, then the conversion)
-  // comes from the same accounts the forecast uses: whoever's RMDs start first.
+  // comes from the same accounts the forecast uses: in the order the user chose.
   const less = (accts: Account[], takes: { account: Account; take: number }[]) =>
     accts.map((a) => ({ ...a, balance: a.balance - (takes.find((t) => t.account.id === a.id)?.take ?? 0) }));
   const afterRmd = less(
     accounts,
-    pretaxTakes(household, accounts, plan.rmd, plan.rmdDetails),
+    pretaxTakes(household, accounts, plan.rmd, plan.rmdDetails, plan.year),
   );
   const voluntaryPretax = Math.max(0, plan.withdrawals.pretax - plan.rmd);
-  const voluntaryTakes = pretaxTakes(household, afterRmd, voluntaryPretax);
+  const voluntaryTakes = pretaxTakes(household, afterRmd, voluntaryPretax, [], plan.year);
   const afterWithdraw = less(afterRmd, voluntaryTakes);
-  // Why those accounts: name whose RMDs start first.
+  // Why those accounts: the user's own choice for the year (or, until they
+  // make one, that it's split by balance and where to choose).
   const spouseIsReal = household.spouse.birthYear > 1900;
-  const rmdYear = (w: "self" | "spouse") => household[w].birthYear + rmdStartAge(household[w].birthYear);
   const nameOf = (w: "self" | "spouse") => (w === "spouse" ? household.spouse.label || "Your spouse" : household.self.label || "You");
   const owners = new Set(pretax.map((a) => (a.owner === "spouse" && spouseIsReal ? "spouse" : "self")));
+  const order = pretaxOrderFor(household, plan.year);
+  const orderChosen = pretaxOrderChosen(household, plan.year);
   const whyOrder = (takes: { account: Account; take: number }[]) => {
     if (!spouseIsReal || owners.size < 2) return "";
-    const first: "self" | "spouse" = rmdYear("self") <= rmdYear("spouse") ? "self" : "spouse";
-    const other = first === "self" ? "spouse" : "self";
+    if (order === "split")
+      return orderChosen
+        ? ` It comes from both of your pre-tax accounts in proportion to their balances, as you chose for ${plan.year}.`
+        : ` You haven't chosen whose pre-tax accounts go first for ${plan.year}, so for now it comes from both in proportion to their balances. Choose in the walkthrough (Conversion & taxes → whose accounts first).`;
+    const other = order === "self" ? "spouse" : "self";
     const usesOther = takes.some((t) => (t.account.owner === "spouse" ? "spouse" : "self") === other);
-    if (rmdYear(first) === rmdYear(other) && !usesOther) return "";
-    return ` It comes from ${nameOf(first)}'s accounts first because ${nameOf(first)}'s required withdrawals (RMDs) start in ${rmdYear(first)}${
-      rmdYear(first) < rmdYear(other) ? `, before ${nameOf(other)}'s in ${rmdYear(other)}` : ""
-    }: shrinking that balance lowers the forced withdrawals that come first, while ${nameOf(other)}'s keeps growing tax-deferred${
-      usesOther ? `. ${nameOf(first)}'s pre-tax money doesn't cover all of it, so the rest comes from ${nameOf(other)}'s` : ""
-    }.`;
+    return ` It comes from ${nameOf(order)}'s accounts first because ${
+      orderChosen ? `you chose that for ${plan.year}` : `that's your earlier choice (confirm or change it for ${plan.year} in the walkthrough)`
+    }${usesOther ? `. ${nameOf(order)}'s pre-tax money doesn't cover all of it, so the rest comes from ${nameOf(other)}'s` : ""}.`;
   };
 
   // 2) Voluntary pre-tax withdrawal (beyond RMDs).
@@ -140,11 +149,16 @@ export function buildChecklist(
     });
   }
 
-  // 3) Taxable: spend cash first (no tax), then sell brokerage.
+  // 3) Taxable: cash and brokerage in the order the user chose for the year
+  // (cash first until they choose).
   const taxableDraw = plan.withdrawals.taxable;
   if (taxableDraw > 100) {
     const cashTotal = cash.reduce((s, a) => s + a.balance, 0);
-    const fromCash = Math.min(taxableDraw, cashTotal);
+    const brkTotal = brokerage.reduce((s, a) => s + a.balance, 0);
+    const tOrder = taxableOrderFor(household, plan.year);
+    const tChosen = taxableOrderChosen(household, plan.year);
+    const tParts = splitTaxableDraw(tOrder, taxableDraw, cashTotal, brkTotal);
+    const fromCash = tParts.cash;
     const fromBrokerage = taxableDraw - fromCash;
     const parts: string[] = [];
     if (fromCash > 100) parts.push(`${money(Math.round(fromCash))} from ${cash.length === 1 ? acctName(household, cash[0]) : "cash/savings"} (no tax)`);
@@ -160,11 +174,18 @@ export function buildChecklist(
         } (only the gain is taxed)`,
       );
     }
+    if (tOrder === "brokerage") parts.reverse();
     items.push({
       kind: "sell",
       amount: taxableDraw,
       title: `Cover ${money(taxableDraw)} from taxable savings`,
-      detail: parts.length ? `${parts.join(", then ")}.` : undefined,
+      detail:
+        (parts.length ? `${parts.join(tOrder === "split" ? ", and " : ", then ")}. ` : "") +
+        (cashTotal > 0.5 && brkTotal > 0.5
+          ? tChosen
+            ? `Order: ${taxableOrderPhrase(tOrder)}, as you chose for ${plan.year}.`
+            : `You haven't chosen cash or brokerage first for ${plan.year}; until you do, this assumes ${taxableOrderPhrase(tOrder)}. Choose in the walkthrough (Conversion & taxes → cash or brokerage first).`
+          : ""),
     });
   }
 
@@ -186,7 +207,7 @@ export function buildChecklist(
   const f = plan.conversionFunding;
   const withheld = plan.conversion > 100 && f ? f.withheld : 0;
   if (plan.conversion > 100) {
-    const split = pretaxTakes(household, afterWithdraw, plan.conversion).filter((x) => x.take > 100);
+    const split = pretaxTakes(household, afterWithdraw, plan.conversion, [], plan.year).filter((x) => x.take > 100);
     const steps = conversionSteps(plan.conversion, f);
     items.push({
       kind: "convert",
@@ -261,10 +282,23 @@ export function buildChecklist(
         ? ` You aren't expected to have paid on income before you had it: if ${plan.conversion > 100 ? "the conversion or other income" : "most of the income"} came later in the year, the "annualized income" method (Form 2210 Schedule AI, done by your tax software or CPA) matches each payment to when the income arrived, and tax withheld from an IRA withdrawal — even in December — counts as paid evenly all year.`
         : "";
     const safe = " Safe harbor: match 100% of last year's total tax (110% if income was over $150k) and no penalty applies regardless.";
+    const canWithhold = pct <= 90;
+    const method = opts.taxPayment;
+    const withholdTxt = `have the custodian withhold ${pct}% on your remaining pre-tax withdrawals (the IRS treats withholding as paid evenly through the year, so no dates to track; each withdrawal pays you that much less)`;
+    const estTxt = `${estimates} (you keep the money until each date; a late or short payment can owe a small penalty)`;
+    const howTo = !canWithhold
+      ? `${method === "withhold" ? "You chose withholding, but your" : "Your"} pre-tax withdrawals still to come are too small to carry it by withholding, so: ${estimates}.`
+      : method === "withhold"
+        ? `How you chose to pay: ${withholdTxt}.`
+        : method === "estimates"
+          ? `How you chose to pay: ${estTxt}.`
+          : `You haven't chosen how to pay it for ${calYear}. Either way works: ${withholdTxt}; or ${estTxt}. Choose in the walkthrough (Conversion & taxes → paying the year's tax).`;
     items.push({
       kind: "tax",
       amount: still,
-      deadline: pct <= 90 ? "with each withdrawal" : dueDates.map(fmtDue).join(" · "),
+      deadline: canWithhold && method === "withhold" ? "with each withdrawal" : dueDates.map(fmtDue).join(" · "),
+      withholdPct: canWithhold ? pct : undefined,
+      estimates: { due: dueDates.map(fmtDue), each: Math.round(each) },
       title:
         paid > 0
           ? `Set aside ${money(still)} more for tax${asOfMonth > 1 ? ` from ${monthName} on` : ""}`
@@ -272,9 +306,7 @@ export function buildChecklist(
       detail:
         breakdown +
         paidNote +
-        (pct <= 90
-          ? `Easiest: have the custodian withhold ${pct}% on your remaining pre-tax withdrawals (the IRS treats withholding as paid on time all year). Or ${estimates}.`
-          : `${estimates.charAt(0).toUpperCase()}${estimates.slice(1)}.`) +
+        howTo +
         late +
         safe,
     });

@@ -10,7 +10,7 @@
  */
 
 import { ReactNode } from "react";
-import { Household } from "@/lib/accounts";
+import { Household, taxableOrderFor, taxableOrderPhrase } from "@/lib/accounts";
 import { PlannerSettings, taxPlanFor, taxSourceChosenFor } from "@/lib/defaults";
 import { MonteCarloResult } from "@/lib/monteCarlo";
 import { ReportData } from "@/lib/report";
@@ -210,7 +210,7 @@ export function ClientReport({
       ? `Each year we take any required withdrawal first, then deliberately pull pre-tax (IRA/401k) dollars up to the top of the ${percent(settings.bracketTarget, 0)} bracket. Those dollars are taxed at today's low rates instead of being forced out later — on top of Social Security — at higher ones. Your brokerage covers the rest, and tax-free Roth is spent last.`
       : settings.strategy === "proportional"
         ? "Each year we take any required withdrawal first, then draw from every account in proportion to its size. It keeps taxable income steady and predictable from year to year."
-        : `Each year we take any required withdrawal first, then spend from taxable savings (cash first, then brokerage). Cash isn't taxed, and selling investments taxes only the gain, at the lower capital-gains rate — so your taxable income stays low${conversion > 0.5 ? ", which leaves room to convert pre-tax money to Roth at a low rate" : ""}. Pre-tax comes next, and tax-free Roth is saved for last because it is never forced out and keeps compounding tax-free.`;
+        : `Each year we take any required withdrawal first, then spend from taxable savings (${taxableOrderPhrase(taxableOrderFor(household, new Date().getFullYear()))}). Cash isn't taxed, and selling investments taxes only the gain, at the lower capital-gains rate — so your taxable income stays low${conversion > 0.5 ? ", which leaves room to convert pre-tax money to Roth at a low rate" : ""}. Pre-tax comes next, and tax-free Roth is saved for last because it is never forced out and keeps compounding tax-free.`;
 
   /** One-line "why" per to-do, tied to this household's numbers. */
   const whyFor = (kind: string): string => {
@@ -228,9 +228,13 @@ export function ClientReport({
           ? `Shrinks your largest future required withdrawal from ${moneyCompact(d.conv.peakRmdBaseline)} to ${moneyCompact(d.conv.peakRmdWithConversions)}${d.conv.estateGain > 0 ? ` and leaves about ${moneyCompact(d.conv.estateGain)} more after all taxes` : ""}.`
           : "Moves pre-tax money to Roth while your tax rate is low.";
       case "tax":
-        return d.withholdPct != null
-          ? `Simplest: have ${d.withholdPct}% withheld from pre-tax withdrawals — withholding counts as paid evenly all year.`
-          : "No paycheck withholding in retirement — quarterly estimates keep you clear of underpayment penalties.";
+        return d.withholdPct == null
+          ? "Pre-tax withdrawals are too small to carry it by withholding, so it's quarterly estimates."
+          : d.taxPayment === "withhold"
+            ? `As you chose: have ${d.withholdPct}% withheld from pre-tax withdrawals (counts as paid evenly all year).`
+            : d.taxPayment === "estimates"
+              ? "As you chose: quarterly estimated payments."
+              : `Not chosen yet: withhold ${d.withholdPct}% from pre-tax withdrawals, or pay quarterly estimates.`;
       default:
         return "";
     }
@@ -362,7 +366,7 @@ export function ClientReport({
               ? " — a comfortable margin."
               : successPct! >= 70
                 ? " — solid, but worth watching; small adjustments to spending or Social Security timing move this noticeably."
-                : " — below the comfort zone. We recommend revisiting spending, claim ages, or the withdrawal mix (see Section " + (toc.indexOf("Lifetime outlook & stress tests") + 1) + ")."}{" "}
+                : " — below the comfort zone. Spending, claim ages and the withdrawal mix are the choices that move this most (see Section " + (toc.indexOf("Lifetime outlook & stress tests") + 1) + ")."}{" "}
             In the typical (median) future you would leave about <strong>{moneyCompact(mc.endingWealthReal.p50)}</strong>{" "}in
             today&apos;s dollars; in a poor one (10th percentile), about {moneyCompact(mc.endingWealthReal.p10)}.
           </P>
@@ -979,11 +983,17 @@ export function ClientReport({
         </div>
         <H3>Paying the tax</H3>
         <P>
-          {d.withholdPct != null ? (
+          {d.withholdPct != null && d.taxPayment !== "estimates" ? (
             <>
-              The simplest route: have your custodian withhold about <strong>{d.withholdPct}%</strong>{" "}federal tax from your pre-tax withdrawals.
-              Withholding counts as paid evenly through the year, whenever it actually happens. Alternatively, pay four estimates of about{" "}
-              {money(Math.round(ctx.yearTaxTotal / 4))} with Form 1040-ES (Apr 15, Jun 15, Sep 15, Jan 15).
+              {d.taxPayment === "withhold" ? "As you chose: have" : "You haven't chosen how to pay yet. One way: have"} your custodian withhold about{" "}
+              <strong>{d.withholdPct}%</strong>{" "}federal tax from your pre-tax withdrawals. Withholding counts as paid evenly through the
+              year, whenever it actually happens.
+              {d.taxPayment !== "withhold" && (
+                <>
+                  {" "}The other: pay four estimates of about {money(Math.round(ctx.yearTaxTotal / 4))} with Form 1040-ES (Apr 15, Jun 15,
+                  Sep 15, Jan 15).
+                </>
+              )}
             </>
           ) : (
             <>

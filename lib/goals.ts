@@ -14,7 +14,7 @@
 
 import { Household } from "./accounts";
 import { BracketTarget, StrategyId, ConversionTaxSource, ConversionTaxPick } from "./optimizer";
-import { projectLifetime, ProjectionResult } from "./projection";
+import { projectLifetime, ProjectionResult, BaseAssumptions } from "./projection";
 import { fullRetirementAge } from "./socialSecurity";
 import { GoalId } from "./defaults";
 import { money, percent } from "./format";
@@ -51,26 +51,9 @@ export interface PlanConfig {
   convertMode: "recommended" | "fillBracket";
 }
 
-export interface PlanInputs {
-  returnRate: number;
-  inflationRate: number;
-  endAge: number;
-  convertUntilAge: number;
-  /** Survivor (widow's-penalty) assumption, or null to disable. */
-  survivor?: { firstDeathAge: number; spendingFactor: number } | null;
-  /** Heir's assumed marginal rate on inherited pre-tax (10-year rule). Default 0.24. */
-  heirTaxRate?: number;
-  /** Dividends/interest reinvested (default) or spent — passed through to the engine. */
-  dividendMode?: "reinvest" | "spend";
-  /** How spending moves year to year — the same setting every projection uses, so
-   *  the recommender scores plans exactly as the app then shows them. */
-  spendingStrategy?: "constant" | "flatNominal" | "guardrails";
-  /** How a Roth conversion's tax is paid — the user's choice (see optimizer). */
-  conversionTaxSource?: ConversionTaxSource;
-  /** With "accounts": which cash/brokerage accounts pay it, in order. */
-  conversionTaxAccounts?: ConversionTaxPick[];
-  conversionTaxByYear?: Record<string, { source: ConversionTaxSource; accounts?: ConversionTaxPick[] }>;
-}
+/** What every candidate plan is scored with: ALL of the user's other choices
+ *  (planContext.baseAssumptions) plus the conversion window to try. */
+export type PlanInputs = BaseAssumptions & { convertUntilAge: number };
 
 export interface PlanMetrics {
   netWealth: number; // after-tax estate at endAge (full step-up — the displayed "money you keep")
@@ -190,20 +173,14 @@ function buildConfigs(): { config: PlanConfig; label: string }[] {
 const CONFIGS: { config: PlanConfig; label: string }[] = buildConfigs();
 
 export function evaluateConfig(household: Household, inputs: PlanInputs, c: { config: PlanConfig; label: string }): Candidate {
+  const { convertUntilAge, ...base } = inputs;
   const projection = projectLifetime(household, {
+    ...base,
     strategy: c.config.strategy,
     bracketTarget: c.config.bracketTarget,
-    returnRate: inputs.returnRate,
-    inflationRate: inputs.inflationRate,
-    endAge: inputs.endAge,
-    convert: c.config.useConversions ? { untilAge: inputs.convertUntilAge, mode: c.config.convertMode } : null,
-    survivor: inputs.survivor ?? null,
-    heirTaxRate: inputs.heirTaxRate,
-    dividendMode: inputs.dividendMode,
-    conversionTaxSource: inputs.conversionTaxSource,
-    conversionTaxAccounts: inputs.conversionTaxAccounts,
-    conversionTaxByYear: inputs.conversionTaxByYear,
-    spendingStrategy: inputs.spendingStrategy ?? "constant",
+    convert: c.config.useConversions ? { untilAge: convertUntilAge, mode: c.config.convertMode } : null,
+    survivor: base.survivor ?? null,
+    spendingStrategy: base.spendingStrategy ?? "constant",
   });
   return { config: c.config, label: c.label, projection, metrics: metricsOf(projection) };
 }

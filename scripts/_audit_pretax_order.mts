@@ -2,9 +2,11 @@
  * AUDIT — which pre-tax accounts a withdrawal or conversion comes from.
  *
  *   - each person's RMD comes from their OWN pre-tax accounts;
- *   - anything more comes from the person whose RMDs start first, then the
- *     other (so a younger spouse's IRAs aren't touched while the older
- *     spouse's pre-tax money can cover it);
+ *   - anything more follows the order the USER chose for that year: one
+ *     person's accounts first (then the other's once those run out), or both in
+ *     proportion to their balances; nothing is picked by a rule;
+ *   - with no choice yet it's split by balance and the to-do list says so;
+ *   - a year's choice applies to that year, the future-years one to later years;
  *   - within one person, accounts share pro rata; the takes add up;
  *   - the to-do list's conversion step names the same accounts and says why.
  *
@@ -35,43 +37,59 @@ const hh = (selfBirth: number, spouseBirth: number): Household =>
   }) as unknown as Household;
 const by = (t: { account: { id: string }; take: number }[], id: string) => t.find((x) => x.account.id === id)?.take ?? 0;
 
-// Lee born 1958 (RMDs at 73 → 2031), Cindy born 1962 (RMDs at 75 → 2037).
+const choose = (h: Household, byYear: Record<string, "self" | "spouse" | "split">, future?: "self" | "spouse" | "split"): Household => ({ ...h, pretaxOrder: { byYear, future } });
+const Y = 2026;
+
+// No choice yet: split by balance (Lee 300k, Cindy 200k → 3:2), whatever the ages.
 {
   const h = hh(1958, 1962);
-  const t = pretaxTakes(h, h.accounts, 90_000);
-  check("conversion within Lee's balance: none from Cindy", by(t, "c1") === 0);
+  const t = pretaxTakes(h, h.accounts, 100_000, [], Y);
+  check("no choice: split by balance (3:2)", near(by(t, "l1") + by(t, "l2"), 60_000) && near(by(t, "c1"), 40_000));
+}
+// Lee first (chosen).
+{
+  const h = choose(hh(1958, 1962), { [Y]: "self" });
+  const t = pretaxTakes(h, h.accounts, 90_000, [], Y);
+  check("Lee first: none from Cindy", by(t, "c1") === 0);
   check("…Lee's accounts pro rata (2:1)", near(by(t, "l1"), 60_000) && near(by(t, "l2"), 30_000));
-  const t2 = pretaxTakes(h, h.accounts, 400_000);
-  check("bigger than Lee's balance: Lee's all, rest from Cindy", near(by(t2, "l1") + by(t2, "l2"), 300_000) && near(by(t2, "c1"), 100_000));
+  const t2 = pretaxTakes(h, h.accounts, 400_000, [], Y);
+  check("more than Lee has: Lee's all, rest from Cindy", near(by(t2, "l1") + by(t2, "l2"), 300_000) && near(by(t2, "c1"), 100_000));
   const t3 = pretaxTakes(h, h.accounts, 60_000, [
     { owner: "self", amount: 10_000 },
     { owner: "spouse", amount: 5_000 },
-  ]);
+  ], Y);
   check("each RMD from its owner, the rest from Lee", near(by(t3, "c1"), 5_000) && near(by(t3, "l1") + by(t3, "l2"), 55_000));
-  const t4 = pretaxTakes(h, h.accounts, 2_000_000);
+  const t4 = pretaxTakes(h, h.accounts, 2_000_000, [], Y);
   check("asking for more than exists takes everything, no more", near(t4.reduce((s, x) => s + x.take, 0), 500_000));
 }
-// Cindy's RMDs start first → Cindy first.
+// Cindy first (chosen) — even though Lee's RMDs start first: the user decides.
 {
-  const h = hh(1962, 1957);
-  const t = pretaxTakes(h, h.accounts, 90_000);
-  check("spouse with the earlier RMDs goes first", near(by(t, "c1"), 90_000) && by(t, "l1") === 0);
+  const h = choose(hh(1958, 1962), { [Y]: "spouse" });
+  const t = pretaxTakes(h, h.accounts, 90_000, [], Y);
+  check("Cindy first when chosen, regardless of ages", near(by(t, "c1"), 90_000) && by(t, "l1") === 0);
+}
+// A year's choice vs the future-years one.
+{
+  const h = choose(hh(1958, 1962), { [Y]: "spouse" }, "self");
+  check("this year uses this year's choice", near(by(pretaxTakes(h, h.accounts, 50_000, [], Y), "c1"), 50_000));
+  check("later years use the future-years choice", by(pretaxTakes(h, h.accounts, 50_000, [], Y + 1), "c1") === 0);
 }
 // Single (sentinel spouse): spouse-owned accounts are just more of "self".
 {
-  const h = hh(1958, 1900);
-  const t = pretaxTakes(h, h.accounts, 250_000);
-  check("single: all pre-tax pooled pro rata", near(by(t, "l1"), 100_000) && near(by(t, "l2"), 50_000) && near(by(t, "c1"), 100_000));
+  const h = choose(hh(1958, 1900), { [Y]: "spouse" });
+  const t = pretaxTakes(h, h.accounts, 250_000, [], Y);
+  check("single: all pre-tax pooled pro rata (choice ignored)", near(by(t, "l1"), 100_000) && near(by(t, "l2"), 50_000) && near(by(t, "c1"), 100_000));
 }
-// The to-do list names Lee's accounts, not Cindy's, and says why.
+// The to-do list follows the choice and says it's the user's.
 {
-  const h = hh(1958, 1962);
-  const year = 2026;
-  const plan = planYear(h, { strategy: "smart", bracketTarget: 0.22, year, conversion: { mode: "fixed", amount: 100_000 } } as any);
-  const item = buildChecklist(h, plan, { yearTaxTotal: plan.tax.totalTax }).find((i) => i.kind === "convert");
-  const d = item?.detail ?? "";
-  check("to-do conversion step skips Cindy's IRA", !d.includes("Vanguard Cindy"), d.slice(0, 160));
-  check("…and explains the order", d.includes("RMDs) start in 2031") && d.includes("Cindy's in 2037"));
+  const plan = planYear(hh(1958, 1962), { strategy: "smart", bracketTarget: 0.22, year: Y, conversion: { mode: "fixed", amount: 100_000 } } as any);
+  const lee = choose(hh(1958, 1962), { [Y]: "self" });
+  const d = buildChecklist(lee, plan, { yearTaxTotal: plan.tax.totalTax }).find((i) => i.kind === "convert")?.detail ?? "";
+  check("to-do (Lee first): skips Cindy's IRA", !d.includes("Vanguard Cindy"), d.slice(0, 160));
+  check("…and says it's the user's choice", d.includes("because you chose that for 2026"));
+  const none = hh(1958, 1962);
+  const d2 = buildChecklist(none, plan, { yearTaxTotal: plan.tax.totalTax }).find((i) => i.kind === "convert")?.detail ?? "";
+  check("to-do (no choice): says it isn't chosen yet", d2.includes("haven't chosen whose pre-tax accounts go first for 2026"));
 }
 
 if (fails) {

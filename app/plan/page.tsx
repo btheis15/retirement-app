@@ -7,6 +7,7 @@ import { Card, PageTitle, SectionTitle, Pill, Stat, Disclaimer, Callout, Explain
 import { Donut, Legend, AnimatedNumber } from "@/components/charts";
 import { STRATEGY_META, StrategyId, BracketTarget } from "@/lib/optimizer";
 import { buildYearPace } from "@/lib/pace";
+import { DecisionsCard } from "@/components/DecisionsCard";
 import { PaceCard } from "@/components/PaceCard";
 import { SpendingOddsCard } from "@/components/SpendingOddsCard";
 import { MarketCheck } from "@/components/MarketCheck";
@@ -15,7 +16,8 @@ import { ordinaryBracketCeiling } from "@/lib/tax/engine";
 import { detectOpportunities } from "@/lib/opportunities";
 import { projectLifetime } from "@/lib/projection";
 import { recommendPlan, describePlan, planGist, configMatches, GOAL_META } from "@/lib/goals";
-import { MOST_MONEY_RUNS, useApplyRecommendation, useRecommendation } from "@/components/useRecommendation";
+import { MOST_MONEY_RUNS, recommendedPlanPatch, useRecommendation } from "@/components/useRecommendation";
+import { planChosen } from "@/lib/decisions";
 import { buildActionPlan, PlanAction } from "@/lib/actionPlan";
 import { buildChecklist } from "@/lib/checklist";
 import { activeAssumptions, yearPlanFor, yearTaxAllIn, conversionImpact, filingStatusOf, ConversionImpact } from "@/lib/planContext";
@@ -34,8 +36,8 @@ import {
   ssChecksInYear,
   ssFirstCheckMonth,
 } from "@/lib/socialSecurity";
-import { ageInYear, bucketOf, Household, wageForYear, monthsWorkedInYear } from "@/lib/accounts";
-import { conversionPickFor, convertFromSettings, GoalId, PlannerSettings, progressFor, survivorFromSettings, taxFutureSame, taxPlanFor, taxSourceChosenFor, YearDecision } from "@/lib/defaults";
+import { ageInYear, bucketOf, Household, wageForYear, monthsWorkedInYear, taxableOrderFor } from "@/lib/accounts";
+import { conversionPickFor, convertFromSettings, GoalId, PlannerSettings, progressFor, survivorFromSettings, taxFutureSame, taxPlanFor, taxSourceChosenFor, taxPaymentFor, YearDecision } from "@/lib/defaults";
 import { MonteCarloResult } from "@/lib/monteCarlo";
 import { computeMonteCarlo } from "@/lib/mcClient";
 import { returnModel } from "@/lib/returns";
@@ -324,7 +326,7 @@ export default function PlanPage() {
   // couple's two RMDs get their own "Mark done" records. ----
   const rmdCount = planConv.rmdDetails.filter((d) => d.amount > 0.5).length;
   let rmdSeen = 0;
-  const todoItems = buildChecklist(household, planConv, { yearTaxTotal, taxSourceChosen: taxSourceChosenFor(settings, year), ...progressFor(settings, year) })
+  const todoItems = buildChecklist(household, planConv, { yearTaxTotal, taxSourceChosen: taxSourceChosenFor(settings, year), taxPayment: taxPaymentFor(settings, year), ...progressFor(settings, year) })
     .filter((i) => i.kind !== "irmaa") // Medicare has its own card under "Why"
     .map((i) => {
       const step = doneStepOf(i.kind);
@@ -380,6 +382,7 @@ export default function PlanPage() {
   return (
     <div>
       <PageTitle title={`What to do in ${year}`} subtitle="Your plan, step by step — then the why, and the detail if you want it." />
+      <DecisionsCard year={year} className="mt-3" />
 
       {/* ---------- The plan ages: nudge when the calendar rolled or balances
            went stale. One banner at a time; new-tax-year wins (it has a real
@@ -504,6 +507,7 @@ export default function PlanPage() {
           conversion: thisYearConversion,
           totalDraw,
           cashBalance,
+          cashFirst: taxableOrderFor(household, new Date().getFullYear()) === "cash",
           guardrails: settings.spendingStrategy === "guardrails",
           gainsAtZero: plan.tax.capitalGainsRate === 0,
           hasBrokerageGain: household.accounts.some(
@@ -528,19 +532,12 @@ export default function PlanPage() {
       />
 
       {markingDone && (() => {
-        // Prefill from the step: draw from the biggest account of the step's
-        // bucket (changeable in the sheet); conversions move pre-tax → Roth.
-        const biggest = (bucket: "pretax" | "taxable" | "roth") =>
-          household.accounts.filter((a) => bucketOf(a.kind) === bucket).sort((a, b) => b.balance - a.balance)[0];
-        const fromBucket = markingDone.step === "taxable" ? "taxable" : markingDone.step === "roth" ? "roth" : "pretax";
-        const fromAcct = biggest(fromBucket);
-        const toAcct = markingDone.step === "conversion" ? biggest("roth") : undefined;
+        // Prefill the kind and amount from the step. The accounts are left for
+        // the user to pick: they record what they actually did.
         return (
           <AdjustSheet
             prefill={{
               kind: markingDone.step === "conversion" ? "transfer" : "withdraw",
-              accountId: fromAcct?.id,
-              toAccountId: toAcct?.id ?? "__newroth__",
               amount: markingDone.amount,
               reason: `Marking done: ${markingDone.label}`,
             }}
@@ -815,8 +812,8 @@ export default function PlanPage() {
 
       <Collapsible
         eyebrow="under the hood"
-        title="See the strategy we picked for you"
-        summary="Your goal, the recommended plan, and how confident we are"
+        title="Your plan and the one recommended for your goal"
+        summary="Your goal, your plan, the recommended plan, and the odds"
         defaultOpenDesktop={false}
         className=""
       >
@@ -1343,7 +1340,6 @@ function GoalAndRecommendation() {
   const { household, settings, updateSettings } = useStore();
   // The same recommendation Start and Compare show (components/useRecommendation).
   const recState = useRecommendation(household, settings);
-  useApplyRecommendation(recState, settings, updateSettings);
   const { rec, inputs } = recState;
   const best = recState.target;
   const recWindow = recState.targetWindow;
@@ -1367,45 +1363,22 @@ function GoalAndRecommendation() {
   // (off the render path) so the ~1s, 600-run simulation never freezes the UI;
   // keyed on only the inputs that change the math, so display-only toggles (e.g.
   // today's-dollars) don't retrigger it.
-  const confKey = JSON.stringify({
-    st: best.config.strategy,
-    bt: best.config.bracketTarget,
-    uc: best.config.useConversions,
-    cm: best.config.convertMode,
-    rr: settings.returnRate,
-    ir: settings.inflationRate,
-    ea: settings.endAge,
-    cua: recWindow,
-    dm: settings.dividendMode,
-    cts: settings.conversionTaxSource,
-    ctp: JSON.stringify(settings.conversionTaxPlans ?? {}),
-    cta: (settings.conversionTaxAccounts ?? []).map((x) => (typeof x === "string" ? x : `${x.id}:${x.mode}:${x.value}`)).join(","),
-    sm: settings.survivorModel,
-    fda: settings.firstDeathAge,
-    htr: settings.heirTaxRate,
-    sp: settings.spendingStrategy,
-  });
+  // The recommended plan's config on top of ALL of the user's other choices
+  // (one builder, so a new choice can't be left out of this check).
+  const recAssumptions = {
+    ...activeAssumptions(settings),
+    strategy: best.config.strategy,
+    bracketTarget: best.config.bracketTarget,
+    convert: best.config.useConversions ? { untilAge: recWindow, mode: best.config.convertMode } : null,
+  };
+  const confKey = JSON.stringify(recAssumptions);
   const [confidence, setConfidence] = useState<MonteCarloResult | null>(null);
   useEffect(() => {
     let cancelled = false;
     computeMonteCarlo({
       kind: "mc",
       household,
-      assumptions: {
-        strategy: best.config.strategy,
-        bracketTarget: best.config.bracketTarget,
-        returnRate: settings.returnRate,
-        inflationRate: settings.inflationRate,
-        endAge: settings.endAge,
-        convert: best.config.useConversions ? { untilAge: recWindow, mode: best.config.convertMode } : null,
-        survivor: survivorFromSettings(settings),
-        heirTaxRate: settings.heirTaxRate,
-        spendingStrategy: settings.spendingStrategy,
-        dividendMode: settings.dividendMode,
-        conversionTaxSource: settings.conversionTaxSource,
-        conversionTaxAccounts: settings.conversionTaxAccounts,
-        conversionTaxByYear: settings.conversionTaxPlans,
-      },
+      assumptions: recAssumptions,
       model: returnModel(household.accounts),
       // 1,000 runs + fixed seed → matches the Forecast tab's confidence number
       // exactly for the same plan (no visually-disagreeing percentages).
@@ -1433,29 +1406,24 @@ function GoalAndRecommendation() {
     // everywhere" truthful. The plan's metrics are computed at this window.
     (!settings.useConversions || settings.convertUntilAge === recWindow);
 
-  const applyGoal = (goal: GoalId) => {
-    // The current goal: the shared pick (including the simulated-markets pick).
-    // Another goal: its single-projection pick; the shared effect then settles it.
-    const r = goal === settings.goal ? null : recommendPlan(household, inputs, goal);
-    const c = r ? r.best.config : best.config;
-    updateSettings({
-      goal,
-      planCustomized: false,
-      strategy: c.strategy,
-      bracketTarget: c.bracketTarget,
-      useConversions: c.useConversions,
-      convertMode: c.convertMode,
-      conversionPick: null,
-      convertUntilAge: r ? r.chosenConvertUntilAge : recWindow,
-    });
+  // The plan is the user's decision: "Use this plan" records it; nothing is
+  // applied for them.
+  const chosen = planChosen(settings);
+  const useRec = () => updateSettings(recommendedPlanPatch(recState, settings));
+  const keepCurrent = () => updateSettings({ decided: { ...settings.decided, plan: Date.now() } });
+  const activeConfig = {
+    strategy: settings.strategy,
+    bracketTarget: settings.bracketTarget,
+    useConversions: settings.useConversions,
+    convertMode: settings.convertMode,
   };
 
   return (
     <>
       <SectionTitle>Your goal</SectionTitle>
       <Explainer>
-        Tell the planner what matters most. It simulates your options across your whole life and picks the plan that
-        wins for that goal — then lays out exactly what to do.
+        Tell the planner what matters most. It simulates your options across your whole life and shows which plan does
+        best for that goal, and what each one does. You choose the plan; nothing changes until you do.
       </Explainer>
       <Card>
         <div className="flex items-center justify-between gap-3">
@@ -1470,7 +1438,7 @@ function GoalAndRecommendation() {
         </div>
       </Card>
 
-      <Callout tone="good" icon="🤖" title="Your recommended plan" className="mt-2">
+      <Callout tone="good" icon="🤖" title={`Recommended for your goal`} className="mt-2">
         <div className="mb-1 flex flex-wrap items-center gap-2">
           <span className="font-medium text-foreground/85">{planGist(best.config)}</span>
           {confidence ? (
@@ -1522,22 +1490,38 @@ function GoalAndRecommendation() {
             <>Running the market-risk simulation…</>
           )}
         </Info>
-        {matches ? (
-          <p className="mt-3 text-[12px] font-medium text-gain">✓ This is your plan — active everywhere, automatically.</p>
+        {matches && chosen ? (
+          <p className="mt-3 text-[12px] font-medium text-gain">✓ This is your plan — you chose it.</p>
         ) : (
-          <p className="mt-3 text-[12px] leading-relaxed text-foreground/65">
-            {!settings.planCustomized
-              ? "Setting your active plan to this recommendation…"
-              : "Your active plan differs because you changed it yourself."}{" "}
-            {settings.planCustomized && (
-              <button
-                onClick={() => applyGoal(settings.goal)}
-                className="press font-semibold text-primary underline underline-offset-2"
-              >
-                Switch back to the recommended plan
-              </button>
+          <div className="mt-3 text-[12px] leading-relaxed text-foreground/70">
+            {!chosen ? (
+              <>
+                <strong>You haven&apos;t chosen a plan yet.</strong>{" "}
+                {matches ? (
+                  <>The numbers in the app use this one as an assumption until you do.</>
+                ) : (
+                  <>
+                    The numbers in the app use <strong>{planGist(activeConfig).toLowerCase()}</strong>{" "}as an assumption
+                    until you do.
+                  </>
+                )}
+              </>
+            ) : (
+              <>
+                Your plan is different: <strong>{planGist(activeConfig).toLowerCase()}</strong>, your choice.
+              </>
             )}
-          </p>
+            <span className="mt-1.5 flex flex-wrap gap-2">
+              <button onClick={useRec} className="press rounded-full bg-primary px-3 py-1 text-[12px] font-semibold text-white">
+                {matches ? "Use this plan" : "Use the recommended plan"}
+              </button>
+              {!chosen && !matches && (
+                <button onClick={keepCurrent} className="press rounded-full border border-primary px-3 py-1 text-[12px] font-semibold text-primary">
+                  Keep the current one
+                </button>
+              )}
+            </span>
+          </div>
         )}
       </Callout>
     </>
@@ -1564,35 +1548,10 @@ function LookingAhead() {
   const { household, settings } = useStore();
   const proj = useMemo(
     () =>
-      projectLifetime(household, {
-        strategy: settings.strategy,
-        bracketTarget: settings.bracketTarget,
-        returnRate: settings.returnRate,
-        inflationRate: settings.inflationRate,
-        endAge: settings.endAge,
-        convert: convertFromSettings(settings),
-        survivor: survivorFromSettings(settings),
-        spendingStrategy: settings.spendingStrategy,
-        dividendMode: settings.dividendMode,
-        conversionTaxSource: settings.conversionTaxSource,
-        conversionTaxAccounts: settings.conversionTaxAccounts,
-        conversionTaxByYear: settings.conversionTaxPlans,
-        heirTaxRate: settings.heirTaxRate,
-      }),
+      projectLifetime(household, activeAssumptions(settings)),
+    // Every choice that changes the math is in activeAssumptions; key on all of it.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [
-      household,
-      settings.strategy,
-      settings.bracketTarget,
-      settings.returnRate,
-      settings.inflationRate,
-      settings.endAge,
-      settings.spendingStrategy,
-      settings.heirTaxRate,
-      settings.useConversions,
-      settings.convertMode,
-      settings.convertUntilAge,
-    ],
+    [household, JSON.stringify(activeAssumptions(settings))],
   );
   const years = useMemo(() => buildActionPlan(household, proj, 6), [household, proj]);
   if (years.length === 0) return null;
@@ -1661,7 +1620,7 @@ function ConvertUntilControl({
         {opts.map((a) => (
           <button
             key={a}
-            onClick={() => updateSettings({ convertUntilAge: a })}
+            onClick={() => updateSettings({ convertUntilAge: a, planCustomized: true, decided: { ...settings.decided, plan: Date.now() } })}
             className={`press rounded-lg border py-1.5 text-center text-[13px] font-semibold ${
               settings.convertUntilAge === a ? "border-primary bg-primary/10 text-primary" : "border-border text-foreground/70"
             }`}

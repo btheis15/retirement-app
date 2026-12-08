@@ -30,6 +30,9 @@ import {
   wageForYear,
   monthsWorkedInYear,
   otherIncomeForYear,
+  pretaxOrderFor,
+  taxableOrderFor,
+  TaxableOrder,
 } from "./accounts";
 import { adjustedAnnualBenefit, earningsTestWithholding, ssChecksInYear } from "./socialSecurity";
 import { money } from "./format";
@@ -97,10 +100,10 @@ export function computeRmd(household: Household, year: number): { total: number;
 
 /** Which pre-tax accounts a year's pre-tax money comes out of, and how much
  *  from each. Each person's RMD comes from their OWN accounts (the law). Any
- *  more (a voluntary withdrawal, a Roth conversion) comes first from the person
- *  whose RMDs start soonest, then the other: that shrinks the balance that
- *  faces forced withdrawals first and leaves the later-RMD spouse's money
- *  deferring. Within one person, accounts share pro rata.
+ *  more (a voluntary withdrawal, a Roth conversion) follows the order the user
+ *  chose for that year (pretaxOrderFor): one person's accounts first, then the
+ *  other's once those run out, or both in proportion to their balances. Within
+ *  one person, accounts share pro rata.
  *  `rmd` = each owner's RMD already due from `accounts` (omit when it's been
  *  taken, e.g. for a conversion after the year's withdrawals). */
 export function pretaxTakes(
@@ -108,6 +111,7 @@ export function pretaxTakes(
   accounts: Account[],
   amount: number,
   rmd: { owner: "self" | "spouse"; amount: number }[] = [],
+  year: number = new Date().getFullYear(),
 ): { account: Account; take: number }[] {
   const spouseIsReal = household.spouse.birthYear > 1900;
   const ownerOf = (a: Account): "self" | "spouse" => (a.owner === "spouse" && spouseIsReal ? "spouse" : "self");
@@ -115,33 +119,26 @@ export function pretaxTakes(
   const left = new Map(pretax.map((a) => [a.id, a.balance]));
   const takes = new Map<string, number>();
   let rem = Math.max(0, amount);
-  const takeFrom = (owner: "self" | "spouse", want: number) => {
-    const own = pretax.filter((a) => ownerOf(a) === owner);
-    const bal = own.reduce((t, a) => t + (left.get(a.id) ?? 0), 0);
+  const takeFromSet = (set: Account[], want: number) => {
+    const bal = set.reduce((t, a) => t + (left.get(a.id) ?? 0), 0);
     const use = Math.min(bal, want, rem);
     if (use <= 0.005 || bal <= 0) return;
-    for (const a of own) {
+    for (const a of set) {
       const t = (use * (left.get(a.id) ?? 0)) / bal;
       left.set(a.id, (left.get(a.id) ?? 0) - t);
       takes.set(a.id, (takes.get(a.id) ?? 0) + t);
     }
     rem -= use;
   };
+  const takeFrom = (owner: "self" | "spouse", want: number) => takeFromSet(pretax.filter((a) => ownerOf(a) === owner), want);
   for (const r of rmd) takeFrom(r.owner, r.amount);
-  const owners = (["self", "spouse"] as const)
-    .filter((w) => w === "self" || spouseIsReal)
-    .sort((a, b) => {
-      const pa = household[a], pb = household[b];
-      const ra = pa.birthYear + rmdStartAge(pa.birthYear), rb = pb.birthYear + rmdStartAge(pb.birthYear);
-      return ra !== rb ? ra - rb : pa.birthYear - pb.birthYear;
-    });
-  for (const w of owners) takeFrom(w, rem);
-  // Anything still owed (only if balances were short) comes pro rata from what's left.
-  if (rem > 0.005) {
-    const tot = pretax.reduce((t, a) => t + (left.get(a.id) ?? 0), 0);
-    if (tot > 0)
-      for (const a of pretax) takes.set(a.id, (takes.get(a.id) ?? 0) + (Math.min(rem, tot) * (left.get(a.id) ?? 0)) / tot);
+  const order = spouseIsReal ? pretaxOrderFor(household, year) : "split";
+  if (order === "self" || order === "spouse") {
+    takeFrom(order, rem);
+    takeFrom(order === "self" ? "spouse" : "self", rem);
   }
+  // "split" (and anything still owed): pro rata across what's left.
+  if (rem > 0.005) takeFromSet(pretax, rem);
   return pretax.filter((a) => (takes.get(a.id) ?? 0) > 0.005).map((a) => ({ account: a, take: takes.get(a.id)! }));
 }
 
@@ -183,6 +180,10 @@ interface YearContext {
   // preserves the most-appreciated lots for the step-up at death — and the engine's
   // tax math must match the projection's cash-first draw order.
   cashTaxable: number;
+  /** Brokerage (non-cash taxable) balance, and the order the user chose (or the
+   *  assumption) for which of cash/brokerage a taxable withdrawal comes from. */
+  brokerageTaxable: number;
+  taxableOrder: TaxableOrder;
   brokerageGainFraction: number; // unrealized-gain share of a brokerage (non-cash) sale
   balances: { pretax: number; roth: number; taxable: number };
   state: StateCode;
@@ -196,6 +197,18 @@ interface YearContext {
  *  turns on the effective-marginal-rate finite difference — a 2nd tax pass we
  *  only need on the FINAL committed plan, not on the ~40 bisection probes per
  *  year, so the default skips it (a big Monte-Carlo speedup). */
+/** Dollars of a taxable draw that SELL brokerage (and so realize gain), under the
+ *  year's cash/brokerage order. Matches projection.ts drawFromBucket. */
+export function brokerageShareOfDraw(order: TaxableOrder, draw: number, cash: number, brokerage: number): number {
+  if (draw <= 0) return 0;
+  if (order === "brokerage") return Math.min(brokerage, draw) + Math.max(0, draw - brokerage - cash);
+  if (order === "split") {
+    const tot = cash + brokerage;
+    return tot > 0 ? (Math.min(draw, tot) * brokerage) / tot + Math.max(0, draw - tot) : draw;
+  }
+  return Math.max(0, draw - cash);
+}
+
 function evaluate(
   ctx: YearContext,
   draws: Draws,
@@ -209,7 +222,7 @@ function evaluate(
   // distributions are long-term gains too (forced on you yearly, taxable even when
   // reinvested); its SHORT-TERM cap-gain distributions are ordinary income instead.
   const longTermGains =
-    Math.max(0, draws.taxable - ctx.cashTaxable) * ctx.brokerageGainFraction + ctx.ltCapGainDistributions + extraLongTermGains;
+    brokerageShareOfDraw(ctx.taxableOrder, draws.taxable, ctx.cashTaxable, ctx.brokerageTaxable) * ctx.brokerageGainFraction + ctx.ltCapGainDistributions + extraLongTermGains;
   const tax = computeTaxes({
     otherOrdinaryIncome: ctx.pension,
     wages: ctx.wages,
@@ -657,6 +670,7 @@ export function planYear(household: Household, params: PlanParams): YearPlan {
   const brokerageBal = brokerageAccts.reduce((s, a) => s + a.balance, 0);
   const brokerageGain = brokerageAccts.reduce((s, a) => s + Math.max(0, a.balance - (a.costBasis ?? a.balance)), 0);
   const brokerageGainFraction = brokerageBal > 0 ? Math.min(1, brokerageGain / brokerageBal) : 0;
+  const taxableOrder = taxableOrderFor(household, year);
 
   const ctx: YearContext = {
     year,
@@ -674,6 +688,8 @@ export function planYear(household: Household, params: PlanParams): YearPlan {
     taxExemptInterest: household.taxExemptInterestAnnual ?? 0,
     num65Plus,
     cashTaxable,
+    brokerageTaxable: brokerageBal,
+    taxableOrder,
     brokerageGainFraction,
     balances,
     state: household.state ?? "IL",
@@ -1080,7 +1096,7 @@ export function planYear(household: Household, params: PlanParams): YearPlan {
       taxableInterest: household.taxableInterestAnnual ?? 0,
       taxExemptInterest: household.taxExemptInterestAnnual ?? 0,
       saleGains:
-        Math.max(0, draws.taxable - cashTaxable) * brokerageGainFraction +
+        brokerageShareOfDraw(taxableOrder, draws.taxable, cashTaxable, brokerageBal) * brokerageGainFraction +
         (conversionFunding?.byAccount.reduce((t, x) => t + x.gain, 0) ?? 0),
       pretaxWithdrawals: draws.pretax,
       conversion,

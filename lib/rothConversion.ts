@@ -28,7 +28,7 @@ export interface ConversionInputs {
   /** "recommended" (rate-arbitrage, default) or "fillBracket". */
   mode?: "recommended" | "fillBracket";
   /** Survivor (widow's-penalty) assumption, or null to disable. */
-  survivor?: { firstDeathAge: number; spendingFactor: number } | null;
+  survivor?: { firstDeathAge: number; spendingFactor: number; firstWho?: "self" | "spouse" } | null;
   /** Heir's assumed marginal rate on inherited pre-tax (10-year rule). Default 0.24. */
   heirTaxRate?: number;
 }

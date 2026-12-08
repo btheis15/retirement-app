@@ -253,6 +253,12 @@ export function HouseholdProvider({ children }: { children: React.ReactNode }) {
 
   const updateSettings = useCallback(
     (patch: Partial<PlannerSettings>, opts?: { quiet?: boolean }) => {
+      // Decisions made on the example household are the example's, not the
+      // user's: record them apart so they never mark the user's own plan chosen.
+      if (mode === "demo" && patch.decided) {
+        const { decided, ...rest } = patch;
+        patch = { ...rest, decidedDemo: decided };
+      }
       setSettings((prev) => {
         const next = { ...prev, ...patch };
         try {
@@ -264,7 +270,12 @@ export function HouseholdProvider({ children }: { children: React.ReactNode }) {
       });
       if (!opts?.quiet) stampMeta({ touchedAt: Date.now() });
     },
-    [stampMeta],
+    [stampMeta, mode],
+  );
+  // What every screen reads: in demo mode, the example's own decisions.
+  const exposedSettings = useMemo(
+    () => (mode === "demo" ? { ...settings, decided: settings.decidedDemo } : settings),
+    [mode, settings],
   );
 
   const resetOwn = useCallback(() => {
@@ -275,8 +286,9 @@ export function HouseholdProvider({ children }: { children: React.ReactNode }) {
   // A chosen card (settings.returnChoice) is a standing choice like "Expected for
   // MY mix", so when holdings/prices change the numeric rate is re-derived here
   // and nowhere else. Saves that predate returnChoice adopt the card their rate
-  // already matches; the untouched 5% factory default adopts the suggested
-  // Expected card. Any other unmatched rate is a deliberate custom number and is
+  // already matches; the untouched 5% factory default is ASSUMED to be the
+  // Expected card (an assumption only: the markets step labels it "not chosen"
+  // until the user picks a card, tracked in settings.decided.returns). Any other unmatched rate is a deliberate custom number and is
   // NEVER moved (it renders as a "Custom" chip on the markets step).
   useEffect(() => {
     if (!ready) return;
@@ -381,10 +393,10 @@ export function HouseholdProvider({ children }: { children: React.ReactNode }) {
       stampMeta({ touchedAt: Date.now(), balancesAt: Date.now() });
       if (s) {
         setSettings((prev) => {
-          // Treat an imported plan as the user's deliberate state: if the backup
-          // doesn't say otherwise, mark it customized so the goal auto-apply
-          // doesn't overwrite what they just restored.
-          const next = { ...prev, ...s, planCustomized: s.planCustomized ?? true };
+          // A restored backup REPLACES the settings: nothing from the session
+          // before it (an older choice, a decision mark) carries into it. Its
+          // own decisions come with it; anything it predates reads "not chosen".
+          const next = { ...DEFAULT_SETTINGS, ...s, decidedDemo: prev.decidedDemo };
           try {
             localStorage.setItem(KEY_SETTINGS, JSON.stringify(next));
           } catch {
@@ -402,7 +414,7 @@ export function HouseholdProvider({ children }: { children: React.ReactNode }) {
       ready,
       mode,
       household,
-      settings,
+      settings: exposedSettings,
       setMode,
       newExample,
       updateHousehold,
@@ -418,7 +430,7 @@ export function HouseholdProvider({ children }: { children: React.ReactNode }) {
       applyLiveDividends,
       loadOwn,
     }),
-    [ready, mode, household, settings, setMode, newExample, updateHousehold, setAccounts, upsertAccount, removeAccount, updateSettings, resetOwn, meta, stampMeta, applyLivePrices, applyLiveDividends, loadOwn],
+    [ready, mode, household, exposedSettings, setMode, newExample, updateHousehold, setAccounts, upsertAccount, removeAccount, updateSettings, resetOwn, meta, stampMeta, applyLivePrices, applyLiveDividends, loadOwn],
   );
 
   return <Ctx.Provider value={value}>{children}</Ctx.Provider>;

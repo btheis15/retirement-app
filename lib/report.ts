@@ -9,7 +9,7 @@
  */
 
 import { Account, Household, Holding, ageInYear, bucketOf, holdingValue, sumBuckets, BucketTotals, ACCOUNT_KIND_META } from "./accounts";
-import { PlannerSettings, progressFor, taxSourceChosenFor } from "./defaults";
+import { PlannerSettings, progressFor, taxSourceChosenFor, taxPaymentFor } from "./defaults";
 import { buildPlanContext, conversionImpact, ConversionImpact, PlanContext } from "./planContext";
 import { buildChecklist, ChecklistItem } from "./checklist";
 import { buildIrmaaStatus, IrmaaStatus, irmaaRoomPhrase } from "./irmaaStatus";
@@ -99,6 +99,8 @@ export interface ReportData {
   nextAgenda: AgendaItem[];
   /** % to withhold on pre-tax withdrawals to cover the year's tax (null → estimates). */
   withholdPct: number | null;
+  /** How the user chose to pay this year's tax (undefined = not chosen yet). */
+  taxPayment?: "withhold" | "estimates";
   withdrawalRate: number;
 }
 
@@ -167,7 +169,7 @@ export function buildReport(household: Household, settings: PlannerSettings, now
     : irmaa.inSurcharge
       ? `This year's income sets your ${irmaa.billingYear} Medicare premium${irmaa.enrolleesAtBilling > 1 ? "s" : ""} at ${irmaa.label.toLowerCase()} — about $${Math.round(irmaa.perPersonMonthly)}/mo per person above the standard premium.`
       : `No Medicare surcharge at this income${irmaa.atTop ? "" : ` — ${irmaaRoomPhrase(irmaa)}`}.`;
-  const todo = buildChecklist(household, planConv, { yearTaxTotal, irmaaLine, taxSourceChosen: taxSourceChosenFor(settings, year), now, ...progressFor(settings, year) });
+  const todo = buildChecklist(household, planConv, { yearTaxTotal, irmaaLine, taxSourceChosen: taxSourceChosenFor(settings, year), taxPayment: taxPaymentFor(settings, year), now, ...progressFor(settings, year) });
   const medicareEligible = plan.selfAge >= 65 || (hasSpouse && plan.spouseAge >= 65);
   // Tax withheld from the conversion is paid by the custodian, not set aside.
   const convWithheld = activeProj.rows[0]?.conversionFunding?.withheld ?? 0;
@@ -269,6 +271,7 @@ export function buildReport(household: Household, settings: PlannerSettings, now
     agenda: quarterAgenda(quarter, agendaCtx),
     nextAgenda: quarterAgenda(next, agendaCtx),
     withholdPct,
+    taxPayment: taxPaymentFor(settings, year),
     withdrawalRate: total > 0 ? totalDraw / total : 0,
   };
 }

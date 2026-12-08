@@ -3,7 +3,8 @@
 import { useEffect, useMemo, useState } from "react";
 import { useStore } from "@/components/HouseholdProvider";
 import { Card, SectionTitle, Explainer, Info, Pill, Callout } from "@/components/ui";
-import { projectLifetime } from "@/lib/projection";
+import { projectLifetime, ProjectionAssumptions } from "@/lib/projection";
+import { activeAssumptions } from "@/lib/planContext";
 import { Household, sumBuckets } from "@/lib/accounts";
 import { returnModel } from "@/lib/returns";
 import { matchReturnChoice } from "@/lib/returnOptions";
@@ -12,13 +13,9 @@ import { SPEND_MAX } from "@/lib/defaults";
 
 const SPEND_STEP = 5_000;
 
-interface SpendBase {
-  strategy: "smart" | "conventional" | "proportional";
-  bracketTarget: 0.12 | 0.22 | 0.24 | 0.32;
-  returnRate: number;
-  inflationRate: number;
-  endAge: number;
-}
+/** The user's full set of choices (planContext.activeAssumptions), so the
+ *  what-if spending numbers use the same plan as every other screen. */
+type SpendBase = ProjectionAssumptions;
 
 /**
  * Highest annual after-tax spend the portfolio can sustain over the horizon:
@@ -143,13 +140,7 @@ export function SpendingPowerCard() {
   // chosen card tracks the mix there; a custom rate is never touched here.)
   const rm = useMemo(() => returnModel(household.accounts), [JSON.stringify(household.accounts)]);
 
-  const base: SpendBase = {
-    strategy: settings.strategy,
-    bracketTarget: settings.bracketTarget,
-    returnRate: settings.returnRate,
-    inflationRate: settings.inflationRate,
-    endAge: settings.endAge,
-  };
+  const base: SpendBase = useMemo(() => activeAssumptions(settings), [settings]);
 
   const chosen = useMemo(() => projectLifetime({ ...household, annualSpending: whatIf }, base), [household, settings, whatIf]);
 

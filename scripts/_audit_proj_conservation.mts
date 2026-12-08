@@ -168,13 +168,13 @@ function replica(household: any, A: any) {
     magiByYear.set(year, plan.tax.magi);
 
     // Pre-tax: each RMD from its owner, the rest from whoever's RMDs start first.
-    for (const { account, take } of pretaxTakes(h, h.accounts, plan.withdrawals.pretax, plan.rmdDetails)) account.balance -= Math.min(account.balance, take);
+    for (const { account, take } of pretaxTakes(h, h.accounts, plan.withdrawals.pretax, plan.rmdDetails, plan.year)) account.balance -= Math.min(account.balance, take);
     const brkBefore = useDivModel ? brokNow() : 0;
     drawBucket(h.accounts, "taxable", plan.withdrawals.taxable);
     if (useDivModel && brkBefore > 0) shareFraction *= brokNow() / brkBefore;
     drawBucket(h.accounts, "roth", plan.withdrawals.roth);
     if (plan.conversion > 0) {
-      for (const { account, take } of pretaxTakes(h, h.accounts, plan.conversion)) account.balance -= Math.min(account.balance, take);
+      for (const { account, take } of pretaxTakes(h, h.accounts, plan.conversion, [], plan.year)) account.balance -= Math.min(account.balance, take);
       // The user's tax-payment choice (planYear's conversionFunding): what's paid
       // from savings / a brokerage sale leaves taxable (cash first), what's
       // withheld never reaches the Roth.

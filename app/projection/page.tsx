@@ -9,7 +9,7 @@ import { Card, PageTitle, SectionTitle, Stat, Pill, Disclaimer, Callout, Explain
 import { StackedArea, Bars, CompareBars, AnimatedNumber, FanChart } from "@/components/charts";
 import { projectLifetime } from "@/lib/projection";
 import { detectMilestones } from "@/lib/milestones";
-import { conversionImpact } from "@/lib/planContext";
+import { activeAssumptions, conversionImpact } from "@/lib/planContext";
 import { MonteCarloResult } from "@/lib/monteCarlo";
 import { computeMonteCarlo } from "@/lib/mcClient";
 import { runStressTests } from "@/lib/stressTest";
@@ -47,45 +47,12 @@ export default function ProjectionPage() {
   // toggles (today's-dollars, sex for longevity, the goal flag) never retrigger
   // the heavy engines. household is referentially stable until accounts/people
   // actually change, so it's safe as an object dep.
-  const computeKey = JSON.stringify({
-    st: settings.strategy,
-    bt: settings.bracketTarget,
-    rr: settings.returnRate,
-    ir: settings.inflationRate,
-    ea: settings.endAge,
-    uc: settings.useConversions,
-    cua: settings.convertUntilAge,
-    cm: settings.convertMode,
-    sm: settings.survivorModel,
-    fda: settings.firstDeathAge,
-    htr: settings.heirTaxRate,
-    sp: settings.spendingStrategy,
-    dm: settings.dividendMode,
-    cts: settings.conversionTaxSource,
-    ctp: JSON.stringify(settings.conversionTaxPlans ?? {}),
-    cta: (settings.conversionTaxAccounts ?? []).map((x) => (typeof x === "string" ? x : `${x.id}:${x.mode}:${x.value}`)).join(","),
-    cp: settings.conversionPick ?? null,
-  });
+  const assumptions = activeAssumptions(settings);
+  const computeKey = JSON.stringify(assumptions);
 
   const result = useMemo(() => {
-    const base = {
-      bracketTarget: settings.bracketTarget,
-      returnRate: settings.returnRate,
-      inflationRate: settings.inflationRate,
-      endAge: settings.endAge,
-      survivor: survivorFromSettings(settings),
-      heirTaxRate: settings.heirTaxRate,
-      spendingStrategy: settings.spendingStrategy,
-      dividendMode: settings.dividendMode,
-      conversionTaxSource: settings.conversionTaxSource,
-      conversionTaxAccounts: settings.conversionTaxAccounts,
-      conversionTaxByYear: settings.conversionTaxPlans,
-    };
-    const chosen = projectLifetime(household, {
-      ...base,
-      strategy: settings.strategy,
-      convert: convertFromSettings(settings),
-    });
+    const { strategy: _s, convert: _c, ...base } = assumptions;
+    const chosen = projectLifetime(household, assumptions);
     const smart = projectLifetime(household, { ...base, strategy: "smart" });
     const conventional = projectLifetime(household, { ...base, strategy: "conventional" });
     const milestones = detectMilestones(household, chosen);
@@ -113,21 +80,7 @@ export default function ProjectionPage() {
     computeMonteCarlo({
       kind: "mc",
       household,
-      assumptions: {
-        strategy: settings.strategy,
-        bracketTarget: settings.bracketTarget,
-        returnRate: settings.returnRate,
-        inflationRate: settings.inflationRate,
-        endAge: settings.endAge,
-        convert: convertFromSettings(settings),
-        survivor: survivorFromSettings(settings),
-        heirTaxRate: settings.heirTaxRate,
-        spendingStrategy: settings.spendingStrategy,
-      dividendMode: settings.dividendMode,
-      conversionTaxSource: settings.conversionTaxSource,
-      conversionTaxAccounts: settings.conversionTaxAccounts,
-      conversionTaxByYear: settings.conversionTaxPlans,
-      },
+      assumptions,
       model: returnModel(household.accounts),
       runs: MC_RUNS,
     })
@@ -148,21 +101,7 @@ export default function ProjectionPage() {
   // Deterministic sequence-of-returns stress tests (cheap, no randomness).
   const stress = useMemo(
     () =>
-      runStressTests(household, {
-        strategy: settings.strategy,
-        bracketTarget: settings.bracketTarget,
-        returnRate: settings.returnRate,
-        inflationRate: settings.inflationRate,
-        endAge: settings.endAge,
-        convert: convertFromSettings(settings),
-        survivor: survivorFromSettings(settings),
-        heirTaxRate: settings.heirTaxRate,
-        spendingStrategy: settings.spendingStrategy,
-      dividendMode: settings.dividendMode,
-      conversionTaxSource: settings.conversionTaxSource,
-      conversionTaxAccounts: settings.conversionTaxAccounts,
-      conversionTaxByYear: settings.conversionTaxPlans,
-      }),
+      runStressTests(household, assumptions),
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [household, computeKey],
   );
@@ -201,16 +140,7 @@ export default function ProjectionPage() {
     setSolving(true);
     setSafe(null);
     setSolveProg(0);
-    const baseA = {
-      strategy: settings.strategy,
-      bracketTarget: settings.bracketTarget,
-      returnRate: settings.returnRate,
-      inflationRate: settings.inflationRate,
-      endAge: settings.endAge,
-      convert: convertFromSettings(settings),
-      survivor: survivorFromSettings(settings),
-      heirTaxRate: settings.heirTaxRate,
-    } as const;
+    const baseA = assumptions;
     // Both ends at the SAME 90% confidence — they differ only by whether you flex
     // spending in downturns, so the comparison is honest (apples to apples).
     // The flat end is the app-wide "safe to spend" number (Plan tab, walkthrough,
@@ -226,21 +156,7 @@ export default function ProjectionPage() {
     setSolving(false);
   };
 
-  const crossCheckAssumptions = () => ({
-    strategy: settings.strategy,
-    bracketTarget: settings.bracketTarget,
-    returnRate: settings.returnRate,
-    inflationRate: settings.inflationRate,
-    endAge: settings.endAge,
-    convert: convertFromSettings(settings),
-    survivor: survivorFromSettings(settings),
-    heirTaxRate: settings.heirTaxRate,
-    spendingStrategy: settings.spendingStrategy,
-      dividendMode: settings.dividendMode,
-      conversionTaxSource: settings.conversionTaxSource,
-      conversionTaxAccounts: settings.conversionTaxAccounts,
-      conversionTaxByYear: settings.conversionTaxPlans,
-  });
+  const crossCheckAssumptions = () => assumptions;
 
   const runBootstrap = () => {
     setBootLoading(true);
@@ -642,7 +558,7 @@ export default function ProjectionPage() {
         real={real}
         isCouple={!!household.spouse && household.spouse.birthYear > 1900}
         survivorModel={settings.survivorModel}
-        spendingFactor={SURVIVOR_SPENDING_FACTOR}
+        spendingFactor={settings.survivorSpendingFactor ?? SURVIVOR_SPENDING_FACTOR}
       />
 
       {/* What-if spending explorer — demoted and collapsed. Your SAFE number is the

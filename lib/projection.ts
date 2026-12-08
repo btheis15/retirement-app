@@ -10,7 +10,7 @@
  * assumptions, not predictions.
  */
 
-import { Account, Household, bucketOf } from "./accounts";
+import { Account, Household, bucketOf, splitTaxableDraw, taxableOrderFor, TaxableOrder, SurplusTo, SURPLUS_TO_UNCHOSEN } from "./accounts";
 import { planYear, StrategyId, BracketTarget, YearPlan, ConversionTaxSource, ConversionTaxPick, ConversionFunding, pretaxTakes } from "./optimizer";
 import { adjustedAnnualBenefit, fullRetirementAge, earningsTestEndYear, arfAdjustedClaimAge } from "./socialSecurity";
 import { dividendBreakdown, bucketGrowthFactor } from "./dividends";
@@ -37,12 +37,12 @@ export interface ProjectionAssumptions {
     yearAmount?: { year: number; amount: number } | null;
   } | null;
   /**
-   * Model the surviving-spouse years (widow's penalty). After the OLDER spouse
-   * reaches `firstDeathAge`, the survivor files SINGLE (half-width brackets),
+   * Model the surviving-spouse years (widow's penalty). After the spouse who
+   * passes first (`firstWho`, else the older) reaches `firstDeathAge`, the survivor files SINGLE (half-width brackets),
    * keeps only the larger Social Security check, inherits the pre-tax (RMDs
    * continue on their age), and spends `spendingFactor`× the couple's amount.
    */
-  survivor?: { firstDeathAge: number; spendingFactor: number } | null;
+  survivor?: { firstDeathAge: number; spendingFactor: number; firstWho?: "self" | "spouse" } | null;
   /** Monte Carlo: per-year nominal return (yearIndex from start). Overrides the
    *  flat returnRate for growth when present. */
   returnFor?: ((yearIndex: number) => number) | null;
@@ -75,6 +75,11 @@ export interface ProjectionAssumptions {
   conversionTaxByYear?: Record<string, { source: ConversionTaxSource; accounts?: ConversionTaxPick[] }>;
 }
 
+/** Every assumption except the plan itself (strategy, bracket, conversions):
+ *  the user's other choices, which every plan is run with. Built in one place
+ *  (planContext.baseAssumptions) so a new choice can't be left out anywhere. */
+export type BaseAssumptions = Omit<ProjectionAssumptions, "strategy" | "bracketTarget" | "convert">;
+
 export interface ProjectionRow {
   year: number;
   selfAge: number;
@@ -85,6 +90,9 @@ export interface ProjectionRow {
   fromRoth: number;
   /** Pre-tax dollars rolled to Roth this year (0 if none). */
   conversion: number;
+  /** After-tax money left over this year (forced RMD beyond spending) and put
+   *  where the user chose (household.surplusTo). */
+  leftoverSaved: number;
   /** How that conversion's tax was paid (cash / brokerage sale / withheld) and
    *  what reached the Roth; null when nothing converted. */
   conversionFunding: ConversionFunding | null;
@@ -189,19 +197,22 @@ function cloneHousehold(h: Household): Household {
 }
 
 /** Draw `amount` out of the accounts in one bucket, basis-aware. Pre-tax/Roth are
- *  drawn pro-rata. The TAXABLE bucket is drawn CASH-FIRST: cash/savings (no embedded
- *  gain) is spent before any appreciated brokerage, so the least capital gain is
- *  realized and the most-appreciated lots are preserved for the step-up at death.
- *  This matches the optimizer's cash-first gain assumption (see optimizer.ts ctx). */
-function drawFromBucket(accounts: Account[], bucket: "pretax" | "roth" | "taxable", amount: number) {
+ *  drawn pro-rata. The TAXABLE bucket follows the user's cash/brokerage order for
+ *  the year (taxableOrderFor; "cash first" until they choose), matching the
+ *  optimizer's gain math (brokerageShareOfDraw). */
+export function drawFromBucket(accounts: Account[], bucket: "pretax" | "roth" | "taxable", amount: number, order: TaxableOrder = "cash") {
   if (amount <= 0) return;
   const inBucket = accounts.filter((a) => bucketOf(a.kind) === bucket);
   const total = inBucket.reduce((s, a) => s + a.balance, 0);
   if (total <= 0) return;
 
   if (bucket === "taxable") {
-    // 1) Drain cash/savings first (zero gain realized).
-    let remaining = amount;
+    const cashTot = inBucket.filter((x) => x.kind === "cash").reduce((s, a) => s + a.balance, 0);
+    const brkTot = total - cashTot;
+    // How much comes from cash under the chosen order; brokerage covers the rest.
+    const parts = splitTaxableDraw(order, amount, cashTot, brkTot);
+    // 1) The cash part (zero gain realized).
+    let remaining = parts.cash;
     for (const a of inBucket.filter((x) => x.kind === "cash")) {
       if (remaining <= 0) break;
       if (a.balance <= 0) continue;
@@ -210,7 +221,8 @@ function drawFromBucket(accounts: Account[], bucket: "pretax" | "roth" | "taxabl
       a.balance -= take;
       remaining -= take;
     }
-    // 2) Then sell brokerage pro-rata (blended basis, matching the engine's tax calc).
+    // 2) The brokerage part, sold pro-rata (blended basis, matching the engine's tax calc).
+    remaining += parts.brokerage;
     if (remaining > 0) {
       const brk = inBucket.filter((x) => x.kind !== "cash");
       const brkTotal = brk.reduce((s, a) => s + a.balance, 0);
@@ -235,13 +247,17 @@ function drawFromBucket(accounts: Account[], bucket: "pretax" | "roth" | "taxabl
   }
 }
 
-/** Credit converted dollars into the largest Roth account (or open one). */
-function creditRoth(accounts: Account[], amount: number) {
+/** Credit converted dollars into the OWNER's Roth: a conversion can only land in
+ *  the converting person's own Roth (an IRA can't be converted into a spouse's
+ *  Roth). Their largest Roth IRA, else their largest Roth of any kind, else a new
+ *  Roth IRA in their name. */
+function creditRoth(accounts: Account[], amount: number, owner: "self" | "spouse") {
   if (amount <= 0) return;
-  const roths = accounts.filter((a) => bucketOf(a.kind) === "roth");
-  const target = roths.sort((a, b) => b.balance - a.balance)[0];
+  const mine = accounts.filter((a) => bucketOf(a.kind) === "roth" && (a.owner ?? "self") === owner);
+  const byBal = (xs: Account[]) => [...xs].sort((a, b) => b.balance - a.balance)[0];
+  const target = byBal(mine.filter((a) => a.kind === "roth_ira")) ?? byBal(mine);
   if (target) target.balance += amount;
-  else accounts.push({ id: "roth-converted", label: "Roth (converted)", kind: "roth_ira", owner: "self", balance: amount });
+  else accounts.push({ id: `roth-converted-${owner}`, label: "Roth IRA (converted)", kind: "roth_ira", owner, balance: amount });
 }
 
 /**
@@ -252,17 +268,23 @@ function creditRoth(accounts: Account[], amount: number) {
  * to the Roth.
  */
 /** Take pre-tax money account by account (see pretaxTakes: each RMD from its
- *  owner, the rest from whoever's RMDs start first). */
-function drawPretax(h: Household, amount: number, rmd: { owner: "self" | "spouse"; amount: number }[] = []) {
-  for (const { account, take } of pretaxTakes(h, h.accounts, amount, rmd)) account.balance -= Math.min(account.balance, take);
+ *  owner, the rest in the order the user chose for that year). */
+function drawPretax(h: Household, year: number, amount: number, rmd: { owner: "self" | "spouse"; amount: number }[] = []) {
+  const byOwner = { self: 0, spouse: 0 };
+  for (const { account, take } of pretaxTakes(h, h.accounts, amount, rmd, year)) {
+    const t = Math.min(account.balance, take);
+    account.balance -= t;
+    byOwner[(account.owner ?? "self") === "spouse" ? "spouse" : "self"] += t;
+  }
+  return byOwner;
 }
 
-function applyConversion(h: Household, plan: YearPlan) {
+export function applyConversion(h: Household, plan: YearPlan) {
   const accounts = h.accounts;
   const gross = plan.conversion;
   if (gross <= 0) return;
   const f = plan.conversionFunding;
-  drawPretax(h, gross);
+  const byOwner = drawPretax(h, plan.year, gross);
   for (const p of f?.byAccount ?? []) {
     const a = accounts.find((x) => x.id === p.id);
     if (!a || a.balance <= 0) continue;
@@ -270,7 +292,12 @@ function applyConversion(h: Household, plan: YearPlan) {
     if (a.costBasis != null) a.costBasis = a.costBasis * (1 - take / a.balance);
     a.balance -= take;
   }
-  creditRoth(accounts, f ? f.toRoth : gross);
+  // Each person's converted dollars land in their own Roth; tax withheld comes
+  // out of each conversion in proportion to its size.
+  const toRoth = f ? f.toRoth : gross;
+  const drawn = byOwner.self + byOwner.spouse;
+  if (drawn <= 0) return creditRoth(accounts, toRoth, "self");
+  for (const o of ["self", "spouse"] as const) creditRoth(accounts, (toRoth * byOwner[o]) / drawn, o);
 }
 
 /**
@@ -290,11 +317,22 @@ function distributeFromBrokerage(accounts: Account[], amount: number) {
   for (const a of brk) a.balance -= a.balance * ratio;
 }
 
-/** Reinvest after-tax surplus cash into the brokerage (new money = full basis).
- *  Opens a brokerage account if the household has none, so forced RMD surplus is
- *  never silently dropped. */
-function reinvestSurplus(accounts: Account[], amount: number) {
+/** Put after-tax surplus (RMD money beyond spending) where the user chose:
+ *  "brokerage" invests it (new money = full basis; opens a brokerage account if
+ *  there is none), "cash" keeps it in savings (which the forecast doesn't grow).
+ *  Never silently dropped. */
+export function reinvestSurplus(accounts: Account[], amount: number, to: SurplusTo = "brokerage") {
   if (amount <= 0) return;
+  if (to === "cash") {
+    let cash = accounts.find((a) => a.kind === "cash");
+    if (!cash) {
+      cash = { id: "surplus-cash", label: "Savings (leftover RMD money)", kind: "cash", owner: "self", balance: 0, costBasis: 0 };
+      accounts.push(cash);
+    }
+    cash.balance += amount;
+    if (cash.costBasis != null) cash.costBasis += amount;
+    return;
+  }
   // Strictly a BROKERAGE account — never fall back to cash, which growAll()
   // treats as non-growing: parking decades of forced-RMD surplus at 0% for a
   // pretax+cash household understated the ending estate by millions.
@@ -410,10 +448,12 @@ export function projectLifetime(household: Household, assumptions: ProjectionRes
     }
   }
 
-  // Survivor (widow's-penalty) setup: the OLDER spouse dies at firstDeathAge; the
-  // younger spouse survives, files single, keeps the larger SS, and inherits the
-  // pre-tax (RMDs then run on the survivor's age). Applied once, at the transition.
-  const olderWho = h.self.birthYear <= h.spouse.birthYear ? "self" : "spouse";
+  // Survivor (widow's-penalty) setup: the spouse the user says passes first (the
+  // older one until they choose) dies at firstDeathAge; the other survives, files
+  // single, keeps the larger SS, and inherits the pre-tax (RMDs then run on the
+  // survivor's age). Applied once, at the transition. (`olderWho` names the one
+  // who passes first.)
+  const olderWho = survivor?.firstWho ?? (h.self.birthYear <= h.spouse.birthYear ? "self" : "spouse");
   const survivorWho = olderWho === "self" ? "spouse" : "self";
   const firstDeathYear = survivor ? h[olderWho].birthYear + survivor.firstDeathAge : Infinity;
   let survivorApplied = false;
@@ -589,12 +629,13 @@ export function projectLifetime(household: Household, assumptions: ProjectionRes
     for (const e of plan.earningsTest) monthsWithheld[e.who] += e.monthsWithheldEquivalent;
 
     // Apply withdrawals. pretax draw includes the RMD.
-    drawPretax(h, plan.withdrawals.pretax, plan.rmdDetails);
+    drawPretax(h, plan.year, plan.withdrawals.pretax, plan.rmdDetails);
     // Track how much of the dividend-paying (non-cash) position the taxable draw
     // actually sells — cash-first means small draws sell zero brokerage, so they
     // don't cut the dividend. Price growth never moves shareFraction.
     const brokBeforeDraw = useDivModel ? brokBalNow() : 0;
-    drawFromBucket(h.accounts, "taxable", plan.withdrawals.taxable);
+    const tOrder = taxableOrderFor(h, year);
+    drawFromBucket(h.accounts, "taxable", plan.withdrawals.taxable, tOrder);
     if (useDivModel && brokBeforeDraw > 0) shareFraction *= brokBalNow() / brokBeforeDraw;
     drawFromBucket(h.accounts, "roth", plan.withdrawals.roth);
 
@@ -615,11 +656,11 @@ export function projectLifetime(household: Household, assumptions: ProjectionRes
     const premiumFromSavings = Math.max(0, irmaaCost - Math.max(0, leftover));
     if (reinvestAmt > 0) {
       const brokBeforeReinvest = useDivModel ? brokBalNow() : 0;
-      reinvestSurplus(h.accounts, reinvestAmt);
+      reinvestSurplus(h.accounts, reinvestAmt, h.surplusTo ?? SURPLUS_TO_UNCHOSEN);
       if (useDivModel && brokBeforeReinvest > 0) shareFraction *= brokBalNow() / brokBeforeReinvest;
     } else if (premiumFromSavings > 0) {
       const brokBeforePremium = useDivModel ? brokBalNow() : 0;
-      drawFromBucket(h.accounts, "taxable", premiumFromSavings);
+      drawFromBucket(h.accounts, "taxable", premiumFromSavings, tOrder);
       if (useDivModel && brokBeforePremium > 0) shareFraction *= brokBalNow() / brokBeforePremium;
     }
 
@@ -702,6 +743,7 @@ export function projectLifetime(household: Household, assumptions: ProjectionRes
       fromTaxable: plan.withdrawals.taxable,
       fromRoth: plan.withdrawals.roth,
       conversion: plan.conversion,
+      leftoverSaved: reinvestAmt,
       conversionFunding: plan.conversionFunding,
       tax: plan.tax.totalTax,
       taxableSS: plan.tax.taxableSocialSecurity,
