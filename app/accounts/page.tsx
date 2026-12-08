@@ -133,6 +133,21 @@ export default function AccountsPage() {
                 age <span className="tabular font-semibold text-foreground/80">{thisYear - p.birthYear}</span>
               </div>
             </div>
+            <Field label="Birth month (when Social Security's first check comes)" className="mt-2">
+              <select
+                className={INPUT}
+                value={p.birthMonth ?? ""}
+                aria-label={`${p.label || who} birth month`}
+                onChange={(e) => updateHousehold({ [who]: { ...p, birthMonth: e.target.value ? Number(e.target.value) : undefined } } as never)}
+              >
+                <option value="">Not set (assumes mid-year)</option>
+                {["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"].map((m, i) => (
+                  <option key={m} value={i + 1}>
+                    {m}
+                  </option>
+                ))}
+              </select>
+            </Field>
             {/* SS claim age is a coached decision (compares breakeven, survivor angle) —
                 read-only here, with a single home in the walkthrough to change it. */}
             <Field label="SS claim age" className="mt-2">

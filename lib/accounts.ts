@@ -150,6 +150,13 @@ export interface Person {
   socialSecurityAnnual: number;
   /** Age Social Security starts (benefit assumed 0 before this age). */
   ssClaimAge: number;
+  /** Birth month, 1–12. Decides how many Social Security checks arrive in the
+   *  year this person reaches their claim age. Unset → mid-year (June). */
+  birthMonth?: number;
+  /** The month the first Social Security check actually arrives (or will), for
+   *  someone who knows it. Applies only while `year` is still their claim year
+   *  (birthYear + ssClaimAge), so it can't go stale if the claim age changes. */
+  ssFirstCheck?: { year: number; month: number };
   /** Earned income while (still) working. Unset → not working. */
   work?: WorkIncome;
 }

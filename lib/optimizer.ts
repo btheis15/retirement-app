@@ -31,7 +31,7 @@ import {
   monthsWorkedInYear,
   otherIncomeForYear,
 } from "./accounts";
-import { adjustedAnnualBenefit, earningsTestWithholding } from "./socialSecurity";
+import { adjustedAnnualBenefit, earningsTestWithholding, ssChecksInYear } from "./socialSecurity";
 import { money } from "./format";
 
 export type StrategyId = "smart" | "conventional" | "proportional";
@@ -93,6 +93,56 @@ export function computeRmd(household: Household, year: number): { total: number;
     details.push({ owner: who, age, startAge, pretaxBalance, factor, amount });
   }
   return { total: details.reduce((s, d) => s + d.amount, 0), details };
+}
+
+/** Which pre-tax accounts a year's pre-tax money comes out of, and how much
+ *  from each. Each person's RMD comes from their OWN accounts (the law). Any
+ *  more (a voluntary withdrawal, a Roth conversion) comes first from the person
+ *  whose RMDs start soonest, then the other: that shrinks the balance that
+ *  faces forced withdrawals first and leaves the later-RMD spouse's money
+ *  deferring. Within one person, accounts share pro rata.
+ *  `rmd` = each owner's RMD already due from `accounts` (omit when it's been
+ *  taken, e.g. for a conversion after the year's withdrawals). */
+export function pretaxTakes(
+  household: Household,
+  accounts: Account[],
+  amount: number,
+  rmd: { owner: "self" | "spouse"; amount: number }[] = [],
+): { account: Account; take: number }[] {
+  const spouseIsReal = household.spouse.birthYear > 1900;
+  const ownerOf = (a: Account): "self" | "spouse" => (a.owner === "spouse" && spouseIsReal ? "spouse" : "self");
+  const pretax = accounts.filter((a) => bucketOf(a.kind) === "pretax" && a.balance > 0);
+  const left = new Map(pretax.map((a) => [a.id, a.balance]));
+  const takes = new Map<string, number>();
+  let rem = Math.max(0, amount);
+  const takeFrom = (owner: "self" | "spouse", want: number) => {
+    const own = pretax.filter((a) => ownerOf(a) === owner);
+    const bal = own.reduce((t, a) => t + (left.get(a.id) ?? 0), 0);
+    const use = Math.min(bal, want, rem);
+    if (use <= 0.005 || bal <= 0) return;
+    for (const a of own) {
+      const t = (use * (left.get(a.id) ?? 0)) / bal;
+      left.set(a.id, (left.get(a.id) ?? 0) - t);
+      takes.set(a.id, (takes.get(a.id) ?? 0) + t);
+    }
+    rem -= use;
+  };
+  for (const r of rmd) takeFrom(r.owner, r.amount);
+  const owners = (["self", "spouse"] as const)
+    .filter((w) => w === "self" || spouseIsReal)
+    .sort((a, b) => {
+      const pa = household[a], pb = household[b];
+      const ra = pa.birthYear + rmdStartAge(pa.birthYear), rb = pb.birthYear + rmdStartAge(pb.birthYear);
+      return ra !== rb ? ra - rb : pa.birthYear - pb.birthYear;
+    });
+  for (const w of owners) takeFrom(w, rem);
+  // Anything still owed (only if balances were short) comes pro rata from what's left.
+  if (rem > 0.005) {
+    const tot = pretax.reduce((t, a) => t + (left.get(a.id) ?? 0), 0);
+    if (tot > 0)
+      for (const a of pretax) takes.set(a.id, (takes.get(a.id) ?? 0) + (Math.min(rem, tot) * (left.get(a.id) ?? 0)) / tot);
+  }
+  return pretax.filter((a) => (takes.get(a.id) ?? 0) > 0.005).map((a) => ({ account: a, take: takes.get(a.id)! }));
 }
 
 interface YearContext {
@@ -265,6 +315,26 @@ export interface YearPlan {
     ordinaryDividends: number;
     taxableInterest: number;
     taxExemptInterest: number;
+  };
+  /** Everything the IRS counts as income this year, by type (gross, before any
+   *  tax), the conversion included. Money that isn't income (Roth withdrawals,
+   *  the cost-basis part of a brokerage sale) is left out. */
+  income: {
+    wages: number;
+    socialSecurity: number;
+    pension: number;
+    otherIncome: number;
+    qualifiedDividends: number;
+    ordinaryDividends: number;
+    capGainDistributions: number;
+    taxableInterest: number;
+    taxExemptInterest: number;
+    /** Gain realized by selling brokerage investments (for spending, and for
+     *  paying a conversion's tax). */
+    saleGains: number;
+    /** Pre-tax (IRA/401k) withdrawals, RMD included. */
+    pretaxWithdrawals: number;
+    conversion: number;
   };
   /** Payroll tax (FICA/SE) on this year's wages — a cash cost shown separately;
    *  NOT inside `tax.totalTax` (income tax only). */
@@ -520,13 +590,19 @@ export function planYear(household: Household, params: PlanParams): YearPlan {
   // The stored benefit is the full-retirement (PIA) amount; the actual check is
   // reduced for early claiming or boosted by delayed-retirement credits, and is
   // only received once each spouse reaches their claim age.
+  // In the claim year itself, only the checks from the first one on (see
+  // ssChecksInYear); a full year after that.
   const ssSelf =
     selfAge >= household.self.ssClaimAge
-      ? adjustedAnnualBenefit(household.self.socialSecurityAnnual, household.self.birthYear, household.self.ssClaimAge)
+      ? (adjustedAnnualBenefit(household.self.socialSecurityAnnual, household.self.birthYear, household.self.ssClaimAge) *
+          ssChecksInYear(household.self, year)) /
+        12
       : 0;
   const ssSpouse =
     spouseAge >= household.spouse.ssClaimAge
-      ? adjustedAnnualBenefit(household.spouse.socialSecurityAnnual, household.spouse.birthYear, household.spouse.ssClaimAge)
+      ? (adjustedAnnualBenefit(household.spouse.socialSecurityAnnual, household.spouse.birthYear, household.spouse.ssClaimAge) *
+          ssChecksInYear(household.spouse, year)) /
+        12
       : 0;
   // Earned income (a still-working spouse, part-time work, or the final months of
   // the year someone retires) — per person, prorated in the stop year, growing
@@ -992,6 +1068,22 @@ export function planYear(household: Household, params: PlanParams): YearPlan {
       ordinaryDividends: household.ordinaryDividendsAnnual ?? 0,
       taxableInterest: household.taxableInterestAnnual ?? 0,
       taxExemptInterest: household.taxExemptInterestAnnual ?? 0,
+    },
+    income: {
+      wages,
+      socialSecurity: socialSecurityPayable,
+      pension: household.pensionAnnual,
+      otherIncome: streams.total,
+      qualifiedDividends: household.brokerageDividendsAnnual,
+      ordinaryDividends: household.ordinaryDividendsAnnual ?? 0,
+      capGainDistributions: (household.ltCapGainDistributionsAnnual ?? 0) + (household.stCapGainDistributionsAnnual ?? 0),
+      taxableInterest: household.taxableInterestAnnual ?? 0,
+      taxExemptInterest: household.taxExemptInterestAnnual ?? 0,
+      saleGains:
+        Math.max(0, draws.taxable - cashTaxable) * brokerageGainFraction +
+        (conversionFunding?.byAccount.reduce((t, x) => t + x.gain, 0) ?? 0),
+      pretaxWithdrawals: draws.pretax,
+      conversion,
     },
     ficaTax,
     ssWithheld,

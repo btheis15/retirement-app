@@ -32,8 +32,10 @@ const CY = new Date().getFullYear();
 const acct = { id: "a", label: "IRA", kind: "traditional_ira", owner: "self", balance: 800_000 } as Household["accounts"][number];
 const hh = (selfSS: { pia: number; claim: number; work?: WorkIncome }, spouse?: { pia: number; claim: number; work?: WorkIncome }): Household =>
   ({
-    self: { label: "You", birthYear: CY - 62, socialSecurityAnnual: selfSS.pia, ssClaimAge: selfSS.claim, work: selfSS.work },
-    spouse: { label: "Sp", birthYear: CY - 62, socialSecurityAnnual: spouse?.pia ?? 0, ssClaimAge: spouse?.claim ?? 67, work: spouse?.work },
+    // A January first check, so each claim year pays all 12 months and the
+    // earnings-test math is checked on whole years.
+    self: { label: "You", birthYear: CY - 62, socialSecurityAnnual: selfSS.pia, ssClaimAge: selfSS.claim, work: selfSS.work, ssFirstCheck: { year: CY - 62 + selfSS.claim, month: 1 } },
+    spouse: { label: "Sp", birthYear: CY - 62, socialSecurityAnnual: spouse?.pia ?? 0, ssClaimAge: spouse?.claim ?? 67, work: spouse?.work, ssFirstCheck: { year: CY - 62 + (spouse?.claim ?? 67), month: 1 } },
     pensionAnnual: 0, annualSpending: 40_000, brokerageDividendsAnnual: 0, state: "IL",
     accounts: [{ ...acct }],
   }) as Household;

@@ -31,9 +31,11 @@ import {
   earningsTestWithholding,
   CLAIM_MIN,
   CLAIM_MAX,
+  ssChecksInYear,
+  ssFirstCheckMonth,
 } from "@/lib/socialSecurity";
 import { ageInYear, bucketOf, Household, wageForYear, monthsWorkedInYear } from "@/lib/accounts";
-import { conversionPickFor, convertFromSettings, GoalId, PlannerSettings, survivorFromSettings, taxFutureSame, taxPlanFor, taxSourceChosenFor, YearDecision } from "@/lib/defaults";
+import { conversionPickFor, convertFromSettings, GoalId, PlannerSettings, progressFor, survivorFromSettings, taxFutureSame, taxPlanFor, taxSourceChosenFor, YearDecision } from "@/lib/defaults";
 import { MonteCarloResult } from "@/lib/monteCarlo";
 import { computeMonteCarlo } from "@/lib/mcClient";
 import { returnModel } from "@/lib/returns";
@@ -169,8 +171,17 @@ export default function PlanPage() {
     const medicareEligible = plan.selfAge >= 65 || (spouseReal && plan.spouseAge >= 65);
     // Tax withheld from the conversion is paid by the custodian, not set aside.
     const withheld = activeProj.rows[0]?.conversionFunding?.withheld ?? 0;
-    return buildYearPace(plan, { now: new Date(), medicareEligible, extraTax: Math.max(0, thisYearConversionTax - withheld) });
-  }, [plan, household.spouse, thisYearConversionTax, activeProj]);
+    const prog = progressFor(settings, year);
+    return buildYearPace(plan, household, {
+      now: new Date(),
+      asOfMonth: prog.asOfMonth,
+      taxPaid: prog.taxPaid,
+      withdrawn: prog.withdrawn,
+      medicareEligible,
+      extraTax: Math.max(0, thisYearConversionTax - withheld),
+      conversion: activeProj.rows[0]?.conversion ?? plan.conversion,
+    });
+  }, [plan, household, settings, year, thisYearConversionTax, activeProj]);
 
   // This year WITH the active conversion — the same YearPlan the walkthrough's
   // finale previews, so the to-do list (named accounts, conversion, tax) matches
@@ -268,6 +279,21 @@ export default function PlanPage() {
       return null;
     })
     .filter(Boolean) as string[];
+  // Someone whose checks start partway through THIS year: only those months count.
+  const ssStarting = (["self", "spouse"] as const)
+    .map((who) => {
+      const p = household[who];
+      if (p.socialSecurityAnnual <= 0 || p.birthYear + p.ssClaimAge !== year) return null;
+      const n = ssChecksInYear(p, year);
+      if (n >= 12) return null;
+      const annual = adjustedAnnualBenefit(p.socialSecurityAnnual, p.birthYear, p.ssClaimAge);
+      const fm = ssFirstCheckMonth(p);
+      const names = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
+      return n > 0
+        ? `${p.label}'s Social Security starts this year: ${n} of 12 checks (first in ${names[fm - 1]}), about ${money((annual * n) / 12)} of the ${money(annual)}/yr`
+        : `${p.label}'s first Social Security check comes in January ${year + 1}, so none this year`;
+    })
+    .filter(Boolean) as string[];
 
   const sourceSegments = [
     { label: "Pre-tax (IRA/401k)", value: w.pretax, color: HEX.deferred },
@@ -275,23 +301,30 @@ export default function PlanPage() {
     { label: "Roth (tax-free)", value: w.roth, color: HEX.roth },
   ].filter((s) => s.value > 0.5);
 
+  // The full income picture: everything the IRS counts as income this year,
+  // WITH this year's conversion, whether or not it funds spending (reinvested
+  // dividends and interest are taxed all the same). Work pay is gross.
+  const inc = planConv.income;
   const incomeSegments = [
-    { label: "Work income", value: workNet, color: HEX.gain },
-    { label: "Social Security", value: plan.fixed.socialSecurity, color: HEX.ss },
-    { label: "Pension", value: plan.fixed.pension, color: HEX.primary },
-    { label: "Other income", value: otherStreams, color: HEX.primary },
-    { label: "Dividends", value: allDividends, color: HEX.gain },
-    { label: "Interest", value: interestIncome, color: HEX.roth },
-    { label: "Pre-tax withdrawals", value: w.pretax, color: HEX.deferred },
-    { label: "Brokerage", value: w.taxable, color: HEX.taxable },
-    { label: "Roth (tax-free)", value: w.roth, color: HEX.roth },
+    { label: "Work income (before payroll tax)", value: inc.wages, color: HEX.gain },
+    { label: "Social Security", value: inc.socialSecurity, color: HEX.ss },
+    { label: "Pension & other income", value: inc.pension + inc.otherIncome, color: HEX.primary },
+    { label: "Dividends", value: inc.qualifiedDividends + inc.ordinaryDividends, color: HEX.accent },
+    { label: "Interest", value: inc.taxableInterest + inc.taxExemptInterest, color: "#64748b" },
+    { label: "Capital gains", value: inc.capGainDistributions + inc.saleGains, color: HEX.taxable },
+    { label: "Pre-tax withdrawals (IRA/401k)", value: inc.pretaxWithdrawals, color: HEX.deferred },
+    { label: "Roth conversion", value: inc.conversion, color: HEX.roth },
   ].filter((s) => s.value > 0.5);
+  const incomeTotal = incomeSegments.reduce((t, x) => t + x.value, 0);
+  // Cash that funds spending but isn't income: Roth withdrawals and the cost
+  // (already-taxed) part of what's sold from savings and brokerage.
+  const notIncome = Math.max(0, planConv.withdrawals.roth + planConv.withdrawals.taxable - (inc.saleGains - (planConv.conversionFunding?.byAccount.reduce((t, x) => t + x.gain, 0) ?? 0)));
 
   // ---- What to do: the custodian-ready list, in the engine's draw order. A
   // couple's two RMDs get their own "Mark done" records. ----
   const rmdCount = planConv.rmdDetails.filter((d) => d.amount > 0.5).length;
   let rmdSeen = 0;
-  const todoItems = buildChecklist(household, planConv, { yearTaxTotal, taxSourceChosen: taxSourceChosenFor(settings, year) })
+  const todoItems = buildChecklist(household, planConv, { yearTaxTotal, taxSourceChosen: taxSourceChosenFor(settings, year), ...progressFor(settings, year) })
     .filter((i) => i.kind !== "irmaa") // Medicare has its own card under "Why"
     .map((i) => {
       const step = doneStepOf(i.kind);
@@ -661,7 +694,7 @@ export default function PlanPage() {
       {/* ---------- 5. THE DETAILS — everything else, collapsed ---------- */}
       <SectionTitle>The details</SectionTitle>
       <div className="space-y-2">
-        <Collapsible title="Monthly pace & how to pay the tax" summary="Where you should be by now, and withholding vs. quarterly estimates" defaultOpenDesktop={false}>
+        <Collapsible title="What's left this year & how to pay the tax" summary="Pick the month it is: what's still ahead, Social Security checks to come, and the tax due dates left" defaultOpenDesktop={false}>
           <PaceCard pace={pace} incomeNote={ssIncomeNote} bare />
         </Collapsible>
 
@@ -725,9 +758,18 @@ export default function PlanPage() {
         </div>
         {leftover > 0.5 && (
           <p className="mt-2 text-[11px] leading-snug text-foreground/65">
-            You&apos;re pulling <strong>{money(leftover)}</strong> more than you spend this year because a required
-            withdrawal (RMD) forces it out. It isn&apos;t lost — it stays yours, reinvested in your brokerage (or parked
-            in cash if you prefer), and still shows up in your balances next year.
+            {plan.rmd > 0.5 && totalDraw > 0.5 ? (
+              <>
+                You&apos;re pulling <strong>{money(leftover)}</strong>{" "}more than you spend this year because a
+                required withdrawal (RMD) forces it out.
+              </>
+            ) : (
+              <>
+                Your income this year is <strong>{money(leftover)}</strong>{" "}more than your spending and its tax.
+              </>
+            )}{" "}
+            It isn&apos;t lost — it stays yours, reinvested in your brokerage (or parked in cash if you prefer), and
+            still shows up in your balances next year.
           </p>
         )}
         {thisYearConversionTax > 0.5 && (
@@ -738,6 +780,15 @@ export default function PlanPage() {
             <Link href="/?step=convtax" className="font-semibold text-primary underline-offset-2 hover:underline">
               Change how it&apos;s paid →
             </Link>
+          </p>
+        )}
+        {ssStarting.length > 0 && (
+          <p className="mt-3 rounded-xl bg-ss/5 px-3 py-2 text-[12px] text-foreground/65">
+            📅 {ssStarting.join("; ")}. Next year counts all 12. Set the exact month on the{" "}
+            <Link href="/?step=ssclaim" className="font-semibold text-primary underline-offset-2 hover:underline">
+              Social Security step
+            </Link>
+            .
           </p>
         )}
         {ssPending.length > 0 && (
@@ -896,23 +947,43 @@ export default function PlanPage() {
           segments={incomeSegments}
           size={168}
           thickness={20}
-          centerTop="Gross income"
-          centerMain={moneyCompact(plan.grossInflow)}
+          centerTop="Total income"
+          centerMain={moneyCompact(incomeTotal)}
         />
-        <Legend segments={incomeSegments} total={plan.grossInflow} />
+        <Legend segments={incomeSegments} total={incomeTotal} />
+        <p className="mt-2 text-[11px] leading-snug text-foreground/65">
+          Dividends and interest count every year, even when they&apos;re reinvested instead of spent. &ldquo;Capital
+          gains&rdquo; is the gain on investments sold{inc.capGainDistributions > 0.5 ? " plus your funds' capital-gain distributions" : ""}, not
+          the whole sale.
+          {notIncome > 0.5 && (
+            <>
+              {" "}Not income, so not shown: <strong>{money(notIncome)}</strong>{" "}from Roth withdrawals and the
+              already-taxed cost of what you sell.
+            </>
+          )}
+          {inc.conversion > 0.5 && (
+            <>
+              {" "}This includes the {money(inc.conversion)} Roth conversion, so the tax below is the year&apos;s full
+              bill (the funding table above covers only the spending side).
+            </>
+          )}
+        </p>
         <div className="mt-4 space-y-1.5 border-t border-border pt-3 text-[13px]">
-          <Row label="Adjusted gross income (AGI)" value={money(plan.tax.agi)} />
-          <Row label="Taxable Social Security" value={money(plan.tax.taxableSocialSecurity)} />
-          <Row label="Deductions" value={`− ${money(plan.tax.deductions)}`} />
-          <Row label="Taxable income" value={money(plan.tax.taxableIncome)} bold />
-          <Row label="Ordinary income tax" value={money(plan.tax.ordinaryTax)} />
-          <Row label="Capital gains tax" value={money(plan.tax.capitalGainsTax)} />
-          {plan.tax.niit > 0 && <Row label="Net investment income tax" value={money(plan.tax.niit)} />}
-          <Row label="Federal tax" value={money(plan.tax.federalTax)} />
-          <Row label={`${plan.tax.state.stateName} state tax (${percent(plan.tax.state.rate, 2)})`} value={money(plan.tax.stateTax)} />
-          <Row label="Total tax (federal + state)" value={money(plan.tax.totalTax)} bold tone="tax" />
+          <Row label="Adjusted gross income (AGI)" value={money(planConv.tax.agi)} />
+          <Row label="Taxable Social Security" value={money(planConv.tax.taxableSocialSecurity)} />
+          <Row label="Deductions" value={`− ${money(planConv.tax.deductions)}`} />
+          <Row label="Taxable income" value={money(planConv.tax.taxableIncome)} bold />
+          <Row label="Ordinary income tax" value={money(planConv.tax.ordinaryTax)} />
+          <Row label="Capital gains tax" value={money(planConv.tax.capitalGainsTax)} />
+          {planConv.tax.niit > 0 && <Row label="Net investment income tax" value={money(planConv.tax.niit)} />}
+          <Row label="Federal tax" value={money(planConv.tax.federalTax)} />
+          <Row label={`${planConv.tax.state.stateName} state tax (${percent(planConv.tax.state.rate, 2)})`} value={money(planConv.tax.stateTax)} />
+          {(planConv.conversionFunding?.penalty ?? 0) > 0.5 && (
+            <Row label="Early-withdrawal penalty (under 59½)" value={money(planConv.conversionFunding!.penalty)} />
+          )}
+          <Row label="Total tax (federal + state)" value={money(planConv.tax.totalTax)} bold tone="tax" />
         </div>
-        {plan.tax.state.state === "IL" && (
+        {planConv.tax.state.state === "IL" && (
           <p className="mt-3 rounded-xl bg-gain/5 px-3 py-2 text-[12px] text-foreground/65">
             🟢 Illinois taxes only your investment income (interest, dividends, capital gains) at a flat 4.95% — your
             IRA/401(k) withdrawals, RMDs, Roth conversions, pension, and Social Security are all <strong>state-tax-free</strong>.

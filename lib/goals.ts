@@ -320,6 +320,7 @@ export function recommendPlan(
     for (let pass = 0; pass < 3 && best.config.useConversions; pass++) {
       let bestScore = score(goal, best.metrics);
       let w0 = chosenConvertUntilAge;
+      let bestCand = best;
       for (const w of windowSet) {
         if (w === chosenConvertUntilAge) continue;
         const cand = evaluateConfig(household, { ...inputs, convertUntilAge: w }, best);
@@ -327,12 +328,21 @@ export function recommendPlan(
         if (s > bestScore + 1) {
           bestScore = s;
           w0 = w;
+          bestCand = cand;
         }
       }
       if (w0 === chosenConvertUntilAge) break;
+      // Re-rank at the new window. If the re-ranked winner (after the robustness
+      // tie-break) scores below the plan that won the window, the search would
+      // regress the goal it's optimizing: keep that plan on top instead.
       chosenConvertUntilAge = w0;
       ranked = rankAt(w0);
       best = ranked[0];
+      if (score(goal, best.metrics) < bestScore - 1e-6) {
+        const keep = ranked.find((c) => c.label === bestCand.label) ?? bestCand;
+        ranked = [keep, ...ranked.filter((c) => c !== keep)];
+        best = keep;
+      }
     }
   }
 

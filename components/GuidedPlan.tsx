@@ -40,7 +40,7 @@ import { buildReturnOptions, matchReturnChoice, describeMix } from "@/lib/return
 import { ReturnMethodInfo } from "@/components/ReturnMethodInfo";
 import { YearField } from "@/components/inputs";
 import { conversionPickFor, convertFromSettings, GoalId, survivorFromSettings, SPEND_MAX, taxFutureSame, taxSourceChosenFor, taxPlanFor, taxPlanParams, ConversionTaxPlan } from "@/lib/defaults";
-import { adjustedAnnualBenefit, fullRetirementAge, earningsTestWithholding } from "@/lib/socialSecurity";
+import { adjustedAnnualBenefit, fullRetirementAge, earningsTestWithholding, ssChecksInYear, ssFirstCheckMonth } from "@/lib/socialSecurity";
 import { useMarketPulse } from "@/components/MarketCheck";
 import { rmdStartAge } from "@/lib/tax/constants";
 import { bucketOf, ACCOUNT_KIND_META, TaxBucket, Household, Account, AccountKind, defaultRetirementYear, wageForYear, monthsWorkedInYear, otherIncomeForYear, WorkIncome, OtherIncomeStream } from "@/lib/accounts";
@@ -380,10 +380,23 @@ function BirthRow({ who, household, updateHousehold, year }: { who: "self" | "sp
     <div className="flex items-center justify-between gap-3 rounded-2xl border border-border p-3">
       <div className="min-w-0">
         <div className="text-[14px] font-semibold">{p.label || (who === "self" ? "You" : "Spouse")}</div>
-        <div className="mt-0.5 text-[11px] text-foreground/65">Born {p.birthYear} · age {year - p.birthYear} this year</div>
+        <div className="mt-0.5 text-[11px] text-foreground/65">Born {p.birthMonth ? `${MONTH_NAMES[p.birthMonth - 1]} ` : ""}{p.birthYear} · age {year - p.birthYear} this year</div>
       </div>
       <label className="flex shrink-0 items-center gap-2">
-        <span className="text-[11px] text-foreground/65">Birth year</span>
+        <span className="text-[11px] text-foreground/65">Born</span>
+        <select
+          value={p.birthMonth ?? ""}
+          aria-label={`${p.label || who} birth month`}
+          onChange={(e) => updateHousehold({ [who]: { ...p, birthMonth: e.target.value ? Number(e.target.value) : undefined } } as never)}
+          className="rounded-lg border border-border bg-transparent px-1.5 py-1 text-[13px]"
+        >
+          <option value="">Month…</option>
+          {MONTH_NAMES.map((m, i) => (
+            <option key={m} value={i + 1}>
+              {m.slice(0, 3)}
+            </option>
+          ))}
+        </select>
         <YearField
           value={p.birthYear}
           ariaLabel={`${p.label || who} birth year`}
@@ -573,6 +586,51 @@ function ClaimPicker({ who, household, updateHousehold }: { who: "self" | "spous
           );
         })}
       </div>
+      {p.socialSecurityAnnual > 0 &&
+        (() => {
+          // The claim year only pays from the first check on (see ssChecksInYear).
+          const claimYear = p.birthYear + p.ssClaimAge;
+          const nowYear = new Date().getFullYear();
+          if (claimYear < nowYear) return null;
+          const annual = adjustedAnnualBenefit(p.socialSecurityAnnual, p.birthYear, p.ssClaimAge);
+          const fm = ssFirstCheckMonth(p);
+          const n = ssChecksInYear(p, claimYear);
+          const known = p.ssFirstCheck?.year === claimYear;
+          const first = fm > 12 ? `January ${claimYear + 1}` : `${MONTH_NAMES[fm - 1]} ${claimYear}`;
+          return (
+            <div className="mt-2 rounded-xl bg-foreground/[0.03] px-2.5 py-2 text-[12px] leading-snug text-foreground/75">
+              First check {known ? "" : "about "}
+              <strong>{first}</strong>, so {claimYear} gets <strong>{n} of 12</strong> monthly checks (about{" "}
+              {money((annual * n) / 12)}); every year after gets all 12.
+              {!known && p.birthMonth == null && (
+                <> This assumes a mid-year birthday; add the birth month on the &ldquo;About you&rdquo; step for the exact count.</>
+              )}
+              {!known && p.birthMonth != null && (
+                <> Checks arrive the month after the month they&apos;re for{p.ssClaimAge <= 62 ? ", and at 62 the first one is for the month after your birthday" : ""}.</>
+              )}
+              <label className="mt-1.5 flex flex-wrap items-center gap-1.5">
+                <span>Know exactly when the first check comes?</span>
+                <select
+                  value={known ? p.ssFirstCheck!.month : ""}
+                  aria-label={`${p.label || who} first Social Security check month`}
+                  onChange={(e) =>
+                    updateHousehold({
+                      [who]: { ...p, ssFirstCheck: e.target.value ? { year: claimYear, month: Number(e.target.value) } : undefined },
+                    } as never)
+                  }
+                  className="rounded-lg border border-border bg-transparent px-1.5 py-0.5 text-[12px]"
+                >
+                  <option value="">Estimate from birthday</option>
+                  {MONTH_NAMES.map((m, i) => (
+                    <option key={m} value={i + 1}>
+                      {m} {claimYear}
+                    </option>
+                  ))}
+                </select>
+              </label>
+            </div>
+          );
+        })()}
       {(() => {
         // Earnings-test heads-up: claiming before FRA while this person still has
         // wages in the claim year. Dollars come from the SAME helper the engine

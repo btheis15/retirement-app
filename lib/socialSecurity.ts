@@ -70,6 +70,38 @@ export function adjustedAnnualBenefit(piaAnnual: number, birthYear: number, clai
   return Math.max(0, piaAnnual) * ssBenefitFactor(birthYear, claimAge);
 }
 
+/** The month (1–12, or 13+ = next January on) the first Social Security check
+ *  arrives in the claim year. Benefits are paid the month AFTER the month they
+ *  are for. At 62 the first month you can be paid for is the month after your
+ *  birthday month (you must be 62 all month); at 63+ claiming at your birthday,
+ *  it's the birthday month itself. A known first-check month overrides this. */
+export function ssFirstCheckMonth(p: {
+  birthYear: number;
+  ssClaimAge: number;
+  birthMonth?: number;
+  ssFirstCheck?: { year: number; month: number };
+}): number {
+  const claimYear = p.birthYear + p.ssClaimAge;
+  if (p.ssFirstCheck && p.ssFirstCheck.year === claimYear) return Math.min(12, Math.max(1, p.ssFirstCheck.month));
+  const bm = Math.min(12, Math.max(1, p.birthMonth ?? 6));
+  return bm + (p.ssClaimAge <= 62 ? 2 : 1);
+}
+
+/** How many monthly Social Security checks arrive in `year` (0–12): none before
+ *  the claim year, only the months from the first check on in the claim year,
+ *  and all 12 after. */
+export function ssChecksInYear(
+  p: { birthYear: number; ssClaimAge: number; birthMonth?: number; ssFirstCheck?: { year: number; month: number } },
+  year: number,
+): number {
+  const age = year - p.birthYear;
+  if (age < p.ssClaimAge) return 0;
+  // Fractional claim ages (an earnings-test recalculation) are already past
+  // the start; count the year in full.
+  if (age > p.ssClaimAge || !Number.isInteger(p.ssClaimAge)) return 12;
+  return Math.max(0, Math.min(12, 13 - ssFirstCheckMonth(p)));
+}
+
 // ─── The retirement earnings test ────────────────────────────────────────────
 
 import { SS_EARNINGS_TEST_2026 } from "./tax/constants";
