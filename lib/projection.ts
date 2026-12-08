@@ -11,7 +11,7 @@
  */
 
 import { Account, Household, bucketOf } from "./accounts";
-import { planYear, StrategyId, BracketTarget, YearPlan, ConversionTaxSource, ConversionTaxPick, ConversionFunding } from "./optimizer";
+import { planYear, StrategyId, BracketTarget, YearPlan, ConversionTaxSource, ConversionTaxPick, ConversionFunding, pretaxTakes } from "./optimizer";
 import { adjustedAnnualBenefit, fullRetirementAge, earningsTestEndYear, arfAdjustedClaimAge } from "./socialSecurity";
 import { dividendBreakdown, bucketGrowthFactor } from "./dividends";
 
@@ -251,11 +251,18 @@ function creditRoth(accounts: Account[], amount: number) {
  * sale at its own basis, as the tax was computed), and credit what isn't withheld
  * to the Roth.
  */
-function applyConversion(accounts: Account[], plan: YearPlan) {
+/** Take pre-tax money account by account (see pretaxTakes: each RMD from its
+ *  owner, the rest from whoever's RMDs start first). */
+function drawPretax(h: Household, amount: number, rmd: { owner: "self" | "spouse"; amount: number }[] = []) {
+  for (const { account, take } of pretaxTakes(h, h.accounts, amount, rmd)) account.balance -= Math.min(account.balance, take);
+}
+
+function applyConversion(h: Household, plan: YearPlan) {
+  const accounts = h.accounts;
   const gross = plan.conversion;
   if (gross <= 0) return;
   const f = plan.conversionFunding;
-  drawFromBucket(accounts, "pretax", gross);
+  drawPretax(h, gross);
   for (const p of f?.byAccount ?? []) {
     const a = accounts.find((x) => x.id === p.id);
     if (!a || a.balance <= 0) continue;
@@ -582,7 +589,7 @@ export function projectLifetime(household: Household, assumptions: ProjectionRes
     for (const e of plan.earningsTest) monthsWithheld[e.who] += e.monthsWithheldEquivalent;
 
     // Apply withdrawals. pretax draw includes the RMD.
-    drawFromBucket(h.accounts, "pretax", plan.withdrawals.pretax);
+    drawPretax(h, plan.withdrawals.pretax, plan.rmdDetails);
     // Track how much of the dividend-paying (non-cash) position the taxable draw
     // actually sells — cash-first means small draws sell zero brokerage, so they
     // don't cut the dividend. Price growth never moves shareFraction.
@@ -593,7 +600,7 @@ export function projectLifetime(household: Household, assumptions: ProjectionRes
 
     // Roll pre-tax → Roth, paying its tax the way the user chose. Shrinks future RMDs.
     if (plan.conversion > 0) {
-      applyConversion(h.accounts, plan);
+      applyConversion(h, plan);
       totalConverted += plan.conversion;
     }
 

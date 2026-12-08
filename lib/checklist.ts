@@ -13,7 +13,8 @@
  */
 
 import { Account, Household, bucketOf } from "./accounts";
-import { YearPlan } from "./optimizer";
+import { YearPlan, pretaxTakes } from "./optimizer";
+import { rmdStartAge } from "./tax/constants";
 import { money } from "./format";
 import { TAX_SOURCE_META, conversionSteps } from "./conversionTaxText";
 
@@ -86,10 +87,38 @@ export function buildChecklist(
     });
   }
 
-  // 2) Voluntary pre-tax withdrawal (beyond RMDs) — pooled pro-rata, like the engine.
+  // Pre-tax money beyond the RMDs (a voluntary withdrawal, then the conversion)
+  // comes from the same accounts the forecast uses: whoever's RMDs start first.
+  const less = (accts: Account[], takes: { account: Account; take: number }[]) =>
+    accts.map((a) => ({ ...a, balance: a.balance - (takes.find((t) => t.account.id === a.id)?.take ?? 0) }));
+  const afterRmd = less(
+    accounts,
+    pretaxTakes(household, accounts, plan.rmd, plan.rmdDetails),
+  );
   const voluntaryPretax = Math.max(0, plan.withdrawals.pretax - plan.rmd);
+  const voluntaryTakes = pretaxTakes(household, afterRmd, voluntaryPretax);
+  const afterWithdraw = less(afterRmd, voluntaryTakes);
+  // Why those accounts: name whose RMDs start first.
+  const spouseIsReal = household.spouse.birthYear > 1900;
+  const rmdYear = (w: "self" | "spouse") => household[w].birthYear + rmdStartAge(household[w].birthYear);
+  const nameOf = (w: "self" | "spouse") => (w === "spouse" ? household.spouse.label || "Your spouse" : household.self.label || "You");
+  const owners = new Set(pretax.map((a) => (a.owner === "spouse" && spouseIsReal ? "spouse" : "self")));
+  const whyOrder = (takes: { account: Account; take: number }[]) => {
+    if (!spouseIsReal || owners.size < 2) return "";
+    const first: "self" | "spouse" = rmdYear("self") <= rmdYear("spouse") ? "self" : "spouse";
+    const other = first === "self" ? "spouse" : "self";
+    const usesOther = takes.some((t) => (t.account.owner === "spouse" ? "spouse" : "self") === other);
+    if (rmdYear(first) === rmdYear(other) && !usesOther) return "";
+    return ` It comes from ${nameOf(first)}'s accounts first because ${nameOf(first)}'s required withdrawals (RMDs) start in ${rmdYear(first)}${
+      rmdYear(first) < rmdYear(other) ? `, before ${nameOf(other)}'s in ${rmdYear(other)}` : ""
+    }: shrinking that balance lowers the forced withdrawals that come first, while ${nameOf(other)}'s keeps growing tax-deferred${
+      usesOther ? `. ${nameOf(first)}'s pre-tax money doesn't cover all of it, so the rest comes from ${nameOf(other)}'s` : ""
+    }.`;
+  };
+
+  // 2) Voluntary pre-tax withdrawal (beyond RMDs).
   if (voluntaryPretax > 100) {
-    const split = proRata(pretax, voluntaryPretax);
+    const split = voluntaryTakes.filter((x) => x.take > 100);
     items.push({
       kind: "withdraw",
       amount: voluntaryPretax,
@@ -97,7 +126,7 @@ export function buildChecklist(
       detail:
         (split.length
           ? `${list(split.map((s) => `${money(Math.round(s.take))} from ${acctName(household, s.account)}`))}. `
-          : "") + `This fills your low tax brackets on purpose — cheap dollars now instead of forced ones later.`,
+          : "") + `This fills your low tax brackets on purpose — cheap dollars now instead of forced ones later.${whyOrder(split)}`,
     });
   }
 
@@ -147,7 +176,7 @@ export function buildChecklist(
   const f = plan.conversionFunding;
   const withheld = plan.conversion > 100 && f ? f.withheld : 0;
   if (plan.conversion > 100) {
-    const split = proRata(pretax, plan.conversion);
+    const split = pretaxTakes(household, afterWithdraw, plan.conversion).filter((x) => x.take > 100);
     const steps = conversionSteps(plan.conversion, f);
     items.push({
       kind: "convert",
@@ -157,9 +186,9 @@ export function buildChecklist(
         f ? (f.withheld > 0.5 ? ` — have ${money(f.withheld)} of it sent to the IRS for tax (withholding)` : " — choose no tax withholding") : ""
       }`,
       detail:
-        `Ask for a "Roth conversion" (not a rollover). Any mix of pre-tax accounts works — e.g. ${
-          split.length ? list(split.map((s) => `${money(Math.round(s.take))} from ${acctName(household, s.account)}`)) : "your largest IRA"
-        }. ${
+        `Ask for a "Roth conversion" (not a rollover): ${
+          split.length ? list(split.map((s) => `${money(Math.round(s.take))} from ${acctName(household, s.account)}`)) : "from your largest IRA"
+        }. Each person's conversion goes into their own Roth IRA.${whyOrder(split)} ${
           f
             ? opts.taxSourceChosen === false
               ? `You haven't chosen how to pay its tax for ${plan.year} yet; these steps use ${TAX_SOURCE_META[f.source].phrase} until you do. `
