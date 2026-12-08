@@ -31,6 +31,8 @@ import {
   earningsTestWithholding,
   CLAIM_MIN,
   CLAIM_MAX,
+  ssChecksInYear,
+  ssFirstCheckMonth,
 } from "@/lib/socialSecurity";
 import { ageInYear, bucketOf, Household, wageForYear, monthsWorkedInYear } from "@/lib/accounts";
 import { conversionPickFor, convertFromSettings, GoalId, PlannerSettings, survivorFromSettings, taxFutureSame, taxPlanFor, taxSourceChosenFor, YearDecision } from "@/lib/defaults";
@@ -266,6 +268,21 @@ export default function PlanPage() {
         return `${p.label}'s Social Security (${money(adjustedAnnualBenefit(p.socialSecurityAnnual, p.birthYear, p.ssClaimAge))}/yr) starts at age ${p.ssClaimAge}`;
       }
       return null;
+    })
+    .filter(Boolean) as string[];
+  // Someone whose checks start partway through THIS year: only those months count.
+  const ssStarting = (["self", "spouse"] as const)
+    .map((who) => {
+      const p = household[who];
+      if (p.socialSecurityAnnual <= 0 || p.birthYear + p.ssClaimAge !== year) return null;
+      const n = ssChecksInYear(p, year);
+      if (n >= 12) return null;
+      const annual = adjustedAnnualBenefit(p.socialSecurityAnnual, p.birthYear, p.ssClaimAge);
+      const fm = ssFirstCheckMonth(p);
+      const names = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
+      return n > 0
+        ? `${p.label}'s Social Security starts this year: ${n} of 12 checks (first in ${names[fm - 1]}), about ${money((annual * n) / 12)} of the ${money(annual)}/yr`
+        : `${p.label}'s first Social Security check comes in January ${year + 1}, so none this year`;
     })
     .filter(Boolean) as string[];
 
@@ -725,9 +742,18 @@ export default function PlanPage() {
         </div>
         {leftover > 0.5 && (
           <p className="mt-2 text-[11px] leading-snug text-foreground/65">
-            You&apos;re pulling <strong>{money(leftover)}</strong> more than you spend this year because a required
-            withdrawal (RMD) forces it out. It isn&apos;t lost — it stays yours, reinvested in your brokerage (or parked
-            in cash if you prefer), and still shows up in your balances next year.
+            {plan.rmd > 0.5 && totalDraw > 0.5 ? (
+              <>
+                You&apos;re pulling <strong>{money(leftover)}</strong>{" "}more than you spend this year because a
+                required withdrawal (RMD) forces it out.
+              </>
+            ) : (
+              <>
+                Your income this year is <strong>{money(leftover)}</strong>{" "}more than your spending and its tax.
+              </>
+            )}{" "}
+            It isn&apos;t lost — it stays yours, reinvested in your brokerage (or parked in cash if you prefer), and
+            still shows up in your balances next year.
           </p>
         )}
         {thisYearConversionTax > 0.5 && (
@@ -738,6 +764,15 @@ export default function PlanPage() {
             <Link href="/?step=convtax" className="font-semibold text-primary underline-offset-2 hover:underline">
               Change how it&apos;s paid →
             </Link>
+          </p>
+        )}
+        {ssStarting.length > 0 && (
+          <p className="mt-3 rounded-xl bg-ss/5 px-3 py-2 text-[12px] text-foreground/65">
+            📅 {ssStarting.join("; ")}. Next year counts all 12. Set the exact month on the{" "}
+            <Link href="/?step=ssclaim" className="font-semibold text-primary underline-offset-2 hover:underline">
+              Social Security step
+            </Link>
+            .
           </p>
         )}
         {ssPending.length > 0 && (

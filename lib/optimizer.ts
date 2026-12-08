@@ -31,7 +31,7 @@ import {
   monthsWorkedInYear,
   otherIncomeForYear,
 } from "./accounts";
-import { adjustedAnnualBenefit, earningsTestWithholding } from "./socialSecurity";
+import { adjustedAnnualBenefit, earningsTestWithholding, ssChecksInYear } from "./socialSecurity";
 import { money } from "./format";
 
 export type StrategyId = "smart" | "conventional" | "proportional";
@@ -520,13 +520,19 @@ export function planYear(household: Household, params: PlanParams): YearPlan {
   // The stored benefit is the full-retirement (PIA) amount; the actual check is
   // reduced for early claiming or boosted by delayed-retirement credits, and is
   // only received once each spouse reaches their claim age.
+  // In the claim year itself, only the checks from the first one on (see
+  // ssChecksInYear); a full year after that.
   const ssSelf =
     selfAge >= household.self.ssClaimAge
-      ? adjustedAnnualBenefit(household.self.socialSecurityAnnual, household.self.birthYear, household.self.ssClaimAge)
+      ? (adjustedAnnualBenefit(household.self.socialSecurityAnnual, household.self.birthYear, household.self.ssClaimAge) *
+          ssChecksInYear(household.self, year)) /
+        12
       : 0;
   const ssSpouse =
     spouseAge >= household.spouse.ssClaimAge
-      ? adjustedAnnualBenefit(household.spouse.socialSecurityAnnual, household.spouse.birthYear, household.spouse.ssClaimAge)
+      ? (adjustedAnnualBenefit(household.spouse.socialSecurityAnnual, household.spouse.birthYear, household.spouse.ssClaimAge) *
+          ssChecksInYear(household.spouse, year)) /
+        12
       : 0;
   // Earned income (a still-working spouse, part-time work, or the final months of
   // the year someone retires) — per person, prorated in the stop year, growing

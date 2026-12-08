@@ -524,7 +524,14 @@ export function projectLifetime(household: Household, assumptions: ProjectionRes
       // factor so adjustedAnnualBenefit returns it directly; the deceased's stops.
       // EXACT (possibly fractional) FRA — rounding it gave 1955–59 birth years a
       // spurious ±few-% claim adjustment on the kept benefit for life.
-      h[survivorWho] = { ...sv, socialSecurityAnnual: keptBenefit, ssClaimAge: fullRetirementAge(sv.birthYear) };
+      // The kept check simply continues: never prorated as a new claim year.
+      const svFra = fullRetirementAge(sv.birthYear);
+      h[survivorWho] = {
+        ...sv,
+        socialSecurityAnnual: keptBenefit,
+        ssClaimAge: svFra,
+        ssFirstCheck: { year: sv.birthYear + svFra, month: 1 },
+      };
       // The deceased's wages stop with them (the survivor's own work continues).
       // Household-level other-income streams (rental, annuity…) pass to the
       // survivor UNCHANGED — a stated simplification: real annuities/pensions
