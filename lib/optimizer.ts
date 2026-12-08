@@ -266,6 +266,26 @@ export interface YearPlan {
     taxableInterest: number;
     taxExemptInterest: number;
   };
+  /** Everything the IRS counts as income this year, by type (gross, before any
+   *  tax), the conversion included. Money that isn't income (Roth withdrawals,
+   *  the cost-basis part of a brokerage sale) is left out. */
+  income: {
+    wages: number;
+    socialSecurity: number;
+    pension: number;
+    otherIncome: number;
+    qualifiedDividends: number;
+    ordinaryDividends: number;
+    capGainDistributions: number;
+    taxableInterest: number;
+    taxExemptInterest: number;
+    /** Gain realized by selling brokerage investments (for spending, and for
+     *  paying a conversion's tax). */
+    saleGains: number;
+    /** Pre-tax (IRA/401k) withdrawals, RMD included. */
+    pretaxWithdrawals: number;
+    conversion: number;
+  };
   /** Payroll tax (FICA/SE) on this year's wages — a cash cost shown separately;
    *  NOT inside `tax.totalTax` (income tax only). */
   ficaTax: number;
@@ -998,6 +1018,22 @@ export function planYear(household: Household, params: PlanParams): YearPlan {
       ordinaryDividends: household.ordinaryDividendsAnnual ?? 0,
       taxableInterest: household.taxableInterestAnnual ?? 0,
       taxExemptInterest: household.taxExemptInterestAnnual ?? 0,
+    },
+    income: {
+      wages,
+      socialSecurity: socialSecurityPayable,
+      pension: household.pensionAnnual,
+      otherIncome: streams.total,
+      qualifiedDividends: household.brokerageDividendsAnnual,
+      ordinaryDividends: household.ordinaryDividendsAnnual ?? 0,
+      capGainDistributions: (household.ltCapGainDistributionsAnnual ?? 0) + (household.stCapGainDistributionsAnnual ?? 0),
+      taxableInterest: household.taxableInterestAnnual ?? 0,
+      taxExemptInterest: household.taxExemptInterestAnnual ?? 0,
+      saleGains:
+        Math.max(0, draws.taxable - cashTaxable) * brokerageGainFraction +
+        (conversionFunding?.byAccount.reduce((t, x) => t + x.gain, 0) ?? 0),
+      pretaxWithdrawals: draws.pretax,
+      conversion,
     },
     ficaTax,
     ssWithheld,
