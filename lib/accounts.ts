@@ -191,9 +191,40 @@ export interface OtherIncomeStream {
   endYear?: number;
 }
 
+/** Whose pre-tax accounts (IRA / 401k) a couple's withdrawals and Roth
+ *  conversions come from first, beyond each person's own RMD. Always the
+ *  user's choice: "self" or "spouse" first (then the other once that person's
+ *  pre-tax money runs out), or "split" in proportion to the balances. */
+export type PretaxOrder = "self" | "spouse" | "split";
+
+export interface PretaxOrderChoice {
+  /** The choice for each calendar year the user made one for. */
+  byYear?: Record<string, PretaxOrder>;
+  /** What the forecast assumes for later years (and for a year with no choice yet). */
+  future?: PretaxOrder;
+  /** Future years follow this year's choice (default true). */
+  futureSame?: boolean;
+}
+
+/** Until the user chooses, nothing is decided for them situationally: the
+ *  money comes from both people's accounts in proportion to the balances. */
+export const PRETAX_ORDER_UNCHOSEN: PretaxOrder = "split";
+
+/** The order in effect for `year`: that year's choice, else the forecast's. */
+export function pretaxOrderFor(h: Pick<Household, "pretaxOrder">, year: number): PretaxOrder {
+  return h.pretaxOrder?.byYear?.[String(year)] ?? h.pretaxOrder?.future ?? PRETAX_ORDER_UNCHOSEN;
+}
+
+/** Whether the user chose the order for `year` (else it's carried over / the default). */
+export function pretaxOrderChosen(h: Pick<Household, "pretaxOrder">, year: number): boolean {
+  return h.pretaxOrder?.byYear?.[String(year)] != null;
+}
+
 export interface Household {
   self: Person;
   spouse: Person;
+  /** Whose pre-tax accounts go first (couples) — see PretaxOrder. */
+  pretaxOrder?: PretaxOrderChoice;
   /** Combined annual pension / annuity income (fully taxable ordinary). */
   pensionAnnual: number;
   /** Desired annual after-tax spending (today's dollars). */

@@ -12,9 +12,8 @@
  * ⚠️ Educational estimates only — not tax advice.
  */
 
-import { Account, Household, bucketOf } from "./accounts";
+import { Account, Household, bucketOf, pretaxOrderChosen, pretaxOrderFor } from "./accounts";
 import { YearPlan, pretaxTakes } from "./optimizer";
-import { rmdStartAge } from "./tax/constants";
 import { money } from "./format";
 import { TAX_SOURCE_META, conversionSteps } from "./conversionTaxText";
 
@@ -98,32 +97,34 @@ export function buildChecklist(
   }
 
   // Pre-tax money beyond the RMDs (a voluntary withdrawal, then the conversion)
-  // comes from the same accounts the forecast uses: whoever's RMDs start first.
+  // comes from the same accounts the forecast uses: in the order the user chose.
   const less = (accts: Account[], takes: { account: Account; take: number }[]) =>
     accts.map((a) => ({ ...a, balance: a.balance - (takes.find((t) => t.account.id === a.id)?.take ?? 0) }));
   const afterRmd = less(
     accounts,
-    pretaxTakes(household, accounts, plan.rmd, plan.rmdDetails),
+    pretaxTakes(household, accounts, plan.rmd, plan.rmdDetails, plan.year),
   );
   const voluntaryPretax = Math.max(0, plan.withdrawals.pretax - plan.rmd);
-  const voluntaryTakes = pretaxTakes(household, afterRmd, voluntaryPretax);
+  const voluntaryTakes = pretaxTakes(household, afterRmd, voluntaryPretax, [], plan.year);
   const afterWithdraw = less(afterRmd, voluntaryTakes);
-  // Why those accounts: name whose RMDs start first.
+  // Why those accounts: the user's own choice for the year (or, until they
+  // make one, that it's split by balance and where to choose).
   const spouseIsReal = household.spouse.birthYear > 1900;
-  const rmdYear = (w: "self" | "spouse") => household[w].birthYear + rmdStartAge(household[w].birthYear);
   const nameOf = (w: "self" | "spouse") => (w === "spouse" ? household.spouse.label || "Your spouse" : household.self.label || "You");
   const owners = new Set(pretax.map((a) => (a.owner === "spouse" && spouseIsReal ? "spouse" : "self")));
+  const order = pretaxOrderFor(household, plan.year);
+  const orderChosen = pretaxOrderChosen(household, plan.year);
   const whyOrder = (takes: { account: Account; take: number }[]) => {
     if (!spouseIsReal || owners.size < 2) return "";
-    const first: "self" | "spouse" = rmdYear("self") <= rmdYear("spouse") ? "self" : "spouse";
-    const other = first === "self" ? "spouse" : "self";
+    if (order === "split")
+      return orderChosen
+        ? ` It comes from both of your pre-tax accounts in proportion to their balances, as you chose for ${plan.year}.`
+        : ` You haven't chosen whose pre-tax accounts go first for ${plan.year}, so for now it comes from both in proportion to their balances. Choose in the walkthrough (Conversion & taxes → whose accounts first).`;
+    const other = order === "self" ? "spouse" : "self";
     const usesOther = takes.some((t) => (t.account.owner === "spouse" ? "spouse" : "self") === other);
-    if (rmdYear(first) === rmdYear(other) && !usesOther) return "";
-    return ` It comes from ${nameOf(first)}'s accounts first because ${nameOf(first)}'s required withdrawals (RMDs) start in ${rmdYear(first)}${
-      rmdYear(first) < rmdYear(other) ? `, before ${nameOf(other)}'s in ${rmdYear(other)}` : ""
-    }: shrinking that balance lowers the forced withdrawals that come first, while ${nameOf(other)}'s keeps growing tax-deferred${
-      usesOther ? `. ${nameOf(first)}'s pre-tax money doesn't cover all of it, so the rest comes from ${nameOf(other)}'s` : ""
-    }.`;
+    return ` It comes from ${nameOf(order)}'s accounts first because ${
+      orderChosen ? `you chose that for ${plan.year}` : `that's your earlier choice (confirm or change it for ${plan.year} in the walkthrough)`
+    }${usesOther ? `. ${nameOf(order)}'s pre-tax money doesn't cover all of it, so the rest comes from ${nameOf(other)}'s` : ""}.`;
   };
 
   // 2) Voluntary pre-tax withdrawal (beyond RMDs).
@@ -186,7 +187,7 @@ export function buildChecklist(
   const f = plan.conversionFunding;
   const withheld = plan.conversion > 100 && f ? f.withheld : 0;
   if (plan.conversion > 100) {
-    const split = pretaxTakes(household, afterWithdraw, plan.conversion).filter((x) => x.take > 100);
+    const split = pretaxTakes(household, afterWithdraw, plan.conversion, [], plan.year).filter((x) => x.take > 100);
     const steps = conversionSteps(plan.conversion, f);
     items.push({
       kind: "convert",

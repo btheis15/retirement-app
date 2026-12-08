@@ -30,6 +30,7 @@ import {
   wageForYear,
   monthsWorkedInYear,
   otherIncomeForYear,
+  pretaxOrderFor,
 } from "./accounts";
 import { adjustedAnnualBenefit, earningsTestWithholding, ssChecksInYear } from "./socialSecurity";
 import { money } from "./format";
@@ -97,10 +98,10 @@ export function computeRmd(household: Household, year: number): { total: number;
 
 /** Which pre-tax accounts a year's pre-tax money comes out of, and how much
  *  from each. Each person's RMD comes from their OWN accounts (the law). Any
- *  more (a voluntary withdrawal, a Roth conversion) comes first from the person
- *  whose RMDs start soonest, then the other: that shrinks the balance that
- *  faces forced withdrawals first and leaves the later-RMD spouse's money
- *  deferring. Within one person, accounts share pro rata.
+ *  more (a voluntary withdrawal, a Roth conversion) follows the order the user
+ *  chose for that year (pretaxOrderFor): one person's accounts first, then the
+ *  other's once those run out, or both in proportion to their balances. Within
+ *  one person, accounts share pro rata.
  *  `rmd` = each owner's RMD already due from `accounts` (omit when it's been
  *  taken, e.g. for a conversion after the year's withdrawals). */
 export function pretaxTakes(
@@ -108,6 +109,7 @@ export function pretaxTakes(
   accounts: Account[],
   amount: number,
   rmd: { owner: "self" | "spouse"; amount: number }[] = [],
+  year: number = new Date().getFullYear(),
 ): { account: Account; take: number }[] {
   const spouseIsReal = household.spouse.birthYear > 1900;
   const ownerOf = (a: Account): "self" | "spouse" => (a.owner === "spouse" && spouseIsReal ? "spouse" : "self");
@@ -115,33 +117,26 @@ export function pretaxTakes(
   const left = new Map(pretax.map((a) => [a.id, a.balance]));
   const takes = new Map<string, number>();
   let rem = Math.max(0, amount);
-  const takeFrom = (owner: "self" | "spouse", want: number) => {
-    const own = pretax.filter((a) => ownerOf(a) === owner);
-    const bal = own.reduce((t, a) => t + (left.get(a.id) ?? 0), 0);
+  const takeFromSet = (set: Account[], want: number) => {
+    const bal = set.reduce((t, a) => t + (left.get(a.id) ?? 0), 0);
     const use = Math.min(bal, want, rem);
     if (use <= 0.005 || bal <= 0) return;
-    for (const a of own) {
+    for (const a of set) {
       const t = (use * (left.get(a.id) ?? 0)) / bal;
       left.set(a.id, (left.get(a.id) ?? 0) - t);
       takes.set(a.id, (takes.get(a.id) ?? 0) + t);
     }
     rem -= use;
   };
+  const takeFrom = (owner: "self" | "spouse", want: number) => takeFromSet(pretax.filter((a) => ownerOf(a) === owner), want);
   for (const r of rmd) takeFrom(r.owner, r.amount);
-  const owners = (["self", "spouse"] as const)
-    .filter((w) => w === "self" || spouseIsReal)
-    .sort((a, b) => {
-      const pa = household[a], pb = household[b];
-      const ra = pa.birthYear + rmdStartAge(pa.birthYear), rb = pb.birthYear + rmdStartAge(pb.birthYear);
-      return ra !== rb ? ra - rb : pa.birthYear - pb.birthYear;
-    });
-  for (const w of owners) takeFrom(w, rem);
-  // Anything still owed (only if balances were short) comes pro rata from what's left.
-  if (rem > 0.005) {
-    const tot = pretax.reduce((t, a) => t + (left.get(a.id) ?? 0), 0);
-    if (tot > 0)
-      for (const a of pretax) takes.set(a.id, (takes.get(a.id) ?? 0) + (Math.min(rem, tot) * (left.get(a.id) ?? 0)) / tot);
+  const order = spouseIsReal ? pretaxOrderFor(household, year) : "split";
+  if (order === "self" || order === "spouse") {
+    takeFrom(order, rem);
+    takeFrom(order === "self" ? "spouse" : "self", rem);
   }
+  // "split" (and anything still owed): pro rata across what's left.
+  if (rem > 0.005) takeFromSet(pretax, rem);
   return pretax.filter((a) => (takes.get(a.id) ?? 0) > 0.005).map((a) => ({ account: a, take: takes.get(a.id)! }));
 }
 

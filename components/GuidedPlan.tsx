@@ -20,7 +20,7 @@ import { spendingSweep } from "@/lib/spendingSweep";
 import { spendImpact } from "@/lib/spendImpact";
 import { dividendBreakdown, dividendIncomeTrajectory } from "@/lib/dividends";
 import { AnimatedNumber, FanChart } from "@/components/charts";
-import { planYear, STRATEGY_META, ConversionTaxSource, ConversionTaxPick, ConversionFunding, WITHHOLD_PICK, normalizeTaxPicks, taxableLeftAfterDraw } from "@/lib/optimizer";
+import { planYear, STRATEGY_META, ConversionTaxSource, ConversionTaxPick, ConversionFunding, WITHHOLD_PICK, normalizeTaxPicks, taxableLeftAfterDraw, pretaxTakes } from "@/lib/optimizer";
 import { TAX_SOURCE_META, conversionSteps, fundingSummary, describePicks } from "@/lib/conversionTaxText";
 import { buildChecklist } from "@/lib/checklist";
 import { ltcgZeroCeiling, arbitrageCeiling, ordinaryBracketCeiling } from "@/lib/tax/engine";
@@ -43,7 +43,7 @@ import { conversionPickFor, convertFromSettings, GoalId, survivorFromSettings, S
 import { adjustedAnnualBenefit, fullRetirementAge, earningsTestWithholding, ssChecksInYear, ssFirstCheckMonth } from "@/lib/socialSecurity";
 import { useMarketPulse } from "@/components/MarketCheck";
 import { rmdStartAge } from "@/lib/tax/constants";
-import { bucketOf, ACCOUNT_KIND_META, TaxBucket, Household, Account, AccountKind, defaultRetirementYear, wageForYear, monthsWorkedInYear, otherIncomeForYear, WorkIncome, OtherIncomeStream } from "@/lib/accounts";
+import { bucketOf, ACCOUNT_KIND_META, TaxBucket, Household, Account, AccountKind, PretaxOrder, pretaxOrderFor, pretaxOrderChosen, defaultRetirementYear, wageForYear, monthsWorkedInYear, otherIncomeForYear, WorkIncome, OtherIncomeStream } from "@/lib/accounts";
 import { money, moneyCompact, percent, oddsText } from "@/lib/format";
 
 const GOALS: GoalId[] = ["maxCapital", "lowestTax", "lowestRate"];
@@ -81,6 +81,7 @@ const STEP_CHAPTER: Record<string, ChapterId> = {
   markets: "markets",
   rollconfirm: "conversion",
   convtax: "conversion",
+  pretaxorder: "conversion",
   roll: "markets",
 };
 
@@ -1060,6 +1061,39 @@ export function GuidedPlan({ onSeeDetails }: { onSeeDetails: () => void }) {
       projectLifetime(dHousehold, { ...dAssumptions, conversionTaxSource: s, conversionTaxAccounts: taxAccountsList });
     return { outside: mk("outside"), cash: mk("cash"), withhold: mk("withhold"), accounts: mk("accounts") };
   }, [dHousehold, dAssumptions, taxAccountsList]);
+  // ── Whose pre-tax accounts go first (couples with pre-tax money in both
+  // names). Always the user's call: each option is shown with what it does this
+  // year and over the forecast, and nothing is picked for them situationally. ──
+  const orderSpouseReal = household.spouse.birthYear > 1900;
+  const pretaxByOwner = useMemo(() => {
+    const t = { self: 0, spouse: 0 };
+    for (const a of household.accounts) if (bucketOf(a.kind) === "pretax" && a.balance > 0) t[a.owner === "spouse" ? "spouse" : "self"] += a.balance;
+    return t;
+  }, [household.accounts]);
+  const orderMatters = orderSpouseReal && pretaxByOwner.self > 0 && pretaxByOwner.spouse > 0;
+  const orderFutureSame = household.pretaxOrder?.futureSame !== false;
+  const withOrder = useCallback(
+    (h: Household, o: PretaxOrder, future: boolean): Household => ({
+      ...h,
+      pretaxOrder: { ...h.pretaxOrder, byYear: { ...h.pretaxOrder?.byYear, [String(year)]: o }, ...(future ? { future: o } : {}) },
+    }),
+    [year],
+  );
+  // The forecast under each order for THIS year (later years follow it when
+  // "same in future years" is on, else the user's future-years order).
+  const orderLife = useMemo(() => {
+    if (!orderMatters) return null;
+    const mk = (o: PretaxOrder) => projectLifetime(withOrder(dHousehold, o, orderFutureSame), dAssumptions);
+    return { self: mk("self"), spouse: mk("spouse"), split: mk("split") };
+  }, [orderMatters, dHousehold, dAssumptions, withOrder, orderFutureSame]);
+  // Each order for all FUTURE years (this year as it stands) — the separate
+  // forecast-only choice, shown when "same in future years" is off.
+  const orderFutureLife = useMemo(() => {
+    if (!orderMatters || orderFutureSame) return null;
+    const mk = (o: PretaxOrder) => projectLifetime({ ...dHousehold, pretaxOrder: { ...dHousehold.pretaxOrder, future: o } }, dAssumptions);
+    return { self: mk("self"), spouse: mk("spouse"), split: mk("split") };
+  }, [orderMatters, orderFutureSame, dHousehold, dAssumptions]);
+
   // Same household, three WITHDRAWAL ORDERS side by side — to show (and prove) why
   // the plan pulls where it does, rather than just asserting it. After-tax estate
   // is the apples-to-apples yardstick (it already accounts for the step-up and the
@@ -3827,6 +3861,250 @@ export function GuidedPlan({ onSeeDetails }: { onSeeDetails: () => void }) {
                 )}
               </div>
             )}
+          </div>
+        );
+      },
+    });
+  }
+
+  // ── Whose pre-tax accounts go first — the user's decision, shown with what
+  // each choice does; the app never picks one for them. Couples with pre-tax
+  // money in both names only. ──
+  if (orderMatters && orderLife) {
+    steps.push({
+      key: "pretaxorder",
+      chapter: "conversion",
+      render: () => {
+        const po = household.pretaxOrder ?? {};
+        const chosenThisYear = pretaxOrderChosen(household, year);
+        const current = pretaxOrderFor(household, year);
+        const nameOf = (w: "self" | "spouse") => (w === "spouse" ? household.spouse.label || "Your spouse" : household.self.label || "You");
+        const poss = (w: "self" | "spouse") => (nameOf(w) === "You" ? "your" : `${nameOf(w)}'s`);
+        const Poss = (w: "self" | "spouse") => (nameOf(w) === "You" ? "Your" : `${nameOf(w)}'s`);
+        const rmdYear = (w: "self" | "spouse") => household[w].birthYear + rmdStartAge(household[w].birthYear);
+        const lastYear = Object.keys(po.byYear ?? {})
+          .map(Number)
+          .filter((y) => y < year)
+          .sort((a, b) => b - a)[0];
+        const lastChoice = lastYear != null ? po.byYear![String(lastYear)] : null;
+        const save = (next: typeof po) => updateHousehold({ pretaxOrder: next });
+        const pickYear = (o: PretaxOrder) =>
+          save({
+            ...po,
+            byYear: Object.fromEntries(Object.entries({ ...po.byYear, [String(year)]: o }).filter(([y]) => Number(y) >= year - 5)),
+            ...(orderFutureSame ? { future: o } : {}),
+          });
+        const setFutureSame = (on: boolean) => save({ ...po, futureSame: on, ...(on ? { future: current } : {}) });
+        const orders: PretaxOrder[] = ["self", "spouse", "split"];
+        const label = (o: PretaxOrder) => (o === "split" ? "Both, in proportion to the balances" : `${Poss(o)} accounts first`);
+        // This year, under each order: what comes out of each person's pre-tax
+        // accounts (their own RMD + any extra withdrawal + the conversion).
+        const thisYear = (o: PretaxOrder) => {
+          const h = withOrder(household, o, false);
+          const first = pretaxTakes(h, household.accounts, plan.withdrawals.pretax, plan.rmdDetails, year);
+          const after = household.accounts.map((a) => ({ ...a, balance: a.balance - (first.find((t) => t.account.id === a.id)?.take ?? 0) }));
+          const conv = plan.conversion > 0.5 ? pretaxTakes(h, after, plan.conversion, [], year) : [];
+          const by = { self: 0, spouse: 0 };
+          for (const t of [...first, ...conv]) by[t.account.owner === "spouse" ? "spouse" : "self"] += t.take;
+          return by;
+        };
+        const extra = Math.max(0, plan.withdrawals.pretax - plan.rmd) + plan.conversion;
+        const rmdOf = (w: "self" | "spouse") => plan.rmdDetails.filter((d) => d.owner === w).reduce((t, d) => t + d.amount, 0);
+        const firstRmd = (o: PretaxOrder, w: "self" | "spouse") => {
+          const r = orderLife[o].rows.find((x) => x.rmdByOwner.some((d) => d.owner === w && d.amount > 0.5));
+          return r ? { year: r.year, amount: r.rmdByOwner.find((d) => d.owner === w)!.amount } : null;
+        };
+        const keeps = (o: PretaxOrder) => orderLife[o].endingEstateAfterTaxReal;
+        const tax = (o: PretaxOrder) => orderLife[o].lifetimeTaxReal;
+        const what = (o: PretaxOrder): string => {
+          if (o === "split") {
+            return `Each year's extra pre-tax money comes out of both of your accounts, in proportion to how much is in each. Both balances shrink together, so each person's required withdrawals (${poss("self")} from ${rmdYear("self")}, ${poss("spouse")} from ${rmdYear("spouse")}) come out somewhat smaller, but neither as small as when that person's accounts go first.`;
+          }
+          const b = o === "self" ? "spouse" : "self";
+          return `Extra pre-tax money comes out of ${poss(o)} accounts until they run out, then ${poss(b)}. ${Poss(o)} balance shrinks, so ${poss(o)} required withdrawals (from ${rmdYear(o)}) are smaller. ${Poss(b)} accounts are left alone to keep growing tax-deferred, so ${poss(b)} required withdrawals (from ${rmdYear(b)}) are larger.`;
+        };
+        const diffTxt = (v: number, base: number, lowerIsBetter = false) => {
+          const d = v - base;
+          if (Math.abs(d) < 500) return null;
+          const good = lowerIsBetter ? d < 0 : d > 0;
+          return (
+            <span className={`ml-1 font-normal ${good ? "text-gain" : "text-tax"}`}>
+              ({d > 0 ? "+" : "−"}
+              {moneyCompact(Math.abs(d))} vs. your current choice)
+            </span>
+          );
+        };
+        return (
+          <div>
+            <h2 className="text-xl font-bold leading-snug">Whose pre-tax accounts should the money come from first?</h2>
+            <p className="mt-1 text-[13px] leading-relaxed text-foreground/65">
+              You both have pre-tax accounts (IRA / 401k): {poss("self")} {money(pretaxByOwner.self)} and {poss("spouse")}{" "}
+              {money(pretaxByOwner.spouse)}. Each person&apos;s required withdrawal (RMD) always comes from their own
+              accounts; that&apos;s the law. Anything more ({extra > 0.5 ? <>in {year}, <strong>{money(extra)}</strong> of extra withdrawals and conversion</> : "extra withdrawals and Roth conversions"}) can come from
+              either of you, and <strong>you decide whose</strong>. Each option below shows what it does. This choice is for{" "}
+              <strong>{year} only</strong>; next year you&apos;ll choose again, with this year&apos;s choice shown.
+            </p>
+
+            {lastChoice && lastYear != null && (
+              <p className="mt-3 rounded-xl border border-border bg-foreground/[0.03] px-3 py-2 text-[12.5px] leading-relaxed text-foreground/75">
+                In {lastYear} you chose <strong>{label(lastChoice).toLowerCase()}</strong>.
+              </p>
+            )}
+            {!chosenThisYear && (
+              <div className="mt-3 rounded-xl border border-accent/40 bg-accent/10 px-3 py-2 text-[12.5px] leading-relaxed text-foreground/80">
+                You haven&apos;t chosen for {year} yet. Until you do, the numbers assume{" "}
+                <strong>{label(current).toLowerCase()}</strong>
+                {po.future ? " (your earlier choice)" : " (an assumption, not a recommendation)"}. Pick one below.
+              </div>
+            )}
+
+            {orders.every((o) => Math.abs(keeps(o) - keeps("split")) < 500 && Math.abs(tax(o) - tax("split")) < 500) && (
+              <p className="mt-3 rounded-xl border border-border bg-foreground/[0.03] px-3 py-2 text-[12.5px] leading-relaxed text-foreground/75">
+                <strong>For your numbers, the totals come out the same whichever you choose.</strong>{" "}Each year your plan
+                already takes more out of pre-tax than the required withdrawals, so the order changes whose accounts the
+                money comes from (and each person&apos;s RMD), but not how much is taxed overall. It still decides which
+                accounts you draw down and what each of you has left.
+              </p>
+            )}
+
+            <div className="mt-3 space-y-2.5">
+              {orders.map((o) => {
+                const isSel = o === current;
+                const by = thisYear(o);
+                return (
+                  <button
+                    key={o}
+                    onClick={() => pickYear(o)}
+                    aria-pressed={isSel && chosenThisYear}
+                    className={`press block w-full rounded-2xl border p-3 text-left ${isSel ? "border-primary bg-primary/[0.06] ring-1 ring-primary/40" : "border-border"}`}
+                  >
+                    <div className="flex items-start gap-2">
+                      <span
+                        className={`mt-0.5 inline-block h-4 w-4 shrink-0 rounded-full border-2 ${isSel ? "border-primary bg-primary" : "border-foreground/30"}`}
+                        aria-hidden
+                      />
+                      <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
+                        <span className="text-[14px] font-semibold">{label(o)}</span>
+                        {isSel && chosenThisYear && (
+                          <span className="rounded-full bg-primary/15 px-2 py-0.5 text-[10px] font-semibold uppercase tracking-wide text-primary">
+                            Your {year} choice
+                          </span>
+                        )}
+                        {lastChoice === o && lastYear != null && (
+                          <span className="rounded-full bg-foreground/10 px-2 py-0.5 text-[10px] font-semibold uppercase tracking-wide text-foreground/70">
+                            Chosen in {lastYear}
+                          </span>
+                        )}
+                      </div>
+                    </div>
+                    <p className="mt-1 text-[12px] leading-relaxed text-foreground/70">{what(o)}</p>
+                    <div className="mt-2 rounded-xl bg-foreground/[0.03] px-2.5 py-2 text-[12px]">
+                      <div className="text-[10px] font-semibold uppercase tracking-wide text-foreground/60">This year ({year})</div>
+                      {extra > 0.5 ? (
+                        <div className="mt-1 grid grid-cols-[1fr_auto] gap-x-3 gap-y-0.5 tabular">
+                          {(["self", "spouse"] as const).map((w) => (
+                            <span key={w} className="contents">
+                              <span className="text-foreground/70">
+                                From {poss(w)} accounts
+                                {rmdOf(w) > 0.5 && <span className="text-foreground/55"> (incl. {money(rmdOf(w))} RMD)</span>}
+                              </span>
+                              <span className="text-right font-semibold">{money(by[w])}</span>
+                            </span>
+                          ))}
+                        </div>
+                      ) : (
+                        <p className="mt-1 text-foreground/65">
+                          Nothing beyond each person&apos;s own RMD comes out of pre-tax this year, so this changes nothing
+                          in {year}; it matters for the years ahead.
+                        </p>
+                      )}
+                      <div className="mt-2 text-[10px] font-semibold uppercase tracking-wide text-foreground/60">
+                        Over the forecast{orderFutureSame ? " (later years the same way)" : ""}
+                      </div>
+                      <div className="mt-1 grid grid-cols-[1fr_auto] gap-x-3 gap-y-0.5 tabular">
+                        {(["self", "spouse"] as const).map((w) => {
+                          const r = firstRmd(o, w);
+                          return (
+                            <span key={w} className="contents">
+                              <span className="text-foreground/70">
+                                {Poss(w)} first RMD{r ? ` (${r.year})` : ""}
+                              </span>
+                              <span className="text-right">{r ? money(r.amount) : "none in the forecast"}</span>
+                            </span>
+                          );
+                        })}
+                        <span className="text-foreground/70">Largest RMD year</span>
+                        <span className="text-right">{money(orderLife[o].peakRmd)}</span>
+                        <span className="text-foreground/70">Lifetime tax (today&apos;s dollars)</span>
+                        <span className="text-right">
+                          {moneyCompact(tax(o))}
+                          {!isSel && diffTxt(tax(o), tax(current), true)}
+                        </span>
+                        <span className="text-foreground/70">Your family keeps (today&apos;s dollars)</span>
+                        <span className="text-right font-semibold">
+                          {moneyCompact(keeps(o))}
+                          {!isSel && diffTxt(keeps(o), keeps(current))}
+                        </span>
+                      </div>
+                    </div>
+                  </button>
+                );
+              })}
+            </div>
+
+            <div className="mt-3 rounded-2xl border border-border p-3">
+              <label className="flex items-start gap-2 text-[13px]">
+                <input
+                  type="checkbox"
+                  checked={orderFutureSame}
+                  onChange={(e) => setFutureSame(e.target.checked)}
+                  className="mt-0.5 h-4 w-4 shrink-0 accent-[var(--color-primary)]"
+                />
+                <span>
+                  <strong>Assume the same order in future years</strong>
+                  <span className="block text-[11.5px] leading-snug text-foreground/65">
+                    This only sets what the forecast assumes for later years. Nothing is moved now for future years, and
+                    you&apos;ll choose again each year.
+                  </span>
+                </span>
+              </label>
+              {!orderFutureSame && orderFutureLife && (
+                <div className="mt-2 space-y-1.5">
+                  <div className="text-[12px] font-semibold">For the forecast, from {year + 1} on:</div>
+                  {orders.map((o) => {
+                    const isSel = (po.future ?? current) === o;
+                    const k = orderFutureLife[o].endingEstateAfterTaxReal;
+                    const base = orderFutureLife[po.future ?? current].endingEstateAfterTaxReal;
+                    return (
+                      <button
+                        key={o}
+                        onClick={() => save({ ...po, future: o })}
+                        aria-pressed={isSel}
+                        className={`press block w-full rounded-xl border px-3 py-2 text-left ${isSel ? "border-primary bg-primary/[0.06] ring-1 ring-primary/40" : "border-border"}`}
+                      >
+                        <div className="flex items-baseline justify-between gap-2 text-[12.5px]">
+                          <span className="font-semibold">{label(o)}</span>
+                          <span className="tabular text-[11.5px]">
+                            family keeps {moneyCompact(k)}
+                            {!isSel && diffTxt(k, base)}
+                          </span>
+                        </div>
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+
+            <Info q="What these numbers mean" className="mt-3">
+              <p>
+                &ldquo;Your family keeps&rdquo; is everything left at the end of the forecast after the income tax still owed
+                on pre-tax money, in today&apos;s dollars. RMD amounts are in each year&apos;s own dollars. After the first
+                of you dies, the survivor inherits the other&apos;s accounts, so from then on there&apos;s only one
+                person&apos;s money and this choice no longer applies. The app doesn&apos;t pick for you: whichever you
+                choose, the plan, the forecast and your to-do list follow it.
+              </p>
+            </Info>
           </div>
         );
       },

@@ -252,9 +252,9 @@ function creditRoth(accounts: Account[], amount: number) {
  * to the Roth.
  */
 /** Take pre-tax money account by account (see pretaxTakes: each RMD from its
- *  owner, the rest from whoever's RMDs start first). */
-function drawPretax(h: Household, amount: number, rmd: { owner: "self" | "spouse"; amount: number }[] = []) {
-  for (const { account, take } of pretaxTakes(h, h.accounts, amount, rmd)) account.balance -= Math.min(account.balance, take);
+ *  owner, the rest in the order the user chose for that year). */
+function drawPretax(h: Household, year: number, amount: number, rmd: { owner: "self" | "spouse"; amount: number }[] = []) {
+  for (const { account, take } of pretaxTakes(h, h.accounts, amount, rmd, year)) account.balance -= Math.min(account.balance, take);
 }
 
 function applyConversion(h: Household, plan: YearPlan) {
@@ -262,7 +262,7 @@ function applyConversion(h: Household, plan: YearPlan) {
   const gross = plan.conversion;
   if (gross <= 0) return;
   const f = plan.conversionFunding;
-  drawPretax(h, gross);
+  drawPretax(h, plan.year, gross);
   for (const p of f?.byAccount ?? []) {
     const a = accounts.find((x) => x.id === p.id);
     if (!a || a.balance <= 0) continue;
@@ -589,7 +589,7 @@ export function projectLifetime(household: Household, assumptions: ProjectionRes
     for (const e of plan.earningsTest) monthsWithheld[e.who] += e.monthsWithheldEquivalent;
 
     // Apply withdrawals. pretax draw includes the RMD.
-    drawPretax(h, plan.withdrawals.pretax, plan.rmdDetails);
+    drawPretax(h, plan.year, plan.withdrawals.pretax, plan.rmdDetails);
     // Track how much of the dividend-paying (non-cash) position the taxable draw
     // actually sells — cash-first means small draws sell zero brokerage, so they
     // don't cut the dividend. Price growth never moves shareFraction.
