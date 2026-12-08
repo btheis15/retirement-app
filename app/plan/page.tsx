@@ -812,8 +812,8 @@ export default function PlanPage() {
 
       <Collapsible
         eyebrow="under the hood"
-        title="See the strategy we picked for you"
-        summary="Your goal, the recommended plan, and how confident we are"
+        title="Your plan and the one recommended for your goal"
+        summary="Your goal, your plan, the recommended plan, and the odds"
         defaultOpenDesktop={false}
         className=""
       >

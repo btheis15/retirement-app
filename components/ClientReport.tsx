@@ -362,7 +362,7 @@ export function ClientReport({
               ? " — a comfortable margin."
               : successPct! >= 70
                 ? " — solid, but worth watching; small adjustments to spending or Social Security timing move this noticeably."
-                : " — below the comfort zone. We recommend revisiting spending, claim ages, or the withdrawal mix (see Section " + (toc.indexOf("Lifetime outlook & stress tests") + 1) + ")."}{" "}
+                : " — below the comfort zone. Spending, claim ages and the withdrawal mix are the choices that move this most (see Section " + (toc.indexOf("Lifetime outlook & stress tests") + 1) + ")."}{" "}
             In the typical (median) future you would leave about <strong>{moneyCompact(mc.endingWealthReal.p50)}</strong>{" "}in
             today&apos;s dollars; in a poor one (10th percentile), about {moneyCompact(mc.endingWealthReal.p10)}.
           </P>

@@ -85,7 +85,7 @@ export default function ScenariosPage() {
     <div>
       <PageTitle
         title="Compare your options"
-        subtitle="The plan we picked for your goal — and the evidence, odds, and raw numbers behind why."
+        subtitle="Your plan next to the others, with the evidence, odds and raw numbers for each. You choose."
       />
 
       {/* ───── Your goal (from Start) + active vs recommended ───── */}
