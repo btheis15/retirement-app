@@ -1,19 +1,22 @@
 "use client";
 
 /**
- * PaceCard — "where should I be right now?"
+ * PaceCard — "what's left this year, from where I am now?"
  *
- * The walkthrough decides the YEAR's plan; this card translates it into today's
- * terms so the app is worth opening any day: the steady monthly pace for each
- * money move, roughly how much should already be done by this point in the
- * year, and the real calendar deadlines coming up. Pure display — every number
- * comes from the committed plan via lib/pace.
+ * The walkthrough decides the YEAR's plan; this card turns it into what's still
+ * ahead from the month the user says it is (today by default). Nothing is
+ * expected to have been done or saved before that month: what's left is spread
+ * over the months that are left, the Social Security checks still to come are
+ * listed, and the tax still owed is split across the IRS due dates still ahead.
+ * The user can say what's already been paid or withdrawn; it's kept for this
+ * calendar year only (lib/defaults progressFor).
  */
 
-import { useMemo } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { Card, DesktopOnly, Info } from "@/components/ui";
 import { useStore } from "@/components/HouseholdProvider";
-import { YearPace } from "@/lib/pace";
+import { MONTHS, YearPace } from "@/lib/pace";
+import { progressFor, YearProgress } from "@/lib/defaults";
 import { money, moneyCompact } from "@/lib/format";
 
 const TONE_BAR: Record<string, string> = {
@@ -24,27 +27,94 @@ const TONE_BAR: Record<string, string> = {
   ss: "bg-ss",
 };
 
-export function PaceCard({ pace, incomeNote, bare = false }: { pace: YearPace; incomeNote?: string; bare?: boolean }) {
-  const { household } = useStore();
-  const isIllinois = (household.state ?? "IL") === "IL";
-  const pct = Math.round(pace.yearFraction * 100);
-  const monthsLeft = 12 - pace.monthsDone;
-  const nextDeadlines = useMemo(() => pace.deadlines.slice(0, 3), [pace.deadlines]);
+/** Small debounced dollar field ("already done"). Empty = not entered. */
+function DoneField({ value, onCommit, label }: { value: number | null; onCommit: (v: number | undefined) => void; label: string }) {
+  const [local, setLocal] = useState(value != null ? String(Math.round(value)) : "");
+  const focused = useRef(false);
+  useEffect(() => {
+    if (!focused.current) setLocal(value != null ? String(Math.round(value)) : "");
+  }, [value]);
+  useEffect(() => {
+    const next = local === "" ? undefined : Number(local);
+    if ((next ?? null) === (value != null ? Math.round(value) : null)) return;
+    const t = setTimeout(() => onCommit(next), 400);
+    return () => clearTimeout(t);
+  }, [local, value, onCommit]);
+  return (
+    <label className="flex items-center gap-1 rounded-lg border border-border bg-background/60 px-2 py-1 focus-within:border-primary">
+      <span className="text-[12px] text-foreground/65">$</span>
+      <input
+        inputMode="numeric"
+        aria-label={label}
+        placeholder="0"
+        value={local ? Number(local).toLocaleString("en-US") : ""}
+        onFocus={() => (focused.current = true)}
+        onBlur={() => (focused.current = false)}
+        onChange={(e) => setLocal(e.target.value.replace(/[^0-9]/g, ""))}
+        className="tabular w-20 bg-transparent text-[12px] font-semibold outline-none"
+      />
+    </label>
+  );
+}
 
-  // `bare` drops the card chrome when it's embedded in an already-framed section.
+export function PaceCard({ pace, incomeNote, bare = false }: { pace: YearPace; incomeNote?: string; bare?: boolean }) {
+  const { household, settings, updateSettings } = useStore();
+  const isIllinois = (household.state ?? "IL") === "IL";
+  const realMonth = new Date().getMonth() + 1;
+  const prog = progressFor(settings, pace.year);
+  const save = (patch: Partial<YearProgress>) => updateSettings({ yearProgress: { ...prog, ...patch, year: pace.year } });
+  const nextDeadlines = useMemo(() => pace.deadlines.slice(0, 3), [pace.deadlines]);
+  const from = pace.monthName;
+  const left = pace.monthsLeft;
+  const leftTxt = `${left} month${left === 1 ? "" : "s"}`;
+  const ssLeft = pace.ss.filter((x) => x.checksLeft > 0);
+  const ssDone = pace.ss.filter((x) => x.checksLeft === 0);
+
   const Frame = bare ? "div" : Card;
   return (
     <Frame>
-      {/* Header: where in the year we are */}
-      <div className="flex items-baseline justify-between gap-2">
+      {/* Header: the month the user says it is */}
+      <div className="flex flex-wrap items-baseline justify-between gap-2">
         <div className="text-[15px] font-bold">
-          Your pace — <span className="text-primary">{pace.monthName} {pace.year}</span>
+          What&apos;s left of <span className="text-primary">{pace.year}</span>
         </div>
-        <div className="text-[11px] text-foreground/65">{pct}% through the year</div>
+        <label className="flex items-center gap-1.5 text-[12px] text-foreground/70">
+          It&apos;s
+          <select
+            aria-label="Which month it is"
+            value={pace.asOfMonth}
+            onChange={(e) => {
+              const m = Number(e.target.value);
+              save({ asOfMonth: m === realMonth ? undefined : m });
+            }}
+            className="rounded-lg border border-border bg-background px-1.5 py-1 text-[12px] font-semibold"
+          >
+            {MONTHS.map((m, i) => (
+              <option key={m} value={i + 1}>
+                {m}
+                {i + 1 === realMonth ? " (now)" : ""}
+              </option>
+            ))}
+          </select>
+        </label>
       </div>
-      <div className="mt-2 h-1.5 w-full overflow-hidden rounded-full bg-foreground/8">
-        <div className="h-full rounded-full bg-primary transition-[width] duration-700" style={{ width: `${pct}%` }} />
+      <div className="mt-2 flex gap-0.5" aria-hidden>
+        {MONTHS.map((m, i) => (
+          <div key={m} className={`h-1.5 flex-1 rounded-full ${i + 1 >= pace.asOfMonth ? "bg-primary" : "bg-foreground/10"}`} />
+        ))}
       </div>
+      <p className="mt-1.5 text-[12px] leading-snug text-foreground/70">
+        From {from} on: {leftTxt} left. Nothing had to be done or saved before {from}{" "}— everything below is
+        what&apos;s still ahead, spread over the {leftTxt} from here.
+        {pace.isPreview && (
+          <>
+            {" "}
+            <button onClick={() => save({ asOfMonth: undefined })} className="font-semibold text-primary underline">
+              Back to {MONTHS[realMonth - 1]}
+            </button>
+          </>
+        )}
+      </p>
 
       {/* The monthly rhythm */}
       <div className="mt-3 grid grid-cols-2 gap-2">
@@ -53,7 +123,7 @@ export function PaceCard({ pace, incomeNote, bare = false }: { pace: YearPace; i
           <div className="tabular text-lg font-bold">{money(Math.round(pace.spendingMonthly))}<span className="text-[12px] font-medium text-foreground/65">/mo</span></div>
         </div>
         <div className="rounded-xl border border-border bg-background/60 p-2.5">
-          <div className="text-[11px] text-foreground/65">Checks arriving</div>
+          <div className="text-[11px] text-foreground/65">Checks arriving in {from}</div>
           {pace.guaranteedMonthly > 0.5 ? (
             <div className="tabular text-lg font-bold text-ss">
               {money(Math.round(pace.guaranteedMonthly))}
@@ -68,25 +138,77 @@ export function PaceCard({ pace, incomeNote, bare = false }: { pace: YearPace; i
         </div>
       </div>
 
-      {/* Pace lines: annual plan → monthly pace → where you should be by now */}
+      {/* Social Security still to come this year */}
+      {(ssLeft.length > 0 || ssDone.length > 0) && (
+        <div className="mt-3 rounded-xl bg-ss/[0.06] px-3 py-2 text-[12px] leading-snug text-foreground/75">
+          <div className="font-semibold">Social Security still to come in {pace.year}</div>
+          <ul className="mt-1 space-y-0.5">
+            {ssLeft.map((x) => (
+              <li key={x.who}>
+                <strong>{x.label}:</strong> {x.checksLeft} check{x.checksLeft === 1 ? "" : "s"} ({x.months}), about{" "}
+                {money(Math.round(x.monthlyCheck))}
+                {x.checksLeft > 1 && (
+                  <>
+                    {" "}each — <strong>{money(Math.round(x.totalLeft))}</strong>
+                  </>
+                )}
+                {x.startsThisYear && x.firstMonth > pace.asOfMonth && <> · the first one arrives in {MONTHS[x.firstMonth - 1]}</>}
+              </li>
+            ))}
+            {ssDone.map((x) => (
+              <li key={x.who} className="text-foreground/60">
+                {x.label}: no checks left this year{x.firstMonth > 12 ? " — the first one arrives next January" : ""}.
+              </li>
+            ))}
+          </ul>
+          {ssLeft.length > 0 && pace.tax.still > 0.5 && (
+            <p className="mt-1 text-foreground/65">
+              Part of these checks is taxable, and that tax is already in the &ldquo;Pay income tax&rdquo; line below — so
+              set that share aside as the checks arrive.
+            </p>
+          )}
+        </div>
+      )}
+
+      {/* What's still to do, and what's already done */}
       {pace.items.length > 0 && (
-        <div className="mt-3 space-y-2.5">
+        <div className="mt-3 space-y-3">
           {pace.items.map((it) => {
-            const donePct = it.annual > 0 ? Math.round((it.byNow / it.annual) * 100) : 0;
+            const donePct = it.annual > 0 && it.done != null ? Math.min(100, Math.round((it.done / it.annual) * 100)) : 0;
+            const key = it.tone === "tax" ? "taxPaid" : "withdrawn";
             return (
               <div key={it.label}>
                 <div className="flex items-baseline justify-between gap-2 text-[13px]">
                   <span className="font-medium">{it.label}</span>
-                  <span className="tabular text-foreground/65">
-                    ≈ <strong className="text-foreground">{moneyCompact(it.monthly)}</strong>/mo · {moneyCompact(it.annual)}/yr
-                  </span>
+                  <span className="tabular text-foreground/65">{moneyCompact(it.annual)} for the year</span>
                 </div>
-                <div className="mt-1 flex items-center gap-2">
-                  <div className="h-1.5 flex-1 overflow-hidden rounded-full bg-foreground/8">
-                    <div className={`h-full rounded-full ${TONE_BAR[it.tone]}`} style={{ width: `${donePct}%`, opacity: 0.75 }} />
-                  </div>
-                  <span className="tabular shrink-0 text-[11px] text-foreground/65">
-                    by now ≈ {moneyCompact(it.byNow)}
+                <div className="mt-1 h-1.5 overflow-hidden rounded-full bg-foreground/8">
+                  <div className={`h-full rounded-full ${TONE_BAR[it.tone]}`} style={{ width: `${donePct}%`, opacity: 0.75 }} />
+                </div>
+                <div className="mt-1 flex flex-wrap items-center justify-between gap-2 text-[12px]">
+                  <span className="text-foreground/75">
+                    {it.still > 0.5 ? (
+                      <>
+                        Still to {it.tone === "tax" ? "pay" : "take"}: <strong>{money(Math.round(it.still))}</strong>
+                        {left === 1 ? (
+                          <> · all of it in {from}</>
+                        ) : (
+                          <>
+                            {" "}· about <strong>{money(Math.round(it.perMonth))}</strong>/mo from {from}
+                          </>
+                        )}
+                      </>
+                    ) : (
+                      <strong>✓ Done for the year</strong>
+                    )}
+                  </span>
+                  <span className="flex items-center gap-1.5 text-foreground/65">
+                    Already {it.tone === "tax" ? "paid" : "taken"} this year
+                    <DoneField
+                      value={it.done}
+                      label={`Already ${it.tone === "tax" ? "paid in tax" : "withdrawn"} this year`}
+                      onCommit={(v) => save({ [key]: v })}
+                    />
                   </span>
                 </div>
               </div>
@@ -95,12 +217,12 @@ export function PaceCard({ pace, incomeNote, bare = false }: { pace: YearPace; i
         </div>
       )}
 
-      {/* Roth rollover: a deadline task, not a monthly chore */}
+      {/* Roth conversion: a deadline task, not a monthly chore */}
       {pace.conversion > 0.5 && (
         <p className="mt-3 rounded-xl bg-roth/5 px-3 py-2 text-[12px] leading-snug text-foreground/70">
           🔁 <strong>Roth conversion this year: {money(Math.round(pace.conversion))}.</strong> It counts for {pace.year} as
-          long as it&apos;s done by <strong>December 31</strong> — one transfer or a few chunks over the remaining{" "}
-          {monthsLeft} month{monthsLeft === 1 ? "" : "s"} both work.
+          long as it&apos;s done by <strong>December 31</strong> — one transfer or a few chunks over the remaining {leftTxt}{" "}
+          both work.
         </p>
       )}
 
@@ -127,21 +249,31 @@ export function PaceCard({ pace, incomeNote, bare = false }: { pace: YearPace; i
         </div>
       )}
 
-      {/* How to actually PAY the tax — the one mechanic a new retiree has never
-          done (no employer withholding anymore). Deliberately NOT DesktopOnly:
-          it changes what the customer does, so it must exist on the phone. */}
-      {pace.estTaxQuarterly > 0 && (
+      {/* How to PAY the tax still owed — the one mechanic a new retiree has never
+          done. Deliberately NOT DesktopOnly: it changes what the customer does. */}
+      {pace.tax.payments.length > 0 && (
         <>
-          <p className="mt-2.5 text-[12px] leading-snug text-foreground/65">
-            Taxes: either have your custodian <strong>withhold</strong> from each withdrawal, or pay quarterly estimates
-            of about <strong>{money(Math.round(pace.estTaxQuarterly))}</strong> (IRS 1040-ES: Apr 15, Jun 15, Sep 15,
-            Jan 15){isIllinois ? (
-              <>
-                , and Illinois expects its own quarterly estimates (Form IL-1040-ES) if you&apos;ll owe it more
-                than $1,000
-              </>
-            ) : null}.
+          <p className="mt-2.5 text-[12px] leading-snug text-foreground/70">
+            <strong>Paying the {money(Math.round(pace.tax.still))} still owed:</strong> either have your custodian{" "}
+            <strong>withhold</strong> it from a withdrawal, or pay IRS estimates (1040-ES) on the dates still ahead —{" "}
+            {pace.tax.payments.map((p, i) => (
+              <span key={p.when}>
+                {i > 0 ? (i === pace.tax.payments.length - 1 ? " and " : ", ") : ""}
+                <strong>{money(Math.round(p.amount))}</strong> by {p.when}
+              </span>
+            ))}
+            {isIllinois ? <>. Illinois expects its own estimates (Form IL-1040-ES) if you&apos;ll owe it more than $1,000</> : null}.
           </p>
+          {(pace.tax.lateIncome.length > 0 || pace.asOfMonth > 4) && (
+            <p className="mt-2 text-[12px] leading-snug text-foreground/65">
+              You aren&apos;t expected to have paid on money you didn&apos;t have yet.
+              {pace.tax.lateIncome.length > 0 && <> Because {pace.tax.lateIncome.join(" and ")} comes in late in the year,</>}
+              {pace.tax.lateIncome.length === 0 && <> If most of this year&apos;s income came in after the spring,</>}{" "}the IRS
+              lets you match each payment to when the income actually arrived (the &ldquo;annualized income&rdquo; method,
+              Form 2210 Schedule AI — your tax software or CPA fills it in). Simpler still: tax <strong>withheld</strong> from an
+              IRA withdrawal, even one in December, counts as if it were paid evenly all year.
+            </p>
+          )}
           <p className="mt-2 text-[12px] leading-snug text-foreground/65">
             No-penalty shortcut: if your withholding + estimates this year total at least 100% of last year&apos;s tax
             bill (110% if your income was over $150k), the IRS charges no underpayment penalty even if you owe more
@@ -150,12 +282,13 @@ export function PaceCard({ pace, incomeNote, bare = false }: { pace: YearPace; i
         </>
       )}
 
-      <Info q="How to read this pace" className="mt-2.5">
+      <Info q="How to read this" className="mt-2.5">
         <p>
-          These are steady-pace guides, not rules — the plan works the same if you withdraw monthly, quarterly, or in a
-          few larger moves. &ldquo;By now&rdquo; is simply the year&apos;s plan spread evenly across the calendar
-          ({pct}% of the year is behind you). If you&apos;re a bit ahead or behind, nothing is wrong; it&apos;s the
-          December 31 totals that matter for taxes, RMDs, and conversions.
+          Pick the month it is (it starts on today&apos;s). Everything is counted from the start of that month: what&apos;s
+          left of the year&apos;s plan, spread over the months that are left. Nothing assumes you set money aside before
+          then. If you&apos;ve already withdrawn money or paid tax this year (withholding or estimates), enter it and only
+          the rest is shown. These amounts are kept for {pace.year} only and start fresh in January. A steady monthly
+          pace is a guide, not a rule — it&apos;s the December 31 totals that matter for taxes, RMDs and conversions.
         </p>
       </Info>
     </Frame>

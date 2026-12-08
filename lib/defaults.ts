@@ -109,6 +109,10 @@ export interface PlannerSettings {
    *  When false, conversionTaxSource / conversionTaxAccounts are the user's own
    *  separate method for all future years. */
   conversionTaxFutureSame?: boolean;
+  /** Where the user is in the current year: the month it is (for a preview, or
+   *  to match their own calendar) and what's already done. Keyed to its year,
+   *  so it lapses on its own when the calendar turns. */
+  yearProgress?: YearProgress;
   /** For the "most money" goal: how to rank candidate plans across simulated markets.
    *  "winRate" (most often ends richest — the default), "median" (highest typical
    *  ending estate), or "mean" (highest average/upside). All run on common random
@@ -161,6 +165,21 @@ export interface YearDecision {
 export interface ConversionTaxPlan {
   source: ConversionTaxSource;
   accounts?: ConversionTaxPick[];
+}
+
+export interface YearProgress {
+  year: number;
+  /** 1–12. Unset → the current calendar month. */
+  asOfMonth?: number;
+  /** Income tax already paid for this year (withholding + estimates). */
+  taxPaid?: number;
+  /** Already withdrawn from savings this year (all accounts). */
+  withdrawn?: number;
+}
+
+/** This year's progress record (an empty one if none, or if it's last year's). */
+export function progressFor(s: PlannerSettings, year: number = new Date().getFullYear()): YearProgress {
+  return s.yearProgress?.year === year ? s.yearProgress : { year };
 }
 
 /** Whether the forecast reuses each year's choice for the years after it. */

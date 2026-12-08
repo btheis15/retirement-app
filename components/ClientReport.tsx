@@ -552,23 +552,43 @@ export function ClientReport({
           <P>No dated deadlines land in this quarter.</P>
         )}
 
-        <H3>Where you should be by now</H3>
+        <H3>What&apos;s left this year</H3>
         <P>
-          It&apos;s {d.pace.monthName}: {Math.round(d.pace.yearFraction * 100)}% of {year}{" "}is behind you. Spreading the year&apos;s plan evenly,
-          this is roughly where you&apos;d be today and by the end of the quarter. Lumpier is fine — taxes, RMDs, and conversions
-          only care about December 31 totals.
+          As of {d.pace.monthName}, {d.pace.monthsLeft} month{d.pace.monthsLeft === 1 ? "" : "s"} of {year}{" "}remain. Nothing is
+          assumed to have been set aside before then: what&apos;s still to do is spread over the months that are left.
+          Lumpier is fine — taxes, RMDs, and conversions only care about December 31 totals.
         </P>
         <Table
-          head={["", `${year} total`, "Per month", "By today", `By ${d.quarter.end.toLocaleDateString("en-US", { month: "short", day: "numeric" })}`]}
+          head={["", `${year} total`, "Already done", "Still to do", `Per month from ${d.pace.monthName.slice(0, 3)}`]}
           align={["l", "r", "r", "r", "r"]}
           rows={[
-            ...d.pace.items.map((it) => {
-              const qFrac = Math.min(1, d.quarter.q / 4);
-              return [it.label, money(Math.round(it.annual)), money(Math.round(it.monthly)), money(Math.round(it.byNow)), money(Math.round(it.annual * qFrac))];
-            }),
-            ...(conversion > 0.5 ? [["Roth conversion (one move or several)", money(conversion), "—", "—", d.quarter.q === 4 ? money(conversion) : "—"]] : []),
+            ...d.pace.items.map((it) => [
+              it.label,
+              money(Math.round(it.annual)),
+              it.done != null ? money(Math.round(it.done)) : "—",
+              money(Math.round(it.still)),
+              money(Math.round(it.perMonth)),
+            ]),
+            ...d.pace.ss
+              .filter((x) => x.checksLeft > 0)
+              .map((x) => [
+                `${x.label}'s Social Security still to come (${x.months})`,
+                "—",
+                "—",
+                money(Math.round(x.totalLeft)),
+                money(Math.round(x.monthlyCheck)),
+              ]),
+            ...(conversion > 0.5 ? [["Roth conversion (one move or several, by Dec 31)", money(conversion), "—", "—", "—"]] : []),
           ]}
         />
+        {d.pace.tax.payments.length > 0 && (
+          <P>
+            Tax still owed, if paid by IRS estimates:{" "}
+            {d.pace.tax.payments.map((p) => `${money(Math.round(p.amount))} by ${p.when}`).join(", ")}. Or have it withheld from an
+            IRA withdrawal — withholding counts as paid evenly through the year, even in December.
+            {d.pace.tax.lateIncome.length > 0 && <> Because {d.pace.tax.lateIncome.join(" and ")} arrives late in the year, the annualized method (Form 2210 Schedule AI) keeps earlier quarters penalty-free.</>}
+          </P>
+        )}
 
         <H3>Looking ahead: {d.next.label}</H3>
         {d.nextAgenda.length > 0 ? (

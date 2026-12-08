@@ -35,7 +35,7 @@ import {
   ssFirstCheckMonth,
 } from "@/lib/socialSecurity";
 import { ageInYear, bucketOf, Household, wageForYear, monthsWorkedInYear } from "@/lib/accounts";
-import { conversionPickFor, convertFromSettings, GoalId, PlannerSettings, survivorFromSettings, taxFutureSame, taxPlanFor, taxSourceChosenFor, YearDecision } from "@/lib/defaults";
+import { conversionPickFor, convertFromSettings, GoalId, PlannerSettings, progressFor, survivorFromSettings, taxFutureSame, taxPlanFor, taxSourceChosenFor, YearDecision } from "@/lib/defaults";
 import { MonteCarloResult } from "@/lib/monteCarlo";
 import { computeMonteCarlo } from "@/lib/mcClient";
 import { returnModel } from "@/lib/returns";
@@ -171,8 +171,17 @@ export default function PlanPage() {
     const medicareEligible = plan.selfAge >= 65 || (spouseReal && plan.spouseAge >= 65);
     // Tax withheld from the conversion is paid by the custodian, not set aside.
     const withheld = activeProj.rows[0]?.conversionFunding?.withheld ?? 0;
-    return buildYearPace(plan, { now: new Date(), medicareEligible, extraTax: Math.max(0, thisYearConversionTax - withheld) });
-  }, [plan, household.spouse, thisYearConversionTax, activeProj]);
+    const prog = progressFor(settings, year);
+    return buildYearPace(plan, household, {
+      now: new Date(),
+      asOfMonth: prog.asOfMonth,
+      taxPaid: prog.taxPaid,
+      withdrawn: prog.withdrawn,
+      medicareEligible,
+      extraTax: Math.max(0, thisYearConversionTax - withheld),
+      conversion: activeProj.rows[0]?.conversion ?? plan.conversion,
+    });
+  }, [plan, household, settings, year, thisYearConversionTax, activeProj]);
 
   // This year WITH the active conversion — the same YearPlan the walkthrough's
   // finale previews, so the to-do list (named accounts, conversion, tax) matches
@@ -315,7 +324,7 @@ export default function PlanPage() {
   // couple's two RMDs get their own "Mark done" records. ----
   const rmdCount = planConv.rmdDetails.filter((d) => d.amount > 0.5).length;
   let rmdSeen = 0;
-  const todoItems = buildChecklist(household, planConv, { yearTaxTotal, taxSourceChosen: taxSourceChosenFor(settings, year) })
+  const todoItems = buildChecklist(household, planConv, { yearTaxTotal, taxSourceChosen: taxSourceChosenFor(settings, year), ...progressFor(settings, year) })
     .filter((i) => i.kind !== "irmaa") // Medicare has its own card under "Why"
     .map((i) => {
       const step = doneStepOf(i.kind);
@@ -685,7 +694,7 @@ export default function PlanPage() {
       {/* ---------- 5. THE DETAILS — everything else, collapsed ---------- */}
       <SectionTitle>The details</SectionTitle>
       <div className="space-y-2">
-        <Collapsible title="Monthly pace & how to pay the tax" summary="Where you should be by now, and withholding vs. quarterly estimates" defaultOpenDesktop={false}>
+        <Collapsible title="What's left this year & how to pay the tax" summary="Pick the month it is: what's still ahead, Social Security checks to come, and the tax due dates left" defaultOpenDesktop={false}>
           <PaceCard pace={pace} incomeNote={ssIncomeNote} bare />
         </Collapsible>
 

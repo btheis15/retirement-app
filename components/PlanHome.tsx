@@ -206,13 +206,25 @@ export function TodoList({
           })}
         </ol>
       )}
-      {(draw || tax) && pace.yearFraction > 0.04 && pace.yearFraction < 0.99 && (
+      {(draw || tax || pace.ss.some((x) => x.checksLeft > 0)) && (
         <p className="mt-3 rounded-xl bg-primary/[0.05] px-3 py-2 text-[13px] leading-snug text-foreground/70 print:hidden">
-          🗓️ <strong>Where you should be by now</strong> ({pace.monthName}, {Math.round(pace.yearFraction * 100)}% through the
-          year): on a steady pace, about{" "}
-          {draw && <strong>{moneyCompact(draw.byNow)} withdrawn</strong>}
-          {draw && tax && " and "}
-          {tax && <strong>{moneyCompact(tax.byNow)} set aside for tax</strong>}. Lumpier is fine — the Dec 31 totals are what count.
+          🗓️ <strong>What&apos;s left from {pace.monthName}</strong> ({pace.monthsLeft} month{pace.monthsLeft === 1 ? "" : "s"}):{" "}
+          {draw && draw.still > 0.5 && <strong>{moneyCompact(draw.still)} still to withdraw</strong>}
+          {draw && draw.still > 0.5 && tax && tax.still > 0.5 && " and "}
+          {tax && tax.still > 0.5 && (
+            <>
+              <strong>{moneyCompact(tax.still)} of tax still to pay</strong>
+              {pace.monthsLeft > 1 && <> (about {moneyCompact(tax.perMonth)}/mo to set aside)</>}
+            </>
+          )}
+          {(draw?.still ?? 0) <= 0.5 && (tax?.still ?? 0) <= 0.5 && <>nothing left to withdraw or pay</>}
+          {pace.ss.filter((x) => x.checksLeft > 0).map((x) => (
+            <span key={x.who}>
+              ; {x.label}&apos;s Social Security: {x.checksLeft} check{x.checksLeft === 1 ? "" : "s"} still to come ({moneyCompact(x.totalLeft)})
+            </span>
+          ))}
+          . Nothing had to be saved before {pace.monthName}{" "}— change the month or enter what&apos;s already done in the pace
+          section below.
         </p>
       )}
       <button
