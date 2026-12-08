@@ -62,7 +62,7 @@ export function buildReturnOptions(rm: ReturnModel): ReturnOption[] {
       label: "Expected",
       rate: rm.expectedGeometric,
       suggested: true,
-      blurb: "What professional forward-looking estimates suggest your mix compounds at. ★ Suggested.",
+      blurb: "What professional forward-looking estimates suggest your mix compounds at.",
     },
     {
       choice: "strong",

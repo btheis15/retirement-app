@@ -376,6 +376,24 @@ const MONTH_NAMES = ["January", "February", "March", "April", "May", "June", "Ju
  */
 
 /** Birth-year row for the "About you" step. */
+/** "You haven't chosen this yet": the app never decides for the user, so a
+ *  step whose value is still the starting assumption says so, with a button
+ *  to choose that value (or tap another option above). */
+function NotChosen({ assumed, onChoose, className = "mt-3" }: { assumed: ReactNode; onChoose: () => void; className?: string }) {
+  return (
+    <div className={`${className} rounded-xl border border-accent/40 bg-accent/10 px-3 py-2 text-[12.5px] leading-relaxed text-foreground/80`}>
+      You haven&apos;t chosen this yet. Until you do, the numbers assume <strong>{assumed}</strong>, as an assumption, not
+      a recommendation.
+      <div className="mt-1.5">
+        <button onClick={onChoose} className="press rounded-full bg-primary px-3 py-1 text-[12px] font-semibold text-white">
+          Choose this
+        </button>
+        <span className="ml-2 text-[11.5px] text-foreground/60">or pick another option above.</span>
+      </div>
+    </div>
+  );
+}
+
 function BirthRow({ who, household, updateHousehold, year }: { who: "self" | "spouse"; household: Household; updateHousehold: (p: Partial<Household>) => void; year: number }) {
   const p = household[who];
   return (
@@ -530,7 +548,7 @@ function WorkCard({ who, household, updateHousehold, year }: { who: "self" | "sp
 }
 
 /** Social Security claim-age + benefit-amount card for the "when to claim" step. */
-function ClaimPicker({ who, household, updateHousehold }: { who: "self" | "spouse"; household: Household; updateHousehold: (p: Partial<Household>) => void }) {
+function ClaimPicker({ who, household, updateHousehold, onDecide }: { who: "self" | "spouse"; household: Household; updateHousehold: (p: Partial<Household>) => void; onDecide?: () => void }) {
   const p = household[who];
   const fra = Math.round(fullRetirementAge(p.birthYear));
   // Every claim age 62–70 — the old three-preset picker couldn't express "claim
@@ -577,7 +595,10 @@ function ClaimPicker({ who, household, updateHousehold }: { who: "self" | "spous
           return (
             <button
               key={a}
-              onClick={() => updateHousehold({ [who]: { ...p, ssClaimAge: a } } as never)}
+              onClick={() => {
+                updateHousehold({ [who]: { ...p, ssClaimAge: a } } as never);
+                onDecide?.();
+              }}
               className={`press rounded-xl border py-1.5 ${on ? "border-primary bg-primary/10" : "border-border"}`}
             >
               <div className={`text-[13px] font-bold ${on ? "text-primary" : ""}`}>
@@ -1460,7 +1481,10 @@ export function GuidedPlan({ onSeeDetails }: { onSeeDetails: () => void }) {
                 tap to REMOVE the spouse misfires when it's read as a statement, not a switch. */}
             <div className="mt-2 grid gap-2">
               <button
-                onClick={() => updateHousehold({ spouse: { ...household.spouse, birthYear: 1900 } } as never)} // sentinel → filed single everywhere
+                onClick={() => {
+                  updateHousehold({ spouse: { ...household.spouse, birthYear: 1900 } } as never); // sentinel → filed single everywhere
+                  updateSettings(decide(settings, "household"));
+                }}
                 className={optBtn(!aboutHasSpouse)}
               >
                 <span className="text-2xl leading-none">🧍</span>
@@ -1473,11 +1497,12 @@ export function GuidedPlan({ onSeeDetails }: { onSeeDetails: () => void }) {
                 {!aboutHasSpouse && <span className="ml-auto shrink-0 self-start text-primary">✓</span>}
               </button>
               <button
-                onClick={() =>
+                onClick={() => {
                   updateHousehold({
                     spouse: { ...household.spouse, birthYear: household.spouse.birthYear > 1900 ? household.spouse.birthYear : year - 61 },
-                  } as never)
-                }
+                  } as never);
+                  updateSettings(decide(settings, "household"));
+                }}
                 className={optBtn(aboutHasSpouse)}
               >
                 <span className="text-2xl leading-none">👥</span>
@@ -1490,6 +1515,9 @@ export function GuidedPlan({ onSeeDetails }: { onSeeDetails: () => void }) {
                 {aboutHasSpouse && <span className="ml-auto shrink-0 self-start text-primary">✓</span>}
               </button>
             </div>
+            {!isDecided(settings, "household") && (
+              <NotChosen assumed={aboutHasSpouse ? "a couple" : "just you"} onChoose={() => updateSettings(decide(settings, "household"))} />
+            )}
 
             {/* Planned retirement year */}
             <div className="mt-5 rounded-2xl border border-border p-3">
@@ -1559,12 +1587,15 @@ export function GuidedPlan({ onSeeDetails }: { onSeeDetails: () => void }) {
             </p>
             <div className="mt-4 grid grid-cols-4 gap-2">
               {[90, 95, 100, 105].map((a) => (
-                <button key={a} onClick={() => updateSettings({ endAge: a })} className={btn(settings.endAge === a)}>
+                <button key={a} onClick={() => updateSettings({ endAge: a, ...decide(settings, "endAge") })} className={btn(settings.endAge === a)}>
                   <div className="text-lg font-bold leading-none">{a}</div>
-                  <div className="mt-0.5 text-[10px]">{a === 95 ? "typical ★" : a >= 100 ? "cautious" : "shorter"}</div>
+                  <div className="mt-0.5 text-[10px]">{a === 95 ? "typical" : a >= 100 ? "cautious" : "shorter"}</div>
                 </button>
               ))}
             </div>
+            {!isDecided(settings, "endAge") && (
+              <NotChosen assumed={`age ${settings.endAge}`} onChoose={() => updateSettings(decide(settings, "endAge"))} />
+            )}
             {/* Optional: sex, for the life-expectancy context shown on Forecast.
                 Lives here so every input has a home in the questionnaire. */}
             <div className="mt-4 rounded-2xl border border-border p-3">
@@ -1599,27 +1630,38 @@ export function GuidedPlan({ onSeeDetails }: { onSeeDetails: () => void }) {
                     <div className="text-[14px] font-semibold">Model the surviving spouse</div>
                     <div className="mt-0.5 text-[12px] leading-snug text-foreground/65">
                       When one of you passes, the survivor files taxes as single (narrower brackets) and keeps the larger
-                      Social Security — the &ldquo;widow&apos;s penalty.&rdquo; On by default so the plan is realistic.
+                      Social Security — the &ldquo;widow&apos;s penalty.&rdquo; Yes plans for those years; No assumes you both live to the plan&apos;s end.
                     </div>
                   </div>
-                  <button
-                    onClick={() => updateSettings({ survivorModel: !settings.survivorModel })}
-                    className={`press shrink-0 rounded-full border px-3 py-1.5 text-[12px] font-semibold ${settings.survivorModel ? "border-primary bg-primary text-white" : "border-border text-foreground/65"}`}
-                  >
-                    {settings.survivorModel ? "On" : "Off"}
-                  </button>
+                  <span className="flex shrink-0 gap-1.5">
+                    {([true, false] as const).map((on) => (
+                      <button
+                        key={String(on)}
+                        onClick={() => updateSettings({ survivorModel: on, ...decide(settings, "survivor") })}
+                        className={`press rounded-full border px-3 py-1.5 text-[12px] font-semibold ${settings.survivorModel === on ? "border-primary bg-primary text-white" : "border-border text-foreground/65"}`}
+                      >
+                        {on ? "Yes" : "No"}
+                      </button>
+                    ))}
+                  </span>
                 </div>
                 {settings.survivorModel && (
                   <div className="mt-3">
                     <div className="mb-1 text-[12px] text-foreground/65">First passing around age</div>
                     <div className="grid grid-cols-5 gap-2 text-[13px]">
                       {[80, 85, 88, 90, 92].map((a) => (
-                        <button key={a} onClick={() => updateSettings({ firstDeathAge: a })} className={btn(settings.firstDeathAge === a)}>
+                        <button key={a} onClick={() => updateSettings({ firstDeathAge: a, ...decide(settings, "survivor") })} className={btn(settings.firstDeathAge === a)}>
                           {a}
                         </button>
                       ))}
                     </div>
                   </div>
+                )}
+                {!isDecided(settings, "survivor") && (
+                  <NotChosen
+                    assumed={settings.survivorModel ? `yes, first passing around ${settings.firstDeathAge}` : "no"}
+                    onChoose={() => updateSettings(decide(settings, "survivor"))}
+                  />
                 )}
               </div>
             )}
@@ -1706,8 +1748,14 @@ export function GuidedPlan({ onSeeDetails }: { onSeeDetails: () => void }) {
                 </Callout>
               )}
               <div className="mt-4 space-y-2">
-                <ClaimPicker who="self" household={household} updateHousehold={updateHousehold} />
-                {hasSpouse && <ClaimPicker who="spouse" household={household} updateHousehold={updateHousehold} />}
+                <ClaimPicker who="self" household={household} updateHousehold={updateHousehold} onDecide={() => updateSettings(decide(settings, "ssClaim"))} />
+                {hasSpouse && <ClaimPicker who="spouse" household={household} updateHousehold={updateHousehold} onDecide={() => updateSettings(decide(settings, "ssClaim"))} />}
+                {!isDecided(settings, "ssClaim") && (household.self.socialSecurityAnnual > 0 || (hasSpouse && household.spouse.socialSecurityAnnual > 0)) && (
+                  <NotChosen
+                    assumed={hasSpouse ? `claiming at ${household.self.ssClaimAge} and ${household.spouse.ssClaimAge}` : `claiming at ${household.self.ssClaimAge}`}
+                    onChoose={() => updateSettings(decide(settings, "ssClaim"))}
+                  />
+                )}
               </div>
             </div>
           );
@@ -1886,7 +1934,7 @@ export function GuidedPlan({ onSeeDetails }: { onSeeDetails: () => void }) {
               to help fund your spending. Either way, it&apos;s taxed each year.
             </p>
             <div className="mt-4 grid gap-2">
-              <button onClick={() => updateSettings({ dividendMode: "reinvest" })} className={opt(!spend)}>
+              <button onClick={() => updateSettings({ dividendMode: "reinvest", ...decide(settings, "dividendMode") })} className={opt(!spend)}>
                 <span className="text-2xl leading-none">🔁</span>
                 <span className="min-w-0 flex-1">
                   <span className="flex items-center gap-1.5">
@@ -1900,7 +1948,7 @@ export function GuidedPlan({ onSeeDetails }: { onSeeDetails: () => void }) {
                 </span>
                 {!spend && <span className="ml-auto shrink-0 self-start text-primary">✓</span>}
               </button>
-              <button onClick={() => updateSettings({ dividendMode: "spend" })} className={opt(spend)}>
+              <button onClick={() => updateSettings({ dividendMode: "spend", ...decide(settings, "dividendMode") })} className={opt(spend)}>
                 <span className="text-2xl leading-none">💵</span>
                 <span className="min-w-0 flex-1">
                   <span className={`font-semibold ${spend ? "text-primary" : ""}`}>Take it as cash to spend</span>
@@ -1912,6 +1960,9 @@ export function GuidedPlan({ onSeeDetails }: { onSeeDetails: () => void }) {
                 {spend && <span className="ml-auto shrink-0 self-start text-primary">✓</span>}
               </button>
             </div>
+            {!isDecided(settings, "dividendMode") && (
+              <NotChosen assumed={spend ? "taking it as cash" : "reinvesting it"} onChoose={() => updateSettings(decide(settings, "dividendMode"))} />
+            )}
           </div>
         );
       },
@@ -2418,7 +2469,10 @@ export function GuidedPlan({ onSeeDetails }: { onSeeDetails: () => void }) {
               max={SPEND_MAX}
               step={5_000}
               value={Math.min(SPEND_MAX, localSpend)}
-              onChange={(e) => setLocalSpend(Number(e.target.value))}
+              onChange={(e) => {
+                setLocalSpend(Number(e.target.value));
+                if (!isDecided(settings, "spending")) updateSettings(decide(settings, "spending"));
+              }}
               className="ios-range ios-range-overlay absolute inset-x-0 top-1/2 w-full -translate-y-1/2"
               aria-label="Yearly spending"
             />
@@ -2475,37 +2529,55 @@ export function GuidedPlan({ onSeeDetails }: { onSeeDetails: () => void }) {
               <div className="mt-4 rounded-2xl border border-border p-3">
                 <div className="text-[12px] font-semibold">Each year after this…</div>
                 <p className="mt-0.5 text-[12px] leading-relaxed text-foreground/65">
-                  Prices rise over time, so by default we grow your spending with inflation (about{" "}
-                  {percent(settings.inflationRate, 1)}/yr) to keep your lifestyle the same — {money(localSpend)} today
-                  would be about <strong>{money(Math.round(grownAtEnd))}</strong>/yr at age {settings.endAge}. The
-                  forecasts below already do this.
+                  Prices rise over time. Growing your spending with inflation (about{" "}
+                  {percent(settings.inflationRate, 1)}/yr) keeps your lifestyle the same — {money(localSpend)} today
+                  would be about <strong>{money(Math.round(grownAtEnd))}</strong>/yr at age {settings.endAge}. You choose
+                  how the forecast treats it:
                 </p>
                 <div className="mt-2 grid grid-cols-3 gap-2">
                   <button
-                    onClick={() => updateSettings({ spendingStrategy: "constant" })}
+                    onClick={() => updateSettings({ spendingStrategy: "constant", ...decide(settings, "spendingStrategy") })}
                     className={`press rounded-xl border p-2 text-left ${settings.spendingStrategy === "constant" ? "border-primary bg-primary/10" : "border-border"}`}
                   >
                     <div className="text-[12px] font-semibold">Grow with inflation</div>
-                    <div className="text-[10px] text-foreground/65">keeps your lifestyle · recommended</div>
+                    <div className="text-[10px] text-foreground/65">keeps your lifestyle</div>
                   </button>
                   <button
-                    onClick={() => updateSettings({ spendingStrategy: "flatNominal" })}
+                    onClick={() => updateSettings({ spendingStrategy: "flatNominal", ...decide(settings, "spendingStrategy") })}
                     className={`press rounded-xl border p-2 text-left ${settings.spendingStrategy === "flatNominal" ? "border-primary bg-primary/10" : "border-border"}`}
                   >
                     <div className="text-[12px] font-semibold">Keep it flat</div>
                     <div className="text-[10px] text-foreground/65">same dollars · buys less each year</div>
                   </button>
                   <button
-                    onClick={() => updateSettings({ spendingStrategy: "guardrails" })}
+                    onClick={() => updateSettings({ spendingStrategy: "guardrails", ...decide(settings, "spendingStrategy") })}
                     className={`press rounded-xl border p-2 text-left ${settings.spendingStrategy === "guardrails" ? "border-primary bg-primary/10" : "border-border"}`}
                   >
                     <div className="text-[12px] font-semibold">Guardrails</div>
-                    <div className="text-[10px] text-foreground/65">trim in bad years, raise in good · most resilient</div>
+                    <div className="text-[10px] text-foreground/65">trim in bad years, raise in good</div>
                   </button>
                 </div>
+                {settings.spendingStrategy === "guardrails" && (
+                  <p className="mt-2 text-[11.5px] leading-snug text-foreground/65">
+                    The forecast follows these rules: no inflation raise after a down year if you&apos;re already
+                    withdrawing more than at the start; a 10% cut when your withdrawal rate climbs more than 20% above
+                    the starting rate (not in the last 15 years of the plan); a 10% raise when it falls more than 20%
+                    below. In real life, you decide each year whether to adjust.
+                  </p>
+                )}
+                {!isDecided(settings, "spendingStrategy") && (
+                  <NotChosen
+                    assumed={settings.spendingStrategy === "flatNominal" ? "keeping it flat" : settings.spendingStrategy === "guardrails" ? "guardrails" : "growing with inflation"}
+                    onChoose={() => updateSettings(decide(settings, "spendingStrategy"))}
+                  />
+                )}
               </div>
             );
           })()}
+
+          {!isDecided(settings, "spending") && (
+            <NotChosen assumed={`${money(localSpend)} a year`} onChoose={() => updateSettings(decide(settings, "spending"))} />
+          )}
 
           {/* Quick amounts — anchor the choice to a meaningful number in one tap.
               The recommended ~4% safe-pace amount leads, styled as the default. */}
@@ -2517,7 +2589,10 @@ export function GuidedPlan({ onSeeDetails }: { onSeeDetails: () => void }) {
                   const active = Math.abs(localSpend - recSpend) < 2_500;
                   return (
                     <button
-                      onClick={() => setLocalSpend(recSpend!)}
+                      onClick={() => {
+                        setLocalSpend(recSpend!);
+                        updateSettings(decide(settings, "spending"));
+                      }}
                       className={`press rounded-full border px-3 py-1 text-[12px] font-semibold ${active ? "border-primary bg-primary text-white" : "border-primary bg-primary/10 text-primary"}`}
                     >
                       ✓ Suggested for you · {moneyCompact(recSpend)} (≈ {moneyCompact(Math.round(recSpend / 12))}/mo)
@@ -2529,7 +2604,10 @@ export function GuidedPlan({ onSeeDetails }: { onSeeDetails: () => void }) {
                   return (
                     <button
                       key={c.label}
-                      onClick={() => setLocalSpend(c.value)}
+                      onClick={() => {
+                        setLocalSpend(c.value);
+                        updateSettings(decide(settings, "spending"));
+                      }}
                       className={`press rounded-full border px-3 py-1 text-[12px] font-medium ${active ? "border-primary bg-primary/10 text-primary" : `${c.cls} bg-transparent`}`}
                     >
                       {c.label} · {moneyCompact(c.value)}
@@ -2877,11 +2955,11 @@ export function GuidedPlan({ onSeeDetails }: { onSeeDetails: () => void }) {
               {opts.map((o) => (
                 <button
                   key={o.choice}
-                  onClick={() => updateSettings({ returnChoice: o.choice, returnRate: o.rate })}
+                  onClick={() => updateSettings({ returnChoice: o.choice, returnRate: o.rate, ...decide(settings, "returns") })}
                   className={btn(activeChoice === o.choice)}
                 >
                   <div className="text-lg font-bold leading-none">{percent(o.rate, 1)}</div>
-                  <div className="mt-0.5 text-[10px]">{o.label}{o.suggested ? " ★" : ""}</div>
+                  <div className="mt-0.5 text-[10px]">{o.label}</div>
                 </button>
               ))}
             </div>
@@ -2901,20 +2979,26 @@ export function GuidedPlan({ onSeeDetails }: { onSeeDetails: () => void }) {
               sequences around it.
             </p>
             <ReturnMethodInfo rm={rmLive} />
+            {!isDecided(settings, "returns") && (
+              <NotChosen assumed={`${percent(settings.returnRate, 1)} a year${activeOpt ? ` (${activeOpt.label.toLowerCase()})` : ""}`} onChoose={() => updateSettings(decide(settings, "returns"))} />
+            )}
           </div>
           <div className="mt-4">
             <div className="mb-1 text-[12px] font-medium text-foreground/65">Inflation</div>
             <div className="grid grid-cols-4 gap-2 text-[13px]">
               {[0.02, 0.025, 0.03, 0.035].map((r) => (
-                <button key={r} onClick={() => updateSettings({ inflationRate: r })} className={btn(near(settings.inflationRate, r))}>
-                  {percent(r, 1)}{r === 0.025 ? " ★" : ""}
+                <button key={r} onClick={() => updateSettings({ inflationRate: r, ...decide(settings, "inflation") })} className={btn(near(settings.inflationRate, r))}>
+                  {percent(r, 1)}
                 </button>
               ))}
             </div>
             <p className="mt-1.5 text-[11px] leading-snug text-foreground/65">
-              How fast prices rise each year. <strong>2.5%</strong> (★) is about the long-run average and the Fed&apos;s
-              target — a sensible default.
+              How fast prices rise each year. <strong>2.5%</strong>{" "}is about the long-run average and the Fed&apos;s
+              target.
             </p>
+            {!isDecided(settings, "inflation") && (
+              <NotChosen assumed={`${percent(settings.inflationRate, 1)} a year`} onChoose={() => updateSettings(decide(settings, "inflation"))} />
+            )}
           </div>
         </div>
       );

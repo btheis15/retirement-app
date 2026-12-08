@@ -275,8 +275,9 @@ export function HouseholdProvider({ children }: { children: React.ReactNode }) {
   // A chosen card (settings.returnChoice) is a standing choice like "Expected for
   // MY mix", so when holdings/prices change the numeric rate is re-derived here
   // and nowhere else. Saves that predate returnChoice adopt the card their rate
-  // already matches; the untouched 5% factory default adopts the suggested
-  // Expected card. Any other unmatched rate is a deliberate custom number and is
+  // already matches; the untouched 5% factory default is ASSUMED to be the
+  // Expected card (an assumption only: the markets step labels it "not chosen"
+  // until the user picks a card, tracked in settings.decided.returns). Any other unmatched rate is a deliberate custom number and is
   // NEVER moved (it renders as a "Custom" chip on the markets step).
   useEffect(() => {
     if (!ready) return;
