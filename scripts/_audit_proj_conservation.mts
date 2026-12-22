@@ -161,6 +161,7 @@ function replica(household: any, A: any) {
     const plan = planYear(h, {
       strategy: A.strategy, bracketTarget: A.bracketTarget, year,
       conversion: conversionParam as any, inflationFactor, filingStatus: filingStatus as any,
+      survivor: isSurvYear ? survivorWho as any : undefined,
       irmaaMagi: magiByYear.get(year - 2), dividendMode: A.dividendMode,
       conversionTaxSource: A.conversionTaxByYear?.[String(year)]?.source ?? A.conversionTaxSource,
       conversionTaxAccounts: A.conversionTaxByYear?.[String(year)] ? A.conversionTaxByYear[String(year)].accounts : A.conversionTaxAccounts,
@@ -314,3 +315,4 @@ for (const c of cases) {
 console.log(`\nCases: ${cases.length}. Field mismatches >$1: ${failures}. Negative balances: ${negBal}.`);
 if (failures) console.log(`Worst: ${worst.label} year ${worst.year} ${worst.field} diff ${fmt(worst.diff)}`);
 else console.log("CONSERVATION: all rows of all cases match the clean-room replica to <= $1.");
+if (failures || negBal) process.exit(1);

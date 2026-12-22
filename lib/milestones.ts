@@ -14,9 +14,10 @@
  * These are the "you need to start pulling from X now, because Y" moments.
  */
 
-import { Household, ageInYear } from "./accounts";
+import { Household, ageInYear, spouseIsReal } from "./accounts";
 import { rmdStartAge } from "./tax/constants";
 import { ProjectionResult } from "./projection";
+import { ssPlanFor } from "./socialSecurity";
 import { money } from "./format";
 
 export interface Milestone {
@@ -33,46 +34,60 @@ export function detectMilestones(household: Household, proj: ProjectionResult): 
   const selfStart = rmdStartAge(household.self.birthYear);
   const spouseStart = rmdStartAge(household.spouse.birthYear);
 
+  const people = (["self", "spouse"] as const).filter((w) => w === "self" || spouseIsReal(household));
+  /** That year's row, only while this person is living in the plan. */
+  const rowFor = (who: "self" | "spouse", year: number) => proj.rows.find((r) => r.year === year && r.math.deceased !== who);
+
   // SS claim years
-  for (const who of ["self", "spouse"] as const) {
+  for (const who of people) {
     const p = household[who];
-    const year = p.birthYear + p.ssClaimAge;
-    if (proj.rows.some((r) => r.year === year) && p.socialSecurityAnnual > 0) {
+    const ss = ssPlanFor(household, who);
+    const year = ss.startYear;
+    const later = ss.spousalLater;
+    if (later && proj.rows.some((r) => r.year === later && !r.math.deceased))
+      ms.push({
+        year: later,
+        age: ageInYear(household.self.birthYear, later),
+        icon: "💵",
+        title: `${p.label}'s spousal benefit starts`,
+        detail: `Once both of you have claimed, Social Security tops ${p.label} up by about ${money(ss.spousal)}/yr (in today's dollars), based on the other spouse's record.`,
+        tone: "info",
+      });
+    if (rowFor(who, year) && ss.any) {
       ms.push({
         year,
         age: ageInYear(household.self.birthYear, year),
         icon: "💵",
         title: `${p.label} claims Social Security`,
-        detail: `Benefits of about ${money(p.socialSecurityAnnual)}/yr begin. Up to 85% can become taxable, so lower-tax pre-tax withdrawals before this point are often worth front-loading.`,
+        detail: `Benefits of about ${money(later ? ss.own : ss.total)}/yr begin (in today's dollars). Up to 85% can become taxable, so lower-tax pre-tax withdrawals before this point are often worth front-loading.`,
         tone: "info",
       });
     }
   }
 
   // RMD start years
-  for (const who of ["self", "spouse"] as const) {
+  for (const who of people) {
     const p = household[who];
     const start = who === "self" ? selfStart : spouseStart;
     const year = p.birthYear + start;
-    const row = proj.rows.find((r) => r.year === year);
-    if (row) {
+    const row = rowFor(who, year);
+    const own = row?.rmdByOwner.find((d) => d.owner === who)?.amount ?? 0;
+    // Each person's RMD comes from their own accounts; no pre-tax money, no RMD.
+    if (row && own > 0.5) {
       ms.push({
         year,
         age: ageInYear(household.self.birthYear, year),
         icon: "📌",
         title: `${p.label}'s RMDs begin (age ${start})`,
-        detail: `You're now required to pull at least ${money(row.rmd)} from pre-tax accounts and it's taxed as ordinary income — whether you need it or not. Drawing pre-tax down earlier shrinks these forced withdrawals.`,
+        detail: `You're now required to pull at least ${money(own)} from ${who === "self" ? "your" : "their"} own pre-tax accounts that year, and it's taxed as ordinary income — whether you need it or not. Drawing pre-tax down earlier shrinks these forced withdrawals.`,
         tone: "warn",
       });
     }
   }
 
   // Conversion window: years after both retired-ish but before first RMD & before SS.
-  const firstRmdYear = Math.min(household.self.birthYear + selfStart, household.spouse.birthYear + spouseStart);
-  const firstSsYear = Math.min(
-    household.self.birthYear + household.self.ssClaimAge,
-    household.spouse.birthYear + household.spouse.ssClaimAge,
-  );
+  const firstRmdYear = Math.min(...people.map((w) => household[w].birthYear + (w === "self" ? selfStart : spouseStart)));
+  const firstSsYear = Math.min(...people.map((w) => household[w].birthYear + household[w].ssClaimAge));
   const windowEnd = Math.min(firstRmdYear, firstSsYear) - 1;
   const windowStart = proj.rows.length ? proj.rows[0].year : new Date().getFullYear();
   if (windowEnd >= windowStart) {

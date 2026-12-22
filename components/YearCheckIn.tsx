@@ -11,6 +11,8 @@
  */
 
 import Link from "next/link";
+import type { ReactNode } from "react";
+import { M } from "@/components/MathPopup";
 import { money, moneyCompact } from "@/lib/format";
 import { YearDecision } from "@/lib/defaults";
 import { TAX_SOURCE_META } from "@/lib/conversionTaxText";
@@ -82,7 +84,7 @@ export function YearCheckIn({
     if (prevConversionDone != null) t += ` · marked done: ${money(prevConversionDone)}`;
     return t;
   })();
-  const rows: { icon: string; label: string; value: string; note?: string; prev?: string; href?: string; action?: string }[] = [
+  const rows: { icon: string; label: string; value: ReactNode; note?: string; prev?: string; href?: string; action?: string }[] = [
     {
       icon: "💰",
       label: "Account balances",
@@ -95,7 +97,7 @@ export function YearCheckIn({
     {
       icon: "💵",
       label: "Spending",
-      value: `${money(spending)}/yr`,
+      value: <M t="spending">{money(spending)}/yr</M>,
       note: "What you plan to spend this year, after tax.",
       prev: prev ? `${money(prev.spending)}/yr` : undefined,
       href: adjustHref("spend"),
@@ -106,7 +108,7 @@ export function YearCheckIn({
     rows.push({
       icon: "🔁",
       label: `Roth conversion for ${year}`,
-      value: !conversionsOn ? "off" : conversion > 0.5 ? money(conversion) : "none this year",
+      value: !conversionsOn ? "off" : conversion > 0.5 ? <M t="conversion">{money(conversion)}</M> : "none this year",
       note: conversionsOn ? "Freshly sized for this year's brackets. Take it, pick your own amount, or skip." : "Turned off in your plan.",
       prev: prevConversion,
       href: adjustHref("rollconfirm"),
@@ -135,7 +137,7 @@ export function YearCheckIn({
     rows.push({
       icon: "📌",
       label: "Required withdrawal (RMD)",
-      value: money(rmd),
+      value: <M t="rmd">{money(rmd)}</M>,
       note: "Set by law. Must be taken by Dec 31.",
       prev: prev && prev.rmd > 0.5 ? money(prev.rmd) : prev ? "none" : undefined,
     });

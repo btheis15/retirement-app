@@ -1,9 +1,15 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { M, MathBar, MathScope } from "@/components/MathPopup";
+import { projectLifetime } from "@/lib/projection";
+import { activeAssumptions } from "@/lib/planContext";
+import { PlansCard } from "@/components/PlanSwitcher";
+import { AccountHistoryQuestions, BeneficiaryQuestion, EarlyAccountQuestion } from "@/components/PlanQuestions";
 import { useStore } from "@/components/HouseholdProvider";
-import { Card, PageTitle, SectionTitle, Pill, Disclaimer, AdjustLink } from "@/components/ui";
+import { Card, PageTitle, SectionTitle, Pill, Disclaimer, AdjustLink, Collapsible } from "@/components/ui";
 import { money, moneyCompact } from "@/lib/format";
+import { STATE_TAX } from "@/lib/tax/state";
 import {
   Account,
   AccountKind,
@@ -18,6 +24,7 @@ import {
   defaultRetirementYear,
   wageForYear,
   otherIncomeForYear,
+  spouseIsReal,
 } from "@/lib/accounts";
 import { holdingDps, holdingDivGrowth, dividendKind, holdingDividendKind, holdingLtCapGainDistPerShare, holdingStCapGainDistPerShare } from "@/lib/dividends";
 import { ImportHoldingsSheet } from "@/components/ImportHoldings";
@@ -25,7 +32,7 @@ import { AdjustSheet, AdjustPrefill } from "@/components/AdjustSheet";
 import { YearField, ConfirmTapButton, useUndo, UndoSnackbar } from "@/components/inputs";
 import { parseTickerSharesList } from "@/lib/importHoldings";
 import { rmdStartAge } from "@/lib/tax/constants";
-import { adjustedAnnualBenefit, fullRetirementAge } from "@/lib/socialSecurity";
+import { fullBenefit, fullRetirementAge, ssBenefitFactor } from "@/lib/socialSecurity";
 import { searchTickers, getSeries, latestPrices, assetTypeLabel, SearchResult } from "@/lib/prices";
 import { PortfolioCard } from "@/components/PortfolioCard";
 import { DataVaultCard } from "@/components/DataVaultCard";
@@ -56,7 +63,7 @@ function fmtAge(years: number): string {
 }
 
 export default function AccountsPage() {
-  const { ready, mode, household, updateHousehold, upsertAccount, removeAccount, setMode, newExample, resetOwn } = useStore();
+  const { ready, mode, household, settings, updateHousehold, upsertAccount, removeAccount, setMode, newExample, resetOwn } = useStore();
   const [editing, setEditing] = useState<Account | null>(null);
   // Which import flow is open: "__new__" = the multi-account file flow, an
   // account id = "update this account from a fresh CSV".
@@ -64,7 +71,12 @@ export default function AccountsPage() {
   // "± Adjust" — record a real withdrawal/deposit/move so balances track reality.
   const [adjusting, setAdjusting] = useState<AdjustPrefill | null>(null);
 
+  const proj = useMemo(() => (ready ? projectLifetime(household, activeAssumptions(settings)) : null), [ready, household, settings]);
+
   if (!ready) return <div className="h-screen" />;
+
+  const couple = spouseIsReal(household);
+  const nameOf = (w: "self" | "spouse") => household[w].label || (w === "self" ? "You" : "Spouse");
 
   const buckets = sumBuckets(household.accounts);
   const thisYear = new Date().getFullYear();
@@ -72,14 +84,15 @@ export default function AccountsPage() {
   const num = (v: string) => Math.max(0, Number(v.replace(/[^0-9.]/g, "")) || 0);
 
   return (
+    <MathScope household={household} projection={proj}>
     <div>
-      <PageTitle title="Your accounts" subtitle="All inputs stay on your device — nothing is uploaded." />
+      <PageTitle title="Your accounts" subtitle="What you have, and whose it is. Everything stays on this device." />
 
       {mode === "demo" && (
         <Card className="border-accent/30 bg-accent/5">
           <p className="text-sm text-foreground/75">
-            You&apos;re viewing a <strong>{moneyCompact(buckets.total)} sample household</strong>. Editing anything
-            will start your own plan (the example stays intact).
+            You&apos;re viewing a <strong>{moneyCompact(buckets.total)} sample household</strong>. Changing its accounts
+            starts a plan of your own from it (the example and your other plans stay as they are).
           </p>
           <p className="mt-1 text-[12px] text-foreground/65">
             🎲 <strong>New example</strong> rolls a fresh random household ($5M–$10M) — a different account mix,
@@ -96,7 +109,7 @@ export default function AccountsPage() {
               onClick={() => setMode("own")}
               className="press rounded-xl bg-primary px-4 py-2 text-sm font-semibold text-white"
             >
-              Start my own (blank)
+              Use my own numbers
             </button>
           </div>
         </Card>
@@ -105,9 +118,67 @@ export default function AccountsPage() {
       {/* Live portfolio value (shows once you have holdings with tickers) */}
       <PortfolioCard />
 
+      {/* Accounts */}
+      <SectionTitle hint={money(buckets.total)}>Accounts</SectionTitle>
+      {couple && household.accounts.length > 0 && (
+        <p className="-mt-1 mb-2 text-[12px] leading-relaxed text-foreground/65">
+          Each account belongs to one person, and its RMDs run on that person&apos;s age.{" "}
+          {(["self", "spouse"] as const).map((w, i) => {
+            const own = sumBuckets(household.accounts.filter((a) => a.owner === w));
+            return (
+              <span key={w}>
+                {i > 0 && " · "}
+                <strong>{nameOf(w)}</strong>: <M t="savings" who={w}>{moneyCompact(own.total)}</M> ({moneyCompact(own.pretax)} pre-tax, RMDs from age{" "}
+                {rmdStartAge(household[w].birthYear)})
+              </span>
+            );
+          })}
+        </p>
+      )}
+      {household.accounts.length > 0 && <MathBar topics={["savings", "rmdYears", "conversionYears", "accounts"]} label="What each account owes and does:" className="mb-2" />}
+      <div className="space-y-2">
+        {household.accounts.map((a) => (
+          <AccountRow
+            key={a.id}
+            account={a}
+            ownerName={couple ? nameOf(a.owner) : undefined}
+            onEdit={() => setEditing(a)}
+            onRemove={() => removeAccount(a.id)}
+            onUpdateCsv={() => setImporting(a.id)}
+            onAdjust={() => setAdjusting({ kind: "withdraw", accountId: a.id })}
+          />
+        ))}
+      </div>
+
+      <button
+        onClick={() =>
+          setEditing({ id: `a${Date.now()}`, label: "", kind: "traditional_ira", owner: "self", balance: 0 })
+        }
+        className="press mt-3 w-full rounded-2xl border-2 border-dashed border-border py-3 text-sm font-medium text-primary"
+      >
+        + Add an account
+      </button>
+
+      <button
+        onClick={() => setImporting("__new__")}
+        className="press mt-2 w-full rounded-2xl border-2 border-dashed border-border py-3 text-sm font-medium text-primary"
+      >
+        ⬇️ Import from your brokerage (CSV)
+      </button>
+      <p className="mt-1 text-center text-[11px] text-foreground/65">
+        Every broker lets you download a positions file — import it instead of typing holdings in.
+      </p>
+
+      <BeneficiaryQuestion household={household} onChange={updateHousehold} />
+
+      <Collapsible title="People and Social Security" summary={couple ? `${nameOf("self")} and ${nameOf("spouse")}, filing jointly` : `${nameOf("self")}, filing single`} defaultOpenDesktop={household.accounts.length === 0} className="mt-5">
       {/* People */}
-      <SectionTitle>Household (filing jointly)</SectionTitle>
-      {(["self", "spouse"] as const).map((who) => {
+      <div className="flex items-end justify-between gap-2">
+        <SectionTitle>{couple ? "Household (filing jointly)" : "Household (filing single)"}</SectionTitle>
+        <span className="mb-1"><AdjustLink step="aboutyou" label={couple ? "Change" : "Add a spouse"} /></span>
+      </div>
+      <div className={couple ? "lg:grid lg:grid-cols-2 lg:gap-3" : ""}>
+      {(couple ? (["self", "spouse"] as const) : (["self"] as const)).map((who) => {
         const p = household[who];
         return (
           <Card key={who} className="mb-3">
@@ -150,9 +221,9 @@ export default function AccountsPage() {
             </Field>
             {/* SS claim age is a coached decision (compares breakeven, survivor angle) —
                 read-only here, with a single home in the walkthrough to change it. */}
-            <Field label="SS claim age" className="mt-2">
+            <Field label={thisYear - p.birthYear >= p.ssClaimAge ? "Age Social Security started" : "Age to claim Social Security"} className="mt-2">
               <div className="flex items-center justify-between gap-2">
-                <span className="text-base font-medium text-foreground/80">Claims at {p.ssClaimAge}</span>
+                <span className="text-base font-medium text-foreground/80">{p.ssClaimAge}</span>
                 <AdjustLink step="ssclaim" />
               </div>
             </Field>
@@ -160,24 +231,37 @@ export default function AccountsPage() {
               RMDs begin at age {rmdStartAge(p.birthYear)} for {p.label || (who === "self" ? "you" : "your spouse")}{" "}
               (SECURE 2.0, based on birth year).
             </p>
-            <Field label={`Social Security — full benefit (monthly, at age ${fmtAge(fullRetirementAge(p.birthYear))})`} className="mt-2">
-              <MoneyInput
-                value={Math.round(p.socialSecurityAnnual / 12)}
-                onChange={(v) => updateHousehold({ [who]: { ...p, socialSecurityAnnual: v * 12 } } as never)}
-              />
-              {p.socialSecurityAnnual / 12 > 5_500 && (
-                <p className="mt-1 rounded-lg bg-tax/10 px-2 py-1 text-[13px] leading-snug text-tax">
-                  That&apos;s above the largest possible Social Security check (~$5,200/mo in 2026) — double-check your
-                  statement. Enter the <strong>monthly</strong> amount, not yearly.
-                </p>
-              )}
-              <p className="mt-1 text-[11px] text-foreground/65">
-                Enter the monthly amount at your <strong>full retirement age</strong>{" "}(~{fmtAge(fullRetirementAge(p.birthYear))}) — SSA lists
-                this on your statement. We adjust it for the claim age above:{" "}
-                <strong>{money(adjustedAnnualBenefit(p.socialSecurityAnnual, p.birthYear, p.ssClaimAge))}</strong>/yr at age {p.ssClaimAge}.
-                Compare claim ages on the Plan tab.
-              </p>
-            </Field>
+            {(() => {
+              // Collecting already: ask for the check that arrives, and work back to
+              // the full benefit the rest of the app uses.
+              const collecting = thisYear - p.birthYear >= p.ssClaimAge;
+              const factor = collecting ? ssBenefitFactor(p.birthYear, p.ssClaimAge) : 1;
+              const b = fullBenefit(household, who);
+              return (
+                <Field label={collecting ? "Social Security: monthly check now, before Medicare is taken out" : `Social Security: full benefit (monthly, at age ${fmtAge(fullRetirementAge(p.birthYear))})`} className="mt-2">
+                  <MoneyInput
+                    value={Math.round((p.socialSecurityAnnual * factor) / 12)}
+                    onChange={(v) => updateHousehold({ [who]: { ...p, socialSecurityAnnual: (v * 12) / factor } } as never)}
+                  />
+                  {(p.socialSecurityAnnual * factor) / 12 > 5_500 && (
+                    <p className="mt-1 rounded-lg bg-tax/10 px-2 py-1 text-[13px] leading-snug text-tax">
+                      That&apos;s above the largest possible Social Security check (~$5,200/mo in 2026) — double-check your
+                      statement. Enter the <strong>monthly</strong> amount, not yearly.
+                    </p>
+                  )}
+                  <p className="mt-1 text-[11px] text-foreground/65">
+                    {collecting ? (
+                      <>That&apos;s <strong>{money(b.own)}</strong> a year.</>
+                    ) : (
+                      <>
+                        SSA lists this on your statement. Claiming at {p.ssClaimAge} makes it <strong>{money(b.own)}</strong> a year.
+                      </>
+                    )}
+                    {b.spousal > 0.5 && <> The plan adds a spousal benefit of <strong>{money(b.spousal)}</strong> a year on the other spouse&apos;s record.</>}
+                  </p>
+                </Field>
+              );
+            })()}
             {/* Work income is a coached decision (stop dates, the SS earnings test,
                 payroll tax) — read-only here, one home in the walkthrough. */}
             <Field label="Work income" className="mt-2">
@@ -194,34 +278,35 @@ export default function AccountsPage() {
                   {money(p.work.annualWages)}/yr{p.work.selfEmployed ? " (self-employed)" : ""} through{" "}
                   {p.work.lastWorkMonth && p.work.lastWorkMonth < 12 ? `month ${p.work.lastWorkMonth} of ` : ""}
                   {p.work.lastWorkYear ?? household.retirementYear ?? thisYear}. Covers spending first; taxed like a
-                  paycheck (Illinois included).
+                  paycheck.
                 </p>
               )}
             </Field>
           </Card>
         );
       })}
+      </div>
 
-      <Card className="mb-3">
-        <Field label="Year you plan to start retirement">
-          <YearField
-            value={household.retirementYear ?? defaultRetirementYear(household.self.birthYear)}
-            min={thisYear - 5}
-            max={thisYear + 40}
-            labelFor={(y) => (y === thisYear ? `${y} — now` : `${y} — age ${y - household.self.birthYear}`)}
-            ariaLabel="Year you plan to start retirement"
-            onChange={(v) => updateHousehold({ retirementYear: v })}
-          />
-          <p className="mt-1 text-[11px] text-foreground/65">
-            You&apos;d be age {(household.retirementYear ?? defaultRetirementYear(household.self.birthYear)) - household.self.birthYear} that
-            year. If you&apos;re still working, your pay runs through this year unless you set an exact stop date in the
-            walkthrough&apos;s Income chapter. The year-by-year projection starts now — working years are years with a paycheck.
-          </p>
-        </Field>
-      </Card>
+      {(household.retirementYear ?? defaultRetirementYear(household.self.birthYear)) > thisYear && (
+        <Card className="mb-3">
+          <Field label="Year you plan to retire">
+            <YearField
+              value={household.retirementYear ?? defaultRetirementYear(household.self.birthYear)}
+              min={thisYear}
+              max={thisYear + 40}
+              labelFor={(y) => `${y} — age ${y - household.self.birthYear}`}
+              ariaLabel="Year you plan to retire"
+              onChange={(v) => updateHousehold({ retirementYear: v })}
+            />
+            <p className="mt-1 text-[11px] text-foreground/65">Your pay runs through this year unless you set an exact stop date in Setup.</p>
+          </Field>
+        </Card>
+      )}
 
+      </Collapsible>
+
+      <Collapsible title="Income and spending" summary={`${money(household.annualSpending)} a year to spend; pension, dividends and interest`} defaultOpenDesktop={false} className="mt-3">
       {/* Income & spending */}
-      <SectionTitle>Income & spending</SectionTitle>
       <Card>
         {/* Spending is a coached decision (weighed against comfortable/sustainable
             ceilings and IRMAA cliffs) — read-only here, with a single home to change it. */}
@@ -261,7 +346,7 @@ export default function AccountsPage() {
           <MoneyInput value={household.ltCapGainDistributionsAnnual ?? 0} onChange={(v) => updateHousehold({ ltCapGainDistributionsAnnual: v })} />
           <p className="mt-1 text-[11px] text-foreground/65">
             Realized <strong>long-term</strong> gains mutual funds pass through each year (taxable even when reinvested),
-            taxed at the <strong>preferential capital-gains rate</strong>. <strong>Not dividends</strong> — this is the
+            taxed at the <strong>preferential capital-gains rate</strong>. <strong>Not dividends</strong>{" "}— this is the
             bulk of a fund&apos;s big year-end payout. Auto-filled from your fund holdings as a smoothed multi-year average
             (they swing a lot). ETFs and individual stocks rarely have these.
           </p>
@@ -287,46 +372,15 @@ export default function AccountsPage() {
         <div className="mt-3 flex items-start gap-2 rounded-xl bg-gain/5 px-3 py-2 text-[12px] text-foreground/70">
           <span>📍</span>
           <span>
-            <strong>State: Illinois.</strong> Illinois doesn&apos;t tax retirement income — your withdrawals, RMDs,
-            Roth conversions, pension, and Social Security are state-tax-free; only investment income is taxed at the
-            flat 4.95%. <span className="text-foreground/65">(More states coming.)</span>
+            <strong>State: {STATE_TAX[household.state ?? "IL"].name}{household.state ? "" : " (assumed until you choose)"}.</strong>{" "}
+            {STATE_TAX[household.state ?? "IL"].note} <AdjustLink step="aboutyou" label="Change" />
           </span>
         </div>
       </Card>
 
-      {/* Accounts */}
-      <SectionTitle hint={money(buckets.total)}>Accounts</SectionTitle>
-      <div className="space-y-2">
-        {household.accounts.map((a) => (
-          <AccountRow
-            key={a.id}
-            account={a}
-            onEdit={() => setEditing(a)}
-            onRemove={() => removeAccount(a.id)}
-            onUpdateCsv={() => setImporting(a.id)}
-            onAdjust={() => setAdjusting({ kind: "withdraw", accountId: a.id })}
-          />
-        ))}
-      </div>
+      </Collapsible>
 
-      <button
-        onClick={() =>
-          setEditing({ id: `a${Date.now()}`, label: "", kind: "traditional_ira", owner: "self", balance: 0 })
-        }
-        className="press mt-3 w-full rounded-2xl border-2 border-dashed border-border py-3 text-sm font-medium text-primary"
-      >
-        + Add an account
-      </button>
-
-      <button
-        onClick={() => setImporting("__new__")}
-        className="press mt-2 w-full rounded-2xl border-2 border-dashed border-border py-3 text-sm font-medium text-primary"
-      >
-        ⬇️ Import from your brokerage (CSV)
-      </button>
-      <p className="mt-1 text-center text-[11px] text-foreground/65">
-        Every broker lets you download a positions file — import it instead of typing holdings in.
-      </p>
+      <PlansCard />
 
       {mode === "own" && household.accounts.length > 0 && (
         <ConfirmTapButton
@@ -361,17 +415,20 @@ export default function AccountsPage() {
         />
       )}
     </div>
+    </MathScope>
   );
 }
 
 function AccountRow({
   account: a,
+  ownerName,
   onEdit,
   onRemove,
   onUpdateCsv,
   onAdjust,
 }: {
   account: Account;
+  ownerName?: string;
   onEdit: () => void;
   onRemove: () => void;
   onUpdateCsv: () => void;
@@ -392,6 +449,7 @@ function AccountRow({
             <span className="truncate font-medium">{a.label}</span>
           </div>
           <div className="mt-1 flex flex-wrap items-center gap-1.5">
+            {ownerName && <Pill>{ownerName}</Pill>}
             <Pill tone={bucketTone(a.kind)}>{meta.label}</Pill>
             {meta.hasRmd && <Pill tone="deferred">RMDs apply</Pill>}
             {!meta.hasRmd && bucketOf(a.kind) === "roth" && <Pill tone="roth">No RMDs</Pill>}
@@ -480,6 +538,7 @@ function AccountEditor({
   onClose: () => void;
   onSave: (a: Account) => void;
 }) {
+  const { household } = useStore();
   const [draft, setDraft] = useState<Account>(account);
   const meta = ACCOUNT_KIND_META[draft.kind];
   const isTaxable = bucketOf(draft.kind) === "taxable";
@@ -525,21 +584,21 @@ function AccountEditor({
           <input className={INPUT} value={draft.label} placeholder="e.g. Fidelity Rollover" onChange={(e) => setDraft({ ...draft, label: e.target.value })} />
         </Field>
 
-        <Field label="Owner" className="mt-3">
+        {spouseIsReal(household) && <Field label="Owner (their age sets its RMDs)" className="mt-3">
           <div className="flex gap-2">
             {(["self", "spouse"] as const).map((o) => (
               <button
                 key={o}
                 onClick={() => setDraft({ ...draft, owner: o })}
-                className={`press flex-1 rounded-xl border py-2 text-sm capitalize ${
+                className={`press flex-1 rounded-xl border py-2 text-sm ${
                   draft.owner === o ? "border-primary bg-primary/10 font-semibold text-primary" : "border-border"
                 }`}
               >
-                {o}
+                {household[o].label || (o === "self" ? "You" : "Spouse")}
               </button>
             ))}
           </div>
-        </Field>
+        </Field>}
 
         {/* Holdings (skip for plain cash/savings accounts) */}
         {!cash && (
@@ -569,6 +628,9 @@ function AccountEditor({
             )}
           </>
         )}
+
+        <EarlyAccountQuestion account={draft} household={household} onChange={setDraft} />
+        <AccountHistoryQuestions account={draft} household={household} onChange={setDraft} />
 
         {hasHoldings && (
           <div className="mt-3 flex items-center justify-between rounded-xl bg-primary/5 px-3 py-2 text-[13px]">
@@ -1031,7 +1093,7 @@ function HoldingsEditor({
                       </div>
                       <p className="mt-1 text-[10px] leading-snug text-foreground/65">
                         The market feed can&apos;t tell short-term from long-term, so the auto estimate goes to{" "}
-                        <strong>long-term</strong> (preferential rate) — the usual case. If your fund&apos;s distribution
+                        <strong>long-term</strong>{" "}(preferential rate) — the usual case. If your fund&apos;s distribution
                         page lists a short-term amount, put its per-share figure in the short-term box (taxed as ordinary
                         income).
                       </p>

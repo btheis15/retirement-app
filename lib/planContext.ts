@@ -13,17 +13,26 @@
  * Pure: no React. ⚠️ Educational estimates only — not tax advice.
  */
 
-import { Household, bucketOf } from "./accounts";
-import { conversionPickFor, convertFromSettings, PlannerSettings, survivorFromSettings, taxPlanParams } from "./defaults";
+import { Household, ageInYear, bucketOf, spouseIsReal } from "./accounts";
+import { convertFromSettings, PlannerSettings, survivorFromSettings, taxPlanParams } from "./defaults";
 import { planYear, PlanParams, YearPlan } from "./optimizer";
-import { projectLifetime, ProjectionAssumptions, ProjectionResult, BaseAssumptions } from "./projection";
+import { conversionParamFor, projectLifetime, ProjectionAssumptions, ProjectionResult, BaseAssumptions } from "./projection";
+import { HomeSale, owedIn, saleOf } from "./home";
+import { lawIn } from "./law";
 import { FilingStatus } from "./tax/constants";
 import { metricsOf } from "./goals";
+import { hasYearEdits } from "./yearEdits";
 import { conversionTradeoff } from "./recommendationWhy";
 
 /** A genuinely single household (sentinel spouse, birthYear ≤ 1900) files single. */
 export function filingStatusOf(household: Household): FilingStatus {
-  return household.spouse && household.spouse.birthYear > 1900 ? "mfj" : "single";
+  return spouseIsReal(household) ? "mfj" : "single";
+}
+
+/** The home sale planned for `year` itself, at today's value. */
+export function homeSaleNow(household: Household, year: number): HomeSale | null {
+  const h = household.home;
+  return h && h.value > 0 && h.saleYear === year ? saleOf(h, h.value, owedIn(h, year, year), 1, filingStatusOf(household)) : null;
 }
 
 export function activeAssumptions(settings: PlannerSettings): ProjectionAssumptions {
@@ -41,13 +50,15 @@ export function activeAssumptions(settings: PlannerSettings): ProjectionAssumpti
     conversionTaxSource: settings.conversionTaxSource,
     conversionTaxAccounts: settings.conversionTaxAccounts,
     conversionTaxByYear: settings.conversionTaxPlans,
+    pretaxByYear: settings.pretaxPicks,
+    law: settings.law,
   };
 }
 
 /** The user's choices other than the plan itself — what every candidate plan
  *  (recommender, Compare tab, scenario lab) is run with. */
 export function baseAssumptions(settings: PlannerSettings): BaseAssumptions {
-  const { strategy: _s, bracketTarget: _b, convert: _c, ...base } = activeAssumptions(settings);
+  const { strategy: _s, bracketTarget: _b, convert: _c, pretaxByYear: _p, ...base } = activeAssumptions(settings);
   return base;
 }
 
@@ -59,6 +70,7 @@ export function baseAssumptions(settings: PlannerSettings): BaseAssumptions {
  *  accounts first, cash or brokerage first, leftover money, state — travel on
  *  the household itself.) */
 export function yearPlanParams(household: Household, settings: PlannerSettings, year: number): Omit<PlanParams, "conversion"> {
+  const sale = homeSaleNow(household, year);
   return {
     strategy: settings.strategy,
     bracketTarget: settings.bracketTarget,
@@ -68,6 +80,9 @@ export function yearPlanParams(household: Household, settings: PlannerSettings, 
     // income (2-year lookback) — use it when they've told us.
     irmaaMagi: household.priorMagi?.twoYearsAgo || undefined,
     dividendMode: settings.dividendMode,
+    pretaxDraw: settings.pretaxPicks?.[String(year)],
+    law: lawIn(settings.law, year),
+    ...(sale ? { homeGain: sale.taxableGain, homeShort: Math.max(0, -sale.toSavings) } : {}),
     ...taxPlanParams(settings, year),
   };
 }
@@ -80,14 +95,15 @@ export function yearPlanFor(
 ): YearPlan {
   return planYear(household, {
     ...yearPlanParams(household, settings, year),
-    conversion:
-      withConversion && settings.useConversions
-        ? conversionPickFor(settings, year) != null
-          ? { mode: "fixed", amount: conversionPickFor(settings, year)!.amount }
-          : settings.convertMode === "recommended"
-          ? { mode: "recommended", futureRate: withConversion.futureRate }
-          : { mode: "fillBracket", toBracket: settings.bracketTarget }
-        : null,
+    conversion: withConversion
+      ? conversionParamFor(
+          convertFromSettings(settings),
+          year,
+          ageInYear(household.self.birthYear, year),
+          withConversion.futureRate,
+          settings.bracketTarget,
+        )
+      : null,
   });
 }
 
@@ -117,6 +133,9 @@ export interface ConversionImpact {
   /** The trade-off in words, and why the active plan does what it does when that
    *  gives up money on this projection (lib/recommendationWhy). */
   tradeoff: { verdict: "more" | "same" | "less"; text: string; why: string | null };
+  /** The two forecasts being compared, for the math behind these. */
+  withConv: ProjectionResult;
+  noConv: ProjectionResult;
 }
 export function conversionImpact(
   household: Household,
@@ -137,6 +156,8 @@ export function conversionImpact(
   const convYears = withConv.rows.filter((r) => r.conversion > 0.5);
   if (withConv.totalConverted < 5_000) return null;
   return {
+    withConv,
+    noConv,
     pretaxShare,
     totalConverted: withConv.totalConverted,
     avgAnnualConversion: convYears.length ? withConv.totalConverted / convYears.length : 0,
@@ -151,7 +172,7 @@ export function conversionImpact(
     tradeoff: conversionTradeoff(metricsOf(activeProj), metricsOf(flipped), {
       useConversions: settings.useConversions,
       // Not known to be the goal's recommendation unless the user chose it as such.
-      planCustomized: !!settings.planCustomized || !settings.decided?.plan,
+      planCustomized: !!settings.planCustomized || !settings.decided?.plan || hasYearEdits(settings),
       goal: settings.goal,
     }),
   };

@@ -8,6 +8,7 @@
  * Pure: no React. ⚠️ Educational estimates only — not tax advice.
  */
 
+import { hasIncomeTax, iraFree, STATE_TAX, taxScope } from "./tax/state";
 import { Account, Household, Holding, ageInYear, bucketOf, holdingValue, sumBuckets, BucketTotals, ACCOUNT_KIND_META } from "./accounts";
 import { PlannerSettings, progressFor, taxSourceChosenFor, taxPaymentFor } from "./defaults";
 import { buildPlanContext, conversionImpact, ConversionImpact, PlanContext } from "./planContext";
@@ -21,7 +22,7 @@ import { detectOpportunities, Opportunity } from "./opportunities";
 import { runStressTests, StressResult } from "./stressTest";
 import { buildActionPlan, PlanYear } from "./actionPlan";
 import { returnModel, ReturnModel } from "./returns";
-import { adjustedAnnualBenefit, breakevenAge, fullRetirementAge, CLAIM_MIN, CLAIM_MAX } from "./socialSecurity";
+import { fullBenefit, ssPlanFor, breakevenAge, fullRetirementAge, CLAIM_MIN, CLAIM_MAX } from "./socialSecurity";
 import { rmdStartAge } from "./tax/constants";
 import { GOAL_META } from "./goals";
 import { AgendaContext, AgendaItem, nextQuarter, Quarter, quarterAgenda, quarterOf } from "./quarterly";
@@ -37,6 +38,8 @@ export interface ReportPerson {
   pia: number;
   /** Annual benefit at the chosen claim age. */
   chosenAnnual: number;
+  /** The part of it that is a spousal benefit on the other's record. */
+  spousal: number;
   claimYear: number;
   started: boolean;
   /** Annual benefit at each whole claim age 62–70. */
@@ -74,7 +77,11 @@ export interface ReportData {
   hasSpouse: boolean;
   people: ReportPerson[];
   stateLabel: string;
-  isIL: boolean;
+  /** "federal + Ohio", or "federal" where there is no state income tax. */
+  taxScope: string;
+  /** The state leaves IRA withdrawals and conversions alone. */
+  stateFree: boolean;
+  stateNote: string;
   goalLabel: string;
   goalBlurb: string;
   strategyLabel: string;
@@ -117,7 +124,8 @@ export function buildReport(household: Household, settings: PlannerSettings, now
     .map((who) => {
       const p = household[who];
       const byAge: { age: number; annual: number }[] = [];
-      for (let a = CLAIM_MIN; a <= CLAIM_MAX; a++) byAge.push({ age: a, annual: adjustedAnnualBenefit(p.socialSecurityAnnual, p.birthYear, a) });
+      for (let a = CLAIM_MIN; a <= CLAIM_MAX; a++) byAge.push({ age: a, annual: fullBenefit({ ...household, [who]: { ...p, ssClaimAge: a } }, who).total });
+      const ss = ssPlanFor(household, who);
       return {
         who,
         name: nameOf(who),
@@ -126,9 +134,10 @@ export function buildReport(household: Household, settings: PlannerSettings, now
         fra: fullRetirementAge(p.birthYear),
         claimAge: p.ssClaimAge,
         pia: p.socialSecurityAnnual,
-        chosenAnnual: adjustedAnnualBenefit(p.socialSecurityAnnual, p.birthYear, p.ssClaimAge),
-        claimYear: p.birthYear + p.ssClaimAge,
-        started: ageInYear(p.birthYear, year) >= p.ssClaimAge,
+        chosenAnnual: ss.total,
+        spousal: ss.spousal,
+        claimYear: ss.startYear,
+        started: year >= ss.startYear,
         byAge,
         breakeven62v70: p.socialSecurityAnnual > 0 ? breakevenAge(p.socialSecurityAnnual, p.birthYear, 62, 70) : null,
         rmdStartAge: rmdStartAge(p.birthYear),
@@ -186,6 +195,10 @@ export function buildReport(household: Household, settings: PlannerSettings, now
   const pretaxGross = planConv.withdrawals.pretax;
   const pct = pretaxGross > 0 ? Math.ceil((yearTaxTotal / pretaxGross) * 100) : Infinity;
   const withholdPct = pct <= 90 ? pct : null;
+  // Next year's rate is its own: this year's may be squeezed into the months left.
+  const ahead = activeProj.rows[1];
+  const aheadPct = ahead && ahead.fromPretax > 0 ? Math.ceil((ahead.tax / ahead.fromPretax) * 100) : Infinity;
+  const nextPct = aheadPct <= 90 ? aheadPct : null;
   const totalDraw = planConv.withdrawals.pretax + planConv.withdrawals.taxable + planConv.withdrawals.roth;
 
   // ---- Strategy & conversions ----
@@ -199,7 +212,8 @@ export function buildReport(household: Household, settings: PlannerSettings, now
         age: r.selfAge,
         amount: r.conversion,
         marginalRate: r.marginalRate,
-        irmaaLabel: r.irmaaLabel,
+        // Medicare bills this income two years later.
+        irmaaLabel: activeProj.rows.find((x) => x.year === r.year + 2)?.irmaaLabel ?? "",
         tax: f ? f.incomeTax + f.gainTax + f.penalty : 0,
         withheld: f ? f.withheld : 0,
         toRoth: f ? f.toRoth : r.conversion,
@@ -235,7 +249,7 @@ export function buildReport(household: Household, settings: PlannerSettings, now
     hasLosses: household.accounts.some((a) =>
       bucketOf(a.kind) === "taxable" && (a.holdings ?? []).some((h) => h.costPerShare != null && holdingValue(h) < h.shares * h.costPerShare - 500),
     ),
-    isIL: (household.state ?? "IL") === "IL",
+    stateTax: hasIncomeTax(household.state ?? "IL") ? (household.state ?? "IL") : null,
   };
 
   return {
@@ -246,8 +260,10 @@ export function buildReport(household: Household, settings: PlannerSettings, now
     names: hasSpouse ? `${nameOf("self")} & ${nameOf("spouse")}` : nameOf("self"),
     hasSpouse,
     people,
-    stateLabel: (household.state ?? "IL") === "IL" ? "Illinois" : "No state income tax modeled",
-    isIL: (household.state ?? "IL") === "IL",
+    stateLabel: household.state === "none" ? "No state tax counted" : STATE_TAX[household.state ?? "IL"].name,
+    taxScope: taxScope(household.state),
+    stateFree: hasIncomeTax(household.state ?? "IL") && iraFree(household.state),
+    stateNote: household.state === "none" ? "" : STATE_TAX[household.state ?? "IL"].note,
     goalLabel: GOAL_META[settings.goal].short,
     goalBlurb: GOAL_META[settings.goal].blurb,
     strategyLabel: STRATEGY_META[settings.strategy].label,
@@ -264,12 +280,12 @@ export function buildReport(household: Household, settings: PlannerSettings, now
     convSchedule,
     strategies,
     milestones: detectMilestones(household, activeProj),
-    opportunities: detectOpportunities(household, plan, settings.bracketTarget),
+    opportunities: detectOpportunities(household, planConv, settings.bracketTarget),
     stress: runStressTests(household, ctx.assumptions),
     lookAhead: buildActionPlan(household, activeProj, 5),
     rows: activeProj.rows,
     agenda: quarterAgenda(quarter, agendaCtx),
-    nextAgenda: quarterAgenda(next, agendaCtx),
+    nextAgenda: quarterAgenda(next, next.year > year ? { ...agendaCtx, withholdPct: nextPct } : agendaCtx),
     withholdPct,
     taxPayment: taxPaymentFor(settings, year),
     withdrawalRate: total > 0 ? totalDraw / total : 0,

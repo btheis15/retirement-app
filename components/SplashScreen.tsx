@@ -25,6 +25,8 @@ const REPEAT_MS = 2000; // a reload later in the same session — still readable
 const REDUCED_MS = 1500; // static mark (no animation), readable at once
 const EXIT_MS = 600;
 const SEEN_KEY = "rto-splash-seen";
+/** Sent on window when the splash has gone, for anything that waits its turn. */
+export const SPLASH_DONE = "rto-splash-done";
 
 export function SplashScreen() {
   const { ready } = useStore();
@@ -55,7 +57,10 @@ export function SplashScreen() {
 
   useEffect(() => {
     if (phase !== "exit") return;
-    const t = setTimeout(() => setPhase("gone"), EXIT_MS);
+    const t = setTimeout(() => {
+      setPhase("gone");
+      window.dispatchEvent(new Event(SPLASH_DONE));
+    }, EXIT_MS);
     return () => clearTimeout(t);
   }, [phase]);
 

@@ -80,6 +80,26 @@ export interface Account {
    * what gets taxed (pro-rata) on a sale. Ignored for IRA/401k buckets.
    */
   costBasis?: number;
+  /** Pre-tax accounts, owner under 59½: the user says the 10% early-withdrawal
+   *  penalty doesn't apply (left that job at 55 or later, disability, a 72(t)
+   *  payment schedule). Unset → the penalty is counted. */
+  noEarlyPenalty?: boolean;
+  /** Roth, owner under 59½: what the owner has put in (contributions), which
+   *  comes out free at any age. Unset → counted as 0, the cautious side. */
+  rothPutIn?: number;
+  /** Roth: converted amounts the forecast has moved in, by year. */
+  rothConversions?: { year: number; amount: number }[];
+  /** IRAs: after-tax money still in it (contributions that were never deducted,
+   *  tracked on Form 8606). Unset → none. The IRS spreads it across all of one
+   *  person's IRAs, so each withdrawal or conversion is partly tax-free. */
+  afterTax?: number;
+  /** SIMPLE IRA: the year money first went in. Before 59½, withdrawals in the
+   *  first two years cost 25% instead of 10%. Unset → more than two years ago. */
+  simpleSince?: number;
+  /** Roth: the year of this person's first Roth contribution or conversion.
+   *  Growth is tax-free only from the fifth year after it, even past 59½.
+   *  Unset on a Roth the user entered → already past it. */
+  rothSince?: number;
   /** Optional line-item holdings (shares × price). When present, `balance` and
    *  `costBasis` are kept in sync with the sum of the holdings. */
   holdings?: Holding[];
@@ -114,6 +134,8 @@ export function syncAccountFromHoldings(a: Account): Account {
 }
 
 import type { StateCode } from "./tax/state";
+import type { CarePlan } from "./health";
+import type { Home } from "./home";
 
 /** Earned income (a job, self-employment, part-time/consulting work) for one
  *  person — the thing a just-retired or still-working household needs modeled:
@@ -137,9 +159,7 @@ export interface WorkIncome {
    *  can never go stale when the calendar rolls. */
   thisYearWages?: number;
   /** True → self-employment: the full 15.3% SE tax is modeled instead of the
-   *  7.65% employee share of FICA. (Simplified: no SS wage-base cap, no 92.35%
-   *  net-earnings factor, no half-SE-tax deduction — slightly overstates the
-   *  bite, i.e. errs conservative.) */
+   *  7.65% employee share of FICA (see lib/tax/payroll.ts). */
   selfEmployed?: boolean;
 }
 
@@ -157,8 +177,33 @@ export interface Person {
    *  someone who knows it. Applies only while `year` is still their claim year
    *  (birthYear + ssClaimAge), so it can't go stale if the claim age changes. */
   ssFirstCheck?: { year: number; month: number };
+  /** The claim age before the earnings test's later adjustment raised it. Set by
+   *  the forecast only; a spouse's own benefit dates from the real filing. */
+  ssFiledAge?: number;
+  /** Is the spouse the ONLY beneficiary of this person's retirement accounts?
+   *  Matters when the spouse is more than 10 years younger: RMDs then use the
+   *  IRS joint-life table, which is smaller. Unset → the standard table. */
+  spouseOnlyBeneficiary?: boolean;
   /** Earned income while (still) working. Unset → not working. */
   work?: WorkIncome;
+  /** Filing alone: a benefit on a former or late spouse's record. */
+  former?: FormerSpouse;
+  /** Marketplace health insurance before 65: the full monthly price for this
+   *  person, before any credit, today's dollars. Unset → none. */
+  marketplaceMonthly?: number;
+  /** Long-term care to plan for. Unset → none. */
+  care?: CarePlan;
+}
+
+/** Someone's ex-husband or -wife (married 10+ years), or a spouse who died. */
+export interface FormerSpouse {
+  kind: "divorced" | "died";
+  /** Their full-retirement benefit a year, today's dollars. */
+  annual: number;
+  birthYear: number;
+  /** kind "died": the age this survivor benefit starts (60 or later). Unset →
+   *  the person's own claim age. */
+  startAge?: number;
 }
 
 export type OtherIncomeKind = "rental" | "annuity" | "other";
@@ -172,9 +217,8 @@ export type OtherIncomeKind = "rental" | "annuity" | "other";
  *   - annuity : ordinary income treated like the pension — Illinois-exempt
  *               retirement income, not NIIT;
  *   - other   : federal ordinary income and Illinois-taxable, not NIIT.
- *  Streams pass to a survivor unchanged — a stated simplification (real
- *  annuities/pensions often step down; this errs toward overstating survivor
- *  income). */
+ *  Rental and other income passes to a survivor unchanged; annuities follow
+ *  Household.pensionSurvivorShare, like the pension. */
 export interface OtherIncomeStream {
   id: string;
   kind: OtherIncomeKind;
@@ -282,6 +326,13 @@ export interface Household {
   surplusTo?: SurplusTo;
   /** Combined annual pension / annuity income (fully taxable ordinary). */
   pensionAnnual: number;
+  /** The share (0–1) of the pension and annuities that keeps paying after the
+   *  first death. Unset → all of it, as an assumption the user is asked about. */
+  pensionSurvivorShare?: number;
+  /** Whose pension it is, for state tax breaks that go by person. Unset → yours. */
+  pensionOwner?: "self" | "spouse";
+  /** The pension is from a government job (some states don't tax those). */
+  pensionGov?: boolean;
   /** Desired annual after-tax spending (today's dollars). */
   annualSpending: number;
   /** Annual QUALIFIED dividends thrown off by the brokerage (preferential rate). */
@@ -306,6 +357,10 @@ export interface Household {
   taxExemptInterestAnnual?: number;
   /** State of residence for state income tax (defaults to Illinois). */
   state?: StateCode;
+  /** City or county income tax rate (0–1), where there is one. Unset → LOCAL_TAX's assumption. */
+  localTaxRate?: number;
+  /** The home, if it should count. */
+  home?: Home;
   /** Rough MAGI from the two years BEFORE the plan starts (usually working-year
    *  income — the AGI line on those returns is close enough). Medicare's IRMAA
    *  looks back two years, so these set the plan's first two premium years: a
@@ -442,6 +497,13 @@ export function sumBuckets(accounts: Account[]): BucketTotals {
 export function gainFraction(accounts: Account[]): number {
   const t = sumBuckets(accounts);
   return t.taxable > 0 ? Math.min(1, t.taxableGain / t.taxable) : 0;
+}
+
+/** Whether there is a real second person ("just me" plans keep a placeholder
+ *  spouse whose birthYear is <= 1900). The placeholder never has an age, Social
+ *  Security, wages, or RMDs. */
+export function spouseIsReal(h: Pick<Household, "spouse">): boolean {
+  return !!h.spouse && h.spouse.birthYear > 1900;
 }
 
 export function ageInYear(birthYear: number, year: number): number {

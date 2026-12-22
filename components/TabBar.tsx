@@ -3,6 +3,9 @@
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { useStore } from "@/components/HouseholdProvider";
+import { PlanSwitcher } from "@/components/PlanSwitcher";
+import { TextSize } from "@/components/TextSize";
+import { openGuide } from "@/components/WhatsNew";
 
 // Single source of truth for routes + labels + icons.
 // Ordered as the journey reads: answer the questions → see what to do → dig in.
@@ -64,7 +67,8 @@ export function TabBar() {
       {/* Desktop (MacBook): left sidebar — roomier, always visible */}
       <nav className="fixed inset-y-0 left-0 z-40 hidden w-56 flex-col border-r border-border/70 bg-card/80 px-3 py-5 backdrop-blur-xl backdrop-saturate-150 lg:flex">
         <div className="px-2 pb-1 text-[15px] font-bold leading-tight text-primary">Retirement Tax Optimizer</div>
-        <div className="mb-4 px-2 text-[11px] text-foreground/65">{filingLabel}</div>
+        <div className="mb-3 px-2 text-[11px] text-foreground/65">{filingLabel}</div>
+        <PlanSwitcher className="mb-3" />
         <ul className="flex flex-col gap-1">
           {TABS.map((tab) => {
             const active = isActive(tab.href);
@@ -80,7 +84,7 @@ export function TabBar() {
                 <Link
                   href={hrefOf(tab.href)}
                   aria-current={active ? "page" : undefined}
-                  className={`press flex items-center gap-3 rounded-xl px-3 py-2.5 text-sm transition-colors ${
+                  className={`press flex items-center gap-3 rounded-xl px-3 py-2 text-[15px] transition-colors ${
                     active ? "bg-primary/10 font-semibold text-primary" : "text-foreground/65 hover:bg-foreground/5"
                   }`}
                 >
@@ -91,6 +95,21 @@ export function TabBar() {
             );
           })}
         </ul>
+        <Link
+          href="/report"
+          aria-current={pathname.startsWith("/report") ? "page" : undefined}
+          className={`press mt-3 flex items-center gap-3 rounded-xl border-t border-border/60 px-3 py-2 text-[15px] ${pathname.startsWith("/report") ? "bg-primary/10 font-semibold text-primary" : "text-foreground/65 hover:bg-foreground/5"}`}
+        >
+          <span className="text-lg leading-none">📄</span>
+          Report (PDF)
+        </Link>
+        <button type="button" onClick={openGuide} aria-haspopup="dialog" className="press flex items-center gap-3 rounded-xl px-3 py-2 text-left text-[15px] text-foreground/65 hover:bg-foreground/5">
+          <span className="text-lg leading-none">✨</span>
+          What&apos;s new
+        </button>
+        <div className="mt-auto">
+          <TextSize sidebar />
+        </div>
       </nav>
     </>
   );

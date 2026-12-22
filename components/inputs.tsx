@@ -7,8 +7,7 @@
  * YearField is a native <select> on purpose: on an iPhone it opens the system
  * wheel picker — big targets, zero invalid states by construction (no "birth
  * year 3", no silent snap-back to explain), and every option answers the
- * mental-math question inline ("1958 — age 68"). A 65+ user never has to type
- * a year again.
+ * mental-math question inline ("1958 — age 68"). Nobody has to type a year.
  */
 
 import { ReactNode, useEffect, useRef, useState } from "react";
@@ -125,6 +124,48 @@ export function UndoSnackbar({ pending, onUndo }: { pending: { label: string } |
           Undo
         </button>
       </div>
+    </div>
+  );
+}
+
+/** A dollar amount. Saves a moment after typing stops, so the plan isn't
+ *  recomputed on every keystroke. */
+export function DollarField({ label, hint, value, onCommit }: { label: string; hint?: ReactNode; value: number; onCommit: (n: number) => void }) {
+  const [local, setLocal] = useState(value ? String(Math.round(value)) : "");
+  const focused = useRef(false);
+  const save = useRef(onCommit);
+  useEffect(() => {
+    save.current = onCommit;
+  });
+  useEffect(() => {
+    if (!focused.current) setLocal(value ? String(Math.round(value)) : "");
+  }, [value]);
+  const n = Number(local) || 0;
+  useEffect(() => {
+    if (n === Math.round(value)) return;
+    const t = setTimeout(() => save.current(n), 300);
+    return () => clearTimeout(t);
+  }, [n, value]);
+  return (
+    <div>
+      <div className="text-[12px] font-medium text-foreground/70">{label}</div>
+      <label className="field-focus mt-1 flex items-center gap-1.5 rounded-xl border border-border bg-background/50 px-3 py-2 focus-within:border-primary">
+        <span className="text-foreground/65">$</span>
+        <input
+          inputMode="numeric"
+          aria-label={label}
+          placeholder="0"
+          value={local ? Number(local).toLocaleString("en-US") : ""}
+          onFocus={() => (focused.current = true)}
+          onBlur={() => {
+            focused.current = false;
+            if (n !== Math.round(value)) save.current(n);
+          }}
+          onChange={(e) => setLocal(e.target.value.replace(/[^0-9]/g, "").slice(0, 10))}
+          className="tabular w-full bg-transparent text-[14px] font-semibold outline-none"
+        />
+      </label>
+      {hint && <div className="mt-1 text-[11px] leading-snug text-foreground/65">{hint}</div>}
     </div>
   );
 }

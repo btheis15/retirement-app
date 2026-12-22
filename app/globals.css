@@ -69,12 +69,16 @@ html {
   background-attachment: fixed;
   background-repeat: no-repeat;
   min-height: 100%;
-  /* Slightly larger rem root so the whole app reads roomier — easier on older
-     eyes. The in-app Text-size control (components/TextSize.tsx) does NOT
-     change this font-size: it sets CSS `zoom` on <html> (1 / 1.12 / 1.25,
+  /* Slightly larger rem root so the whole app reads roomier. The in-app Text-size control (components/TextSize.tsx) does NOT
+     change this font-size: it sets CSS `zoom` on <html> (0.92 to 1.4,
      saved in localStorage `rto-text-size`, applied before first paint by an
      inline script in app/layout.tsx) so hard-px sizes scale too. */
   font-size: 17px;
+}
+/* A laptop shows more at once: the rem root (titles, body text, padding, gaps)
+   comes down, while the small print, set in px, stays the size it was. */
+@media screen and (min-width: 1024px) {
+  html { font-size: 15px; }
 }
 
 /* Body inherits the rem root (1rem) so a text-size override on <html> flows
@@ -508,3 +512,25 @@ body {
 @media print {
   .splash { display: none !important; }
 }
+
+/* A number that opens its full math. Looks like the number it is, with a dotted
+   underline to say it can be clicked; a taller tap area than the text. */
+.math-num {
+  position: relative;
+  display: inline;
+  font: inherit;
+  letter-spacing: inherit;
+  color: inherit;
+  text-align: inherit;
+  cursor: pointer;
+  text-decoration: underline dotted 1px;
+  text-decoration-color: color-mix(in srgb, currentColor 55%, transparent);
+  text-underline-offset: 3px;
+}
+.math-num::after { content: ""; position: absolute; inset: -6px -3px; }
+.math-num:hover { text-decoration-style: solid; }
+@media print { .math-num { text-decoration: none; } }
+/* In dense tables every number opens its math, so the underline waits for hover. */
+.math-num.quiet { text-decoration-color: transparent; }
+.math-num.quiet:hover, .math-num.quiet:focus-visible { text-decoration-color: currentColor; }
+.math-num.quiet::after { inset: -4px -8px; }

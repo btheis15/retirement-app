@@ -8,9 +8,11 @@
  * you haven't made yet" card and the walkthrough's finale read it).
  */
 import { Household, bucketOf, pretaxOrderChosen, pretaxOrderFor, taxableOrderChosen, taxableOrderFor, taxableOrderPhrase, SURPLUS_TO_UNCHOSEN } from "./accounts";
-import { PlannerSettings, isDecided, taxSourceChosenFor, conversionPickFor, taxPlanFor, taxPaymentFor, SURVIVOR_SPENDING_FACTOR } from "./defaults";
+import { PlannerSettings, isDecided, taxSourceChosenFor, conversionPickFor, taxPlanFor, taxPaymentFor, conversionPicksOf, SURVIVOR_SPENDING_FACTOR } from "./defaults";
 import { GOAL_META, planGist } from "./goals";
 import { TAX_SOURCE_META } from "./conversionTaxText";
+import { lawText } from "./law";
+import { LOCAL_TAX, STATE_TAX } from "./tax/state";
 
 export interface DecisionStatus {
   id: string;
@@ -35,7 +37,7 @@ export function planChosen(s: PlannerSettings): boolean {
 /** Whether this year's conversion amount (take the plan's amount, your own, or
  *  skip) was chosen. */
 export function conversionChosen(s: PlannerSettings, year: number): boolean {
-  return isDecided(s, `conversion:${year}`) || conversionPickFor(s, year) != null;
+  return isDecided(s, `conversion:${year}`) || conversionPicksOf(s)[String(year)] != null || conversionPickFor(s, year) != null;
 }
 
 export function decisionList(household: Household, settings: PlannerSettings, year: number): DecisionStatus[] {
@@ -73,6 +75,13 @@ export function decisionList(household: Household, settings: PlannerSettings, ye
       spouseReal ? `${name("self")} at ${household.self.ssClaimAge}, ${name("spouse")} at ${household.spouse.ssClaimAge}` : `At ${household.self.ssClaimAge}`,
       "ssclaim",
     );
+  if (spouseReal && settings.survivorModel && (household.pensionAnnual > 0 || (household.otherIncome ?? []).some((s) => s.kind === "annuity" && s.annual > 0)))
+    add("pensionSurvivor", "How much of the pension a survivor keeps", household.pensionSurvivorShare != null, `${Math.round((household.pensionSurvivorShare ?? 1) * 100)}%`, "otherincome");
+  if (spouseReal && household.pensionAnnual > 0) add("pensionOwner", "Whose pension it is", household.pensionOwner != null, name(household.pensionOwner ?? "self"), "otherincome");
+  const gap = Math.abs(household.self.birthYear - household.spouse.birthYear);
+  const first = household.self.birthYear < household.spouse.birthYear ? "self" : "spouse";
+  if (spouseReal && gap > 10 && household.accounts.some((a) => a.owner === first && bucketOf(a.kind) === "pretax" && a.balance > 0))
+    add("beneficiary", `Whether ${name(first === "self" ? "spouse" : "self")} is the only beneficiary of ${name(first)}'s accounts`, household[first].spouseOnlyBeneficiary != null, household[first].spouseOnlyBeneficiary ? "Yes (smaller RMDs)" : "No (standard RMDs)", "accounts");
   if (invIncome > 200)
     add("dividendMode", "Dividends & interest: reinvest or spend", isDecided(settings, "dividendMode"), settings.dividendMode === "spend" ? "Spend them" : "Reinvest them", "dividends");
   add("goal", "Your goal for this money", isDecided(settings, "goal"), GOAL_META[settings.goal].short, "goal");
@@ -134,7 +143,19 @@ export function decisionList(household: Household, settings: PlannerSettings, ye
     add("surplusTo", "Where leftover RMD money goes", household.surplusTo != null, to === "brokerage" ? "Invested in the brokerage" : "Kept in cash/savings", "savingsorder");
   }
   add("heirTaxRate", "Tax rate your heirs pay on inherited pre-tax money", isDecided(settings, "heirTaxRate"), `${Math.round(settings.heirTaxRate * 100)}%`, "rollconfirm");
-  add("state", "Your state (for state income tax)", household.state != null, household.state === "none" ? "Another state (no state tax counted)" : "Illinois", "aboutyou");
+  add("state", "Your state (for state income tax)", household.state != null, household.state === "none" ? "No state tax counted" : STATE_TAX[household.state ?? "IL"].name, "aboutyou");
+  const local = LOCAL_TAX[household.state ?? "IL"];
+  if (local) add("localTax", `Your ${local.what} income tax rate`, household.localTaxRate != null, pct(household.localTaxRate ?? local.assumed), "aboutyou");
+  const people = spouseReal ? [household.self, household.spouse] : [household.self];
+  if (people.some((p) => year - p.birthYear < 65)) {
+    const has = people.some((p) => (p.marketplaceMonthly ?? 0) > 0);
+    add("marketplace", "Buying health insurance before 65", has || isDecided(settings, "marketplace"), has ? `${money(people.reduce((t, p) => t + (p.marketplaceMonthly ?? 0), 0))} a month, before credits` : "None counted", "homehealth");
+  }
+  const home = household.home;
+  add("home", "Your home", home != null || isDecided(settings, "home"), home ? `${money(home.value)}${home.saleYear ? `, sold in ${home.saleYear}` : ", kept"}` : "Not counted", "homehealth");
+  const care = people.filter((p) => p.care);
+  add("care", "Long-term care", care.length > 0 || isDecided(settings, "care"), care.length ? care.map((p) => `${money(p.care!.annual)} a year from ${p.care!.startAge}`).join("; ") : "None counted", "homehealth");
+  if (settings.law) add("law", "Testing a law change", true, lawText(settings.law), "markets");
   return out;
 }
 

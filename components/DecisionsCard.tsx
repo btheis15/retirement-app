@@ -13,21 +13,23 @@ import { openDecisions } from "@/lib/decisions";
 export function DecisionsCard({ year = new Date().getFullYear(), className = "" }: { year?: number; className?: string }) {
   const { household, settings } = useStore();
   const open = openDecisions(household, settings, year);
-  const [all, setAll] = useState(false);
+  const [show, setShow] = useState(false);
   if (open.length === 0) return null;
-  const shown = all ? open : open.slice(0, 4);
   return (
     <div className={`rounded-2xl border border-accent/40 bg-accent/[0.07] p-4 ${className}`}>
-      <div className="flex items-center gap-2 font-semibold">
-        <span className="text-lg leading-none">🧭</span>
-        <span>{`${open.length} decision${open.length === 1 ? "" : "s"} you haven't made yet`}</span>
-      </div>
-      <p className="mt-1 text-[12.5px] leading-relaxed text-foreground/70">
-        The app doesn&apos;t decide for you. Until you choose, the numbers use the value shown, as an assumption, not a
-        recommendation.
-      </p>
+      <button onClick={() => setShow((x) => !x)} aria-expanded={show} className="press flex w-full items-center gap-2 text-left">
+        <span aria-hidden className="text-lg leading-none">🧭</span>
+        <span className="min-w-0 flex-1">
+          <span className="block font-semibold">{`${open.length} decision${open.length === 1 ? "" : "s"} you haven't made yet`}</span>
+          <span className="block text-[12.5px] leading-snug text-foreground/70">
+            The numbers use an assumption for each until you choose. None of them is a recommendation.
+          </span>
+        </span>
+        <span className="shrink-0 text-[13px] font-semibold text-primary">{show ? "Hide" : "Review"}</span>
+      </button>
+      {show && (
       <ul className="mt-2 divide-y divide-border/60">
-        {shown.map((d) => (
+        {open.map((d) => (
           <li key={d.id} className="flex items-center justify-between gap-3 py-1.5 text-[12.5px]">
             <span className="min-w-0">
               <span className="font-medium">{d.label}</span>
@@ -39,10 +41,6 @@ export function DecisionsCard({ year = new Date().getFullYear(), className = "" 
           </li>
         ))}
       </ul>
-      {open.length > shown.length && (
-        <button onClick={() => setAll(true)} className="press mt-1 text-[12px] font-semibold text-primary underline-offset-2 hover:underline">
-          Show all {open.length}
-        </button>
       )}
     </div>
   );

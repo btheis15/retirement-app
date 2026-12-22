@@ -22,7 +22,7 @@ import { loadReviews, previousReview, saveReview } from "@/components/reviewHist
  *  globals.css). Viewing it records this quarter's snapshot so next quarter's
  *  report can show what changed. Nothing is uploaded. */
 export default function ReportPage() {
-  const { ready, mode, household, settings } = useStore();
+  const { ready, mode, planKey, household, settings } = useStore();
   const now = useMemo(() => new Date(), []);
   const data = useMemo(() => (ready && household.accounts.length > 0 ? buildReport(household, settings, now) : null), [ready, household, settings, now]);
 
@@ -103,9 +103,9 @@ export default function ReportPage() {
   const [prev, setPrev] = useState<ReviewSnapshot | null>(null);
   useEffect(() => {
     if (!data || !mc || !snapshot) return;
-    setPrev(previousReview(loadReviews(mode), data.quarter.key));
-    saveReview(mode, snapshot);
-  }, [data, mc, snapshot, mode]);
+    setPrev(previousReview(loadReviews(planKey), data.quarter.key));
+    saveReview(planKey, snapshot);
+  }, [data, mc, snapshot, planKey]);
   const changes = prev && snapshot ? compareSnapshots(prev, snapshot) : [];
 
   // The saved PDF's file name comes from the document title; the running
@@ -143,7 +143,7 @@ export default function ReportPage() {
       <style>{`@page { size: letter; margin: 0.55in 0.6in 0.6in; @bottom-left { content: "${footerText}"; font-size: 8pt; color: #5b6b70; } @bottom-right { content: "Page " counter(page) " of " counter(pages); font-size: 8pt; color: #5b6b70; } }`}</style>
 
       {/* Toolbar — screen only */}
-      <div className="no-print sticky top-0 z-30 -mx-4 mb-4 border-b border-border/70 bg-background/90 px-4 py-3 backdrop-blur lg:-mx-8 lg:px-8">
+      <div className="no-print sticky top-0 z-30 -mx-4 lg:mx-0 mb-4 border-b border-border/70 bg-background/90 px-4 py-3 backdrop-blur lg:-mx-8 lg:px-8">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div className="min-w-0">
             <Link href="/plan" className="text-[13px] font-semibold text-primary">

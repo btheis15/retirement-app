@@ -1,5 +1,6 @@
 import { Household, defaultRetirementYear } from "./accounts";
 import { BracketTarget, ConversionTaxSource, ConversionTaxPick, StrategyId } from "./optimizer";
+import type { LawChange } from "./law";
 import type { Sex } from "./mortality";
 import type { ReturnChoice } from "./returnOptions";
 
@@ -55,11 +56,20 @@ export interface PlannerSettings {
   convertMode: "recommended" | "fillBracket";
   /** Convert pre-tax → Roth each year through this (self) age. */
   convertUntilAge: number;
-  /** The user's own conversion choice for ONE calendar year (from the conversion
-   *  step): a custom dollar amount, or `skipped` (convert $0 that year). It only
-   *  applies while `year` is the current year — when a new year starts it lapses
-   *  and the plan goes back to its recommendation until the user chooses again.
-   *  Other years follow `convertMode`. Optional so old saves load as-is. */
+  /** The user's own Roth conversion for given calendar years (keyed by year): a
+   *  dollar amount in that year's dollars, `skipped` ($0 that year), or `plan`
+   *  (follow the plan that year, when the other years are set to none). Set from
+   *  the walkthrough or any year-by-year table. Read with conversionPickFor and
+   *  write with lib/yearEdits, never directly. */
+  conversionPicks?: Record<string, YearConversion>;
+  /** What the years the user didn't set do: follow the plan's own sizing
+   *  ("plan", the default) or no conversion at all ("none"). */
+  conversionOthers?: "plan" | "none";
+  /** The user's own total pre-tax (IRA/401k) withdrawal for given years, RMD
+   *  included, in that year's dollars. Never less than the RMD. */
+  pretaxPicks?: Record<string, number>;
+  /** Older saves: one year's conversion choice. Still read; lib/yearEdits moves
+   *  it into conversionPicks on the next change. */
   conversionPick?: ConversionPick | null;
   /** The last calendar year the user finished the yearly check-in on the Plan
    *  tab (kept the plan, or customized and then kept it). When the calendar
@@ -122,6 +132,8 @@ export interface PlannerSettings {
    *  ending estate), or "mean" (highest average/upside). All run on common random
    *  numbers. Only affects the maxCapital recommendation. */
   mostMoneyMetric: "winRate" | "median" | "mean";
+  /** "What if the law changes" (Forecast → What if?). Unset = today's law. */
+  law?: LawChange;
   /** Sex used for the Gompertz longevity model (survival curve / plan-to age).
    *  "blended" = unisex average; only affects the longevity display, not taxes. */
   selfSex: Sex;
@@ -137,9 +149,6 @@ export interface PlannerSettings {
    *  assumed value that every view labels as "not chosen yet" (lib/decisions).
    *  Year-scoped decisions use ids like "conversion:2026". */
   decided?: Record<string, number>;
-  /** Decisions made while exploring the example household — kept apart so they
-   *  never count as the user's own (the store swaps them in while in demo mode). */
-  decidedDemo?: Record<string, number>;
   /** How the user pays each year's tax (by calendar year): withholding from
    *  pre-tax withdrawals, or quarterly estimated payments. Unset = not chosen. */
   taxPayment?: Record<string, TaxPaymentMethod>;
@@ -231,21 +240,37 @@ export interface ConversionPick {
   skipped?: boolean;
 }
 
-/** The user's conversion pick for `year`, or null when they haven't chosen one
- *  for that year (an old year's pick has lapsed). */
+/** One year's own conversion choice (see PlannerSettings.conversionPicks). */
+export type YearConversion = { amount: number; skipped?: boolean; plan?: undefined } | { plan: true };
+
+/** Every year's own conversion choice, older single-year saves included. */
+export function conversionPicksOf(s: PlannerSettings): Record<string, YearConversion> {
+  const old = s.conversionPick;
+  return { ...(old ? { [String(old.year)]: { amount: old.amount, skipped: old.skipped } } : {}), ...s.conversionPicks };
+}
+
+/** What the user set for `year`'s conversion, or null when that year follows the
+ *  plan. A year left at "none" by conversionOthers counts as skipped. */
 export function conversionPickFor(s: PlannerSettings, year: number = new Date().getFullYear()): ConversionPick | null {
-  const p = s.conversionPick;
-  return p && p.year === year ? p : null;
+  const p = conversionPicksOf(s)[String(year)];
+  if (p) return p.plan ? null : { year, amount: p.amount, skipped: p.skipped };
+  return s.useConversions && s.conversionOthers === "none" ? { year, amount: 0, skipped: true } : null;
 }
 
 /** The projection's `convert` assumption from settings (null = conversions off). */
-export function convertFromSettings(
-  s: PlannerSettings,
-): { untilAge: number; mode: "recommended" | "fillBracket"; yearAmount?: { year: number; amount: number } | null } | null {
-  const pick = conversionPickFor(s);
-  return s.useConversions
-    ? { untilAge: s.convertUntilAge, mode: s.convertMode, yearAmount: pick ? { year: pick.year, amount: pick.amount } : null }
-    : null;
+export function convertFromSettings(s: PlannerSettings): {
+  untilAge: number;
+  mode: "recommended" | "fillBracket";
+  yearAmounts: Record<string, number | "plan">;
+  others: "plan" | "none";
+} | null {
+  if (!s.useConversions) return null;
+  return {
+    untilAge: s.convertUntilAge,
+    mode: s.convertMode,
+    yearAmounts: Object.fromEntries(Object.entries(conversionPicksOf(s)).map(([y, p]) => [y, p.plan ? "plan" : p.amount])),
+    others: s.conversionOthers ?? "plan",
+  };
 }
 
 /** What the survivor spends, as a share of the couple, until the user chooses (settings.survivorSpendingFactor). */
@@ -267,6 +292,25 @@ export function isDecided(s: Pick<PlannerSettings, "decided">, id: string): bool
 export function decide(s: Pick<PlannerSettings, "decided">, ...ids: string[]): Pick<PlannerSettings, "decided"> {
   const now = Date.now();
   return { decided: { ...s.decided, ...Object.fromEntries(ids.map((id) => [id, now])) } };
+}
+
+/** How long conversions are assumed to run until the user picks an age: through
+ *  75, or ten more years for anyone 70 or over. A fixed 75 would leave someone
+ *  who is 75 now with one year to convert, and someone 78 with none. */
+export const conversionWindowAge = (selfAge: number) => (selfAge < 70 ? 75 : selfAge + 10);
+
+/** The settings as the app uses them: the conversion window follows the person's
+ *  age until they choose a plan. */
+export function withWindow(s: PlannerSettings, household: { self: { birthYear: number } }, year = new Date().getFullYear()): PlannerSettings {
+  if (s.planCustomized || s.decided?.plan) return s;
+  const age = conversionWindowAge(year - household.self.birthYear);
+  return s.convertUntilAge === age ? s : { ...s, convertUntilAge: age };
+}
+
+/** Ages to offer for "keep converting through". */
+export function windowChoices(selfAge: number, current: number): number[] {
+  const near = [70, 73, 75, 80, 85, 90].filter((a) => a > selfAge && a !== current).slice(0, 3);
+  return [...near, current].sort((a, b) => a - b);
 }
 
 export const DEFAULT_SETTINGS: PlannerSettings = {

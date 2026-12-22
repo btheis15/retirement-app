@@ -12,6 +12,8 @@
  * calendar year only (lib/defaults progressFor).
  */
 
+import { hasIncomeTax, STATE_TAX } from "@/lib/tax/state";
+import { M } from "@/components/MathPopup";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Card, DesktopOnly, Info } from "@/components/ui";
 import { useStore } from "@/components/HouseholdProvider";
@@ -59,7 +61,7 @@ function DoneField({ value, onCommit, label }: { value: number | null; onCommit:
 
 export function PaceCard({ pace, incomeNote, bare = false }: { pace: YearPace; incomeNote?: string; bare?: boolean }) {
   const { household, settings, updateSettings } = useStore();
-  const isIllinois = (household.state ?? "IL") === "IL";
+  const myState = household.state ?? "IL";
   const realMonth = new Date().getMonth() + 1;
   const prog = progressFor(settings, pace.year);
   const save = (patch: Partial<YearProgress>) => updateSettings({ yearProgress: { ...prog, ...patch, year: pace.year } });
@@ -120,13 +122,13 @@ export function PaceCard({ pace, incomeNote, bare = false }: { pace: YearPace; i
       <div className="mt-3 grid grid-cols-2 gap-2">
         <div className="rounded-xl border border-border bg-background/60 p-2.5">
           <div className="text-[11px] text-foreground/65">You spend about</div>
-          <div className="tabular text-lg font-bold">{money(Math.round(pace.spendingMonthly))}<span className="text-[12px] font-medium text-foreground/65">/mo</span></div>
+          <div className="tabular text-lg font-bold"><M t="spending">{money(Math.round(pace.spendingMonthly))}</M><span className="text-[12px] font-medium text-foreground/65">/mo</span></div>
         </div>
         <div className="rounded-xl border border-border bg-background/60 p-2.5">
           <div className="text-[11px] text-foreground/65">Checks arriving in {from}</div>
           {pace.guaranteedMonthly > 0.5 ? (
             <div className="tabular text-lg font-bold text-ss">
-              {money(Math.round(pace.guaranteedMonthly))}
+              <M t="spending">{money(Math.round(pace.guaranteedMonthly))}</M>
               <span className="text-[12px] font-medium text-foreground/65">/mo</span>
             </div>
           ) : (
@@ -180,7 +182,7 @@ export function PaceCard({ pace, incomeNote, bare = false }: { pace: YearPace; i
               <div key={it.label}>
                 <div className="flex items-baseline justify-between gap-2 text-[13px]">
                   <span className="font-medium">{it.label}</span>
-                  <span className="tabular text-foreground/65">{moneyCompact(it.annual)} for the year</span>
+                  <span className="tabular text-foreground/65"><M t={it.tone === "tax" ? "tax" : "withdrawals"}>{moneyCompact(it.annual)}</M> for the year</span>
                 </div>
                 <div className="mt-1 h-1.5 overflow-hidden rounded-full bg-foreground/8">
                   <div className={`h-full rounded-full ${TONE_BAR[it.tone]}`} style={{ width: `${donePct}%`, opacity: 0.75 }} />
@@ -220,7 +222,7 @@ export function PaceCard({ pace, incomeNote, bare = false }: { pace: YearPace; i
       {/* Roth conversion: a deadline task, not a monthly chore */}
       {pace.conversion > 0.5 && (
         <p className="mt-3 rounded-xl bg-roth/5 px-3 py-2 text-[12px] leading-snug text-foreground/70">
-          🔁 <strong>Roth conversion this year: {money(Math.round(pace.conversion))}.</strong> It counts for {pace.year} as
+          🔁 <strong>Roth conversion this year: <M t="conversion">{money(Math.round(pace.conversion))}</M>.</strong> It counts for {pace.year}{" "}as
           long as it&apos;s done by <strong>December 31</strong> — one transfer or a few chunks over the remaining {leftTxt}{" "}
           both work.
         </p>
@@ -254,7 +256,7 @@ export function PaceCard({ pace, incomeNote, bare = false }: { pace: YearPace; i
       {pace.tax.payments.length > 0 && (
         <>
           <p className="mt-2.5 text-[12px] leading-snug text-foreground/70">
-            <strong>Paying the {money(Math.round(pace.tax.still))} still owed:</strong> either have your custodian{" "}
+            <strong>Paying the <M t="tax">{money(Math.round(pace.tax.still))}</M> still owed:</strong> either have your custodian{" "}
             <strong>withhold</strong> it from a withdrawal, or pay IRS estimates (1040-ES) on the dates still ahead —{" "}
             {pace.tax.payments.map((p, i) => (
               <span key={p.when}>
@@ -262,7 +264,7 @@ export function PaceCard({ pace, incomeNote, bare = false }: { pace: YearPace; i
                 <strong>{money(Math.round(p.amount))}</strong> by {p.when}
               </span>
             ))}
-            {isIllinois ? <>. Illinois expects its own estimates (Form IL-1040-ES) if you&apos;ll owe it more than $1,000</> : null}.
+            {hasIncomeTax(myState) ? <>. {STATE_TAX[myState].name} may expect its own estimated payments too{myState === "IL" ? " (Form IL-1040-ES, if you'll owe it more than $1,000)" : ""}</> : null}.
           </p>
           {(pace.tax.lateIncome.length > 0 || pace.asOfMonth > 4) && (
             <p className="mt-2 text-[12px] leading-snug text-foreground/65">
@@ -287,7 +289,7 @@ export function PaceCard({ pace, incomeNote, bare = false }: { pace: YearPace; i
           Pick the month it is (it starts on today&apos;s). Everything is counted from the start of that month: what&apos;s
           left of the year&apos;s plan, spread over the months that are left. Nothing assumes you set money aside before
           then. If you&apos;ve already withdrawn money or paid tax this year (withholding or estimates), enter it and only
-          the rest is shown. These amounts are kept for {pace.year} only and start fresh in January. A steady monthly
+          the rest is shown. These amounts are kept for {pace.year}{" "}only and start fresh in January. A steady monthly
           pace is a guide, not a rule — it&apos;s the December 31 totals that matter for taxes, RMDs and conversions.
         </p>
       </Info>

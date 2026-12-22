@@ -6,7 +6,7 @@
  * Security taxable AND push capital gains from the 0% into the 15% band. So we
  * compute the WHOLE picture in one place rather than taxing each source alone.
  *
- * ⚠️ Educational estimates only — not tax advice. Federal only; no state tax.
+ * ⚠️ Educational estimates only — not tax advice.
  */
 
 import {
@@ -16,24 +16,25 @@ import {
   FILING_CONSTANTS,
   FilingStatus,
 } from "./constants";
-import { computeStateTax, StateCode, StateTaxResult } from "./state";
+import { computeStateTax, StateCode, StatePerson, StateTaxResult } from "./state";
+import { acaCredit, AcaCredit, MarketplaceInput } from "../health";
 
 export interface TaxInput {
   /** Fully-taxable ordinary RETIREMENT income that is NOT a pre-tax withdrawal:
-   *  pensions and annuities. (Wages go in `wages` — Illinois exempts this field
+   *  pensions and annuities. (Wages go in `wages` — many states exempt this field
    *  but taxes wages, so the two must stay separate.) */
   otherOrdinaryIncome: number;
   /** W-2 / self-employment EARNED income. Federal ordinary income (raises the
    *  taxable share of Social Security, MAGI/IRMAA, and the senior-bonus
-   *  phaseout like any other ordinary dollar) AND state-taxable in Illinois —
+   *  phaseout like any other ordinary dollar) AND taxed by states —
    *  unlike every retirement field here. FICA/SE payroll tax is handled by the
    *  caller (it isn't an income tax). */
   wages?: number;
-  /** Net rental income: federal ordinary + Illinois-taxable + NET INVESTMENT
+  /** Net rental income: federal ordinary + state-taxable + NET INVESTMENT
    *  INCOME for the 3.8% NIIT (unlike wages). */
   rentalIncome?: number;
   /** Other non-retirement ordinary income (royalties, misc.): federal ordinary +
-   *  Illinois-taxable, NOT investment income for NIIT. */
+   *  state-taxable, NOT investment income for NIIT. */
   otherTaxableIncome?: number;
   /** Pre-tax retirement withdrawals (Traditional IRA / 401k / rollover), incl.
    *  RMDs. Taxed as ordinary income. */
@@ -63,6 +64,18 @@ export interface TaxInput {
   irmaaMagi?: number;
   /** State of residence for state income tax. Defaults to Illinois. */
   state?: StateCode;
+  /** Each living person's own income, for state breaks that go by person.
+   *  Omitted → split evenly between the people on the return. */
+  people?: StatePerson[];
+  governmentPension?: boolean;
+  localTaxRate?: number;
+  /** Medical costs the household pays itself: deductible above 7.5% of AGI,
+   *  when that beats the standard deduction. */
+  medicalExpenses?: number;
+  /** Marketplace health insurance this year (its credit lowers federal tax). */
+  marketplace?: MarketplaceInput;
+  /** A "what if tax rates rise" test: multiplies the federal rates (default 1). */
+  rateFactor?: number;
   /** Filing status — "single" models a surviving spouse. Defaults to "mfj". */
   filingStatus?: FilingStatus;
   /** Internal: skip the effective-marginal-rate finite difference (prevents the
@@ -87,6 +100,12 @@ export interface TaxResult {
   magi: number;
   /** Total deductions applied (standard + age-65 + senior bonus after phaseout). */
   deductions: number;
+  /** The medical deduction, when it's used in place of the standard one (else 0). */
+  medicalDeduction: number;
+  /** What the federal rates were multiplied by ("what if tax rates rise"; 1 = today's law). */
+  rateFactor: number;
+  /** The marketplace health-insurance credit inside federalTax (null = no marketplace plan). */
+  aca: AcaCredit | null;
   /** Taxable income after deductions. */
   taxableIncome: number;
   /** Taxable income taxed at ordinary rates (excludes preferential gains/divs). */
@@ -188,15 +207,12 @@ function seniorBonusDeduction(num65Plus: number, agi: number, phaseoutStart: num
   // age-65 additional standard deduction remains).
   if (year > 2028) return 0;
   // The $6,000 amount and the $150k MFJ / $75k single phaseout thresholds are
-  // STATUTORY FIXED dollars — they are NOT inflation-indexed. OBBBA sec. 70103
-  // reduces the AGGREGATE deduction (the combined $6,000 × eligible filers) by 6%
-  // of MAGI over the threshold ONCE — not each filer's $6,000 independently. So for
-  // an MFJ couple with both spouses 65+, the combined $12,000 phases out over a
-  // $150k–$350k band, not $150k–$250k. (Single filers are unchanged — one filer
-  // means per-filer == aggregate.)
-  const gross = SENIOR_BONUS_DEDUCTION * num65Plus;
+  // STATUTORY FIXED dollars — they are NOT inflation-indexed. The law reduces
+  // "the $6,000 amount" for each qualified person, and Schedule 1-A (lines 35–37)
+  // does the same: 6% of the excess comes off EACH person's $6,000. A couple both
+  // 65+ loses the whole $12,000 over $150k–$250k.
   const over = Math.max(0, agi - phaseoutStart);
-  return Math.max(0, gross - over * SENIOR_BONUS_PHASEOUT_RATE);
+  return num65Plus * Math.max(0, SENIOR_BONUS_DEDUCTION - over * SENIOR_BONUS_PHASEOUT_RATE);
 }
 
 export function irmaaFor(
@@ -228,6 +244,22 @@ export function irmaaFor(
     label: last.label,
     tierIndex: tiers.length - 1,
   };
+}
+
+/** Without each person's own figures: everyone 65+ counts as 70, others as 62,
+ *  and income is split evenly. */
+function evenPeople(input: TaxInput): StatePerson[] {
+  const n = input.filingStatus === "single" ? 1 : 2;
+  const one = (i: number): StatePerson => ({
+    age: i < input.num65Plus ? 70 : 62,
+    ira: input.preTaxWithdrawals / n,
+    plan: 0,
+    pension: input.otherOrdinaryIncome / n,
+    ss: input.socialSecurity / n,
+    wages: (input.wages ?? 0) / n,
+    investShare: 1 / n,
+  });
+  return n === 1 ? [one(0)] : [one(0), one(1)];
 }
 
 export function computeTaxes(input: TaxInput): TaxResult {
@@ -267,10 +299,10 @@ export function computeTaxes(input: TaxInput): TaxResult {
   // Deductions: base standard + extra-for-65 (per spouse, both indexed) + the
   // temporary OBBBA senior bonus (fixed dollars, 2025–2028 only).
   const year = input.year ?? 2026;
-  const deductions =
-    c.stdDeduction * f +
-    c.addlStd65 * f * input.num65Plus +
-    seniorBonusDeduction(input.num65Plus, agi, c.seniorBonusStart, year);
+  const standard = c.stdDeduction * f + c.addlStd65 * f * input.num65Plus;
+  const medical = Math.max(0, (input.medicalExpenses ?? 0) - 0.075 * agi);
+  const medicalDeduction = medical > standard ? medical : 0;
+  const deductions = Math.max(standard, medical) + seniorBonusDeduction(input.num65Plus, agi, c.seniorBonusStart, year);
 
   const taxableIncome = Math.max(0, agi - deductions);
 
@@ -279,13 +311,14 @@ export function computeTaxes(input: TaxInput): TaxResult {
   const preferentialInTaxable = Math.min(preferential, taxableIncome);
   const ordinaryTaxableIncome = Math.max(0, taxableIncome - preferentialInTaxable);
 
-  const ordinaryTax = applyBrackets(ordinaryTaxableIncome, ordBrackets);
+  const up = input.rateFactor ?? 1;
+  const ordinaryTax = up * applyBrackets(ordinaryTaxableIncome, ordBrackets);
 
   // Capital-gains tax: gains fill the LTCG brackets, but stacked above ordinary
   // taxable income — so tax = brackets(ordinary + pref) − brackets(ordinary).
   const capStackTop = applyBrackets(ordinaryTaxableIncome + preferentialInTaxable, ltcgBrackets);
   const capStackBottom = applyBrackets(ordinaryTaxableIncome, ltcgBrackets);
-  const capitalGainsTax = Math.max(0, capStackTop - capStackBottom);
+  const capitalGainsTax = up * Math.max(0, capStackTop - capStackBottom);
 
   // NIIT: 3.8% on the lesser of net investment income or MAGI over $250k. The
   // $250k threshold is statutory and NOT inflation-indexed (intentionally fixed).
@@ -295,15 +328,24 @@ export function computeTaxes(input: TaxInput): TaxResult {
     input.qualifiedDividends + input.longTermGains + input.taxableInterest + ordinaryDividends + rentalIncome;
   const niit = NIIT_RATE * Math.max(0, Math.min(netInvestmentIncome, agi - c.niitThreshold));
 
-  const federalTax = ordinaryTax + capitalGainsTax + niit;
+  const incomeTax = ordinaryTax + capitalGainsTax + niit;
+  // The marketplace credit goes by income that includes untaxed Social Security
+  // and muni interest. It's paid even when it's more than the tax.
+  const aca = input.marketplace && input.marketplace.price > 0 ? acaCredit(input.marketplace, magi + input.socialSecurity - taxableSS, f) : null;
+  const federalTax = incomeTax - (aca?.credit ?? 0);
 
-  // State income tax. Illinois exempts all retirement income (SS, pensions,
-  // IRA/401k withdrawals, RMDs, Roth conversions), so its base is the investment
-  // income below PLUS wages — earned income is fully IL-taxable, which is exactly
-  // why wages must not ride in otherOrdinaryIncome.
+  // State income tax, by each state's own rules (lib/tax/state). Wages, pensions
+  // and withdrawals stay separate because most states treat them differently.
   const state = computeStateTax(
     {
       agi,
+      taxableSS,
+      people: input.people ?? evenPeople(input),
+      federalStandard: standard,
+      federalDeductions: deductions,
+      federalTax: incomeTax,
+      governmentPension: input.governmentPension,
+      localRate: input.localTaxRate,
       taxableInterest: input.taxableInterest,
       ordinaryDividends,
       qualifiedDividends: input.qualifiedDividends,
@@ -311,7 +353,6 @@ export function computeTaxes(input: TaxInput): TaxResult {
       wages,
       rentalIncome,
       otherTaxableIncome,
-      num65Plus: input.num65Plus,
       inflationFactor: f,
       filingStatus: input.filingStatus ?? "mfj",
     },
@@ -336,15 +377,21 @@ export function computeTaxes(input: TaxInput): TaxResult {
   // TRUE marginal cost of the next ordinary dollar (e.g. a Roth conversion):
   // finite-difference the total tax for a $1,000 bump. This automatically folds
   // in the Social Security tax torpedo, NIIT, and the senior-bonus phaseout —
-  // none of which the statutory bracket rate captures. (Illinois doesn't tax the
-  // conversion, so its state component is ~0, which is correct.) IRMAA is handled
-  // separately (it isn't an income tax and uses a 2-year MAGI lag).
+  // none of which the statutory bracket rate captures. State tax is included where
+  // the state taxes it. IRMAA is handled separately (it isn't an income tax and
+  // uses a 2-year MAGI lag).
   const deductionSlack = Math.max(0, deductions - agi);
-  let effectiveMarginalRate = ordinaryMarginalRate(ordinaryTaxableIncome, ordBrackets, deductionSlack);
+  const marginalOrdinaryRate = up * ordinaryMarginalRate(ordinaryTaxableIncome, ordBrackets, deductionSlack);
+  let effectiveMarginalRate = marginalOrdinaryRate;
   if (!input._noMarginal) {
     const dx = 1_000;
-    const bumped = computeTaxes({ ...input, preTaxWithdrawals: input.preTaxWithdrawals + dx, _noMarginal: true });
-    effectiveMarginalRate = Math.max(0, (bumped.totalTax - totalTax) / dx);
+    // The extra $1,000 belongs to whoever has the most coming out already.
+    const most = input.people?.reduce((m, p, i, all) => (p.ira + p.plan > all[m].ira + all[m].plan ? i : m), 0);
+    const people = input.people?.map((p, i) => (i === most ? { ...p, ira: p.ira + dx } : p));
+    const bumped = computeTaxes({ ...input, people, preTaxWithdrawals: input.preTaxWithdrawals + dx, _noMarginal: true });
+    // The cliff that ends the marketplace credit isn't a rate; it's handled on its own.
+    const lostAtCliff = aca && bumped.aca && aca.credit > 0 && bumped.aca.share === 0 && bumped.aca.credit === 0 ? aca.credit : 0;
+    effectiveMarginalRate = Math.max(0, (bumped.totalTax - lostAtCliff - totalTax) / dx);
   }
 
   return {
@@ -352,6 +399,9 @@ export function computeTaxes(input: TaxInput): TaxResult {
     agi,
     magi,
     deductions,
+    medicalDeduction,
+    rateFactor: up,
+    aca,
     taxableIncome,
     ordinaryTaxableIncome,
     preferentialIncome: preferentialInTaxable,
@@ -362,7 +412,7 @@ export function computeTaxes(input: TaxInput): TaxResult {
     stateTax: state.tax,
     state,
     totalTax,
-    marginalOrdinaryRate: ordinaryMarginalRate(ordinaryTaxableIncome, ordBrackets, deductionSlack),
+    marginalOrdinaryRate,
     capitalGainsRate,
     effectiveRate,
     effectiveMarginalRate,

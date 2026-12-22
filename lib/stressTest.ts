@@ -1,5 +1,5 @@
 /**
- * Deterministic STRESS TESTS — "what if the worst happens right as you retire?"
+ * Deterministic STRESS TESTS — "what if the worst happens right away?"
  *
  * Monte Carlo answers "how often does it work across random markets." Stress
  * tests answer the complementary question advisors get asked: "what if I retire
@@ -30,8 +30,8 @@ export interface StressScenario {
 export const STRESS_SCENARIOS: StressScenario[] = [
   {
     id: "crash",
-    name: "Crash at retirement",
-    description: "A −35% market drop in your very first year, then a normal recovery.",
+    name: "A crash right away",
+    description: "A −35% market drop this year, then a normal recovery.",
     returns: [-0.35],
   },
   {
@@ -42,7 +42,7 @@ export const STRESS_SCENARIOS: StressScenario[] = [
   },
   {
     id: "gfc2008",
-    name: "Retire into 2008",
+    name: "2008 all over again",
     description: "The 2008 crash (−37%) and the recovery that followed (actual S&P 500 returns, 2008–2013).",
     returns: [-0.37, 0.265, 0.151, 0.021, 0.16, 0.324],
   },

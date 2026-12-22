@@ -67,13 +67,18 @@ for (const { label, hh } of archetypes()) {
           const divInc = hh.brokerageDividendsAnnual + (hh.ordinaryDividendsAnnual ?? 0) + (hh.taxableInterestAnnual ?? 0) + (hh.taxExemptInterestAnnual ?? 0);
           const inflow = ss + hh.pensionAnnual + (dividendMode === "spend" ? divInc : 0) +
             plan.withdrawals.pretax + plan.withdrawals.taxable + plan.withdrawals.roth;
-          const expNetCash = inflow - taxNoConv.totalTax;
+          // Money taken before 59½ costs 10% more (checked by hand in _audit_rules).
+          const early = plan.early?.penalty ?? 0;
+          const expNetCash = inflow - taxNoConv.totalTax - early;
 
           const issues: string[] = [];
           if (Math.abs(expNetCash - plan.netCash) > 1) issues.push(`netCash identity off: exp ${fmt(expNetCash)} got ${fmt(plan.netCash)}`);
-          if (Math.abs(taxWithConv.totalTax - plan.tax.totalTax) > 1) issues.push(`tax(with conv) off: exp ${fmt(taxWithConv.totalTax)} got ${fmt(plan.tax.totalTax)}`);
-          if (plan.conversion > 0 && Math.abs((taxWithConv.totalTax - taxNoConv.totalTax) - plan.conversionTax) > 1)
-            issues.push(`conversionTax not marginal stack: exp ${fmt(taxWithConv.totalTax - taxNoConv.totalTax)} got ${fmt(plan.conversionTax)}`);
+          // Paying the conversion's tax can add tax of its own: the gain on brokerage
+          // sold for it, and the under-59½ penalty on dollars withheld for it.
+          const payTax = (plan.conversionFunding?.gainTax ?? 0) + (plan.conversionFunding?.penalty ?? 0);
+          if (Math.abs(taxWithConv.totalTax + payTax + early - plan.tax.totalTax) > 1) issues.push(`tax(with conv) off: exp ${fmt(taxWithConv.totalTax + payTax)} got ${fmt(plan.tax.totalTax)}`);
+          if (plan.conversion > 0 && Math.abs((taxWithConv.totalTax + payTax - taxNoConv.totalTax) - plan.conversionTax) > 1)
+            issues.push(`conversionTax not marginal stack: exp ${fmt(taxWithConv.totalTax + payTax - taxNoConv.totalTax)} got ${fmt(plan.conversionTax)}`);
           // (a) target met
           const totalAssets = hh.accounts.reduce((s, a) => s + a.balance, 0);
           if (plan.shortfall <= 1) {
@@ -97,3 +102,4 @@ for (const { label, hh } of archetypes()) {
   }
 }
 console.log(`\nChecked ${checked} planYear calls; ${bad} with issues.`);
+process.exit(bad ? 1 : 0);

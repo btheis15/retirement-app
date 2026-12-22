@@ -24,7 +24,7 @@ The **Retirement Tax Optimizer** is a client-side retirement and tax-planning pl
 
 It is not a toy. It models the real, interacting federal rules that make that question hard — ordinary brackets, the up-to-85% taxability of Social Security, the 0%/15%/20% long-term capital-gains and qualified-dividend stack, Required Minimum Distributions (RMDs at age 73 or 75 under SECURE 2.0, pre-tax only), the Medicare **IRMAA** surcharge cliffs, and the Net Investment Income Tax — all on **2026** figures, with both **single** and married-filing-jointly tax tables supported (`FilingStatus = "mfj" | "single"` in [`lib/tax/constants.ts`](lib/tax/constants.ts)). The engine is split into a pure tax core ([`lib/tax/engine.ts`](lib/tax/engine.ts)), a withdrawal optimizer ([`lib/optimizer.ts`](lib/optimizer.ts)), a multi-year projection ([`lib/projection.ts`](lib/projection.ts)), a milestone detector, and an opportunity detector, with [`lib/tax/constants.ts`](lib/tax/constants.ts) as the single source of truth for the yearly numbers.
 
-Scope is deliberately bounded: **federal tax plus Illinois state tax (other states not yet modeled), educational estimates only — not tax, legal, or investment advice.** That disclaimer is load-bearing, not boilerplate, and appears prominently in-product.
+Scope is deliberately bounded: **federal tax plus Illinois state tax (the engine knows every state; only Illinois is offered in Setup), educational estimates only — not tax, legal, or investment advice.** That disclaimer is load-bearing, not boilerplate, and appears prominently in-product.
 
 ### Two audiences, at the same time
 
@@ -58,11 +58,11 @@ After the questions, the app answers in a fixed order: **here's what to do → h
 
 ### The "no surprise decisions" rule
 
-Every decision the user is actually allowed to make has a corresponding **Setup step**. The walkthrough is the complete enumeration of the levers — spending, withdrawal strategy, Roth rollover/conversion amount, claim timing — so a user can never discover, deep in some settings panel, a consequential choice the guided flow never mentioned. Conversely, exploratory levers are kept from masquerading as commitments: in [`HouseholdProvider`](components/HouseholdProvider.tsx), dragging the spending dial on the built-in example is treated as a "what if I spent this much?" lever (`demoSpending`) that changes the example **in place** rather than silently forking the example into "your own data." Editing any real input does fork demo → own, but that is a deliberate, visible transition — not a surprise.
+Every decision the user is actually allowed to make has a corresponding **Setup step**. The walkthrough is the complete enumeration of the levers — spending, withdrawal strategy, Roth rollover/conversion amount, claim timing — so a user can never discover, deep in some settings panel, a consequential choice the guided flow never mentioned. Conversely, exploratory levers are kept from masquerading as commitments: in [`HouseholdProvider`](components/HouseholdProvider.tsx), changing the people, spending or retirement year on the built-in example is a "what if?" lever (`demoOverrides`) that changes the example **in place**. Entering real account balances on it starts a plan of the user's own from the example; plans they already have are never touched.
 
 ### Mobile vs. desktop content split
 
-The app is **mobile-first** ([`app/layout.tsx`](app/layout.tsx): `max-w-md` on phone, widening to `max-w-4xl`/`xl:max-w-5xl` with an `lg:pl-56` sidebar offset on desktop; bottom `TabBar` on phone, sidebar on desktop). The split is not just layout — it's a **content** decision:
+The app is **mobile-first** ([`app/layout.tsx`](app/layout.tsx): `max-w-md` on phone, widening to `max-w-5xl`/`xl:max-w-6xl`/`2xl:max-w-7xl` with an `lg:pl-56` sidebar offset on desktop; bottom `TabBar` on phone, sidebar on desktop). The split is not just layout — it's a **content** decision:
 
 - **Mobile shows "what it is"** — the decisions, the numbers, and **one visual** per step. Enough to act.
 - **Desktop adds the "why"** — the evidence, the bracket math, the explanatory prose. This extra reasoning is gated behind a `DesktopOnly` wrapper (imported from [`components/ui`](components/ui.tsx) and used throughout `GuidedPlan.tsx`), so the same step renders lean on a phone and fully-explained on a wide screen.
@@ -73,7 +73,9 @@ This is how both audiences are served from one codebase: the phone gives the ret
 
 Muted secondary text is held to `text-foreground/65` or stronger (≈4.5:1 contrast or better), and `AdjustLink` targets are 40px tall with 14px text so "Adjust →" is easy to tap on a phone.
 
-The **"Aa" control** (`components/TextSize.tsx`) offers Standard / Larger / Largest, applied as CSS `zoom` of 1 / 1.12 / 1.25. The choice is stored in localStorage `rto-text-size`, and a pre-paint inline script in `app/layout.tsx` applies it before first paint so the page never flashes at the wrong size. Printing resets zoom to 1, so PDFs and printed reports are unaffected.
+The desktop default is compact: from 1024px wide the rem root is 15px (17px on phones), so titles, body text and spacing come down while the px-sized small print stays readable.
+
+The **"Text size" control** (`components/TextSize.tsx`; in the desktop sidebar, a floating "Aa" on phones) offers Smaller / Standard / Larger / Largest / Extra large, applied as CSS `zoom` of 0.92 / 1 / 1.12 / 1.25 / 1.4. The choice is stored in localStorage `rto-text-size`, and a pre-paint inline script in `app/layout.tsx` applies it before first paint so the page never flashes at the wrong size. Printing resets zoom to 1, so PDFs and printed reports are unaffected.
 
 Jargon is explained where it appears. `lib/glossary.ts` holds 18 defined terms, rendered by `components/Term.tsx` as a tap-to-define popover (opened by tap, not hover-only, so it works on phones). The full list is at [`/learn#glossary`](app/learn).
 
@@ -83,7 +85,7 @@ Opening the app shows a brief branded splash (`components/SplashScreen.tsx`, key
 
 ### No backend — everything is client-side
 
-There is **no server**. The app is a static-export PWA (Next.js 16 App Router + React 19 + TypeScript, Tailwind v4, dependency-free SVG charts), deployed to Vercel; every route builds static. All state — the household, accounts/holdings, and planner settings — lives in the browser via the `HouseholdProvider` React context, persisted to **localStorage** under the `rto-*` keys (`rto-mode`, `rto-own-household`, `rto-settings`, `rto-demo-seed`). The store runs in one of two modes: a read-only built-in **~$5M example** (`demo`, deterministic per seed, re-rollable via `newExample`) and the user's **own** data. Nothing is uploaded; the only network calls send ticker *symbols* (never amounts) to refresh live prices and dividends, and those refreshes only ever touch the user's own holdings, never the static example. Backups are explicit file import/export (`loadOwn`). The privacy posture — your numbers never leave your device — is itself part of the design contract.
+There is **no server**. The app is a static-export PWA (Next.js 16 App Router + React 19 + TypeScript, Tailwind v4, dependency-free SVG charts), deployed to Vercel; every route builds static. All state — the household, accounts/holdings, and planner settings — lives in the browser via the `HouseholdProvider` React context, persisted to **localStorage** under the `rto-*` keys (see "The client store" below). On screen is either the built-in **~$5M example** (`demo`, deterministic per seed, re-rollable via `newExample`) or one of any number of the user's **own** plans. Nothing is uploaded; the only network calls send ticker *symbols* (never amounts) to refresh live prices and dividends, and those refreshes only ever touch the user's own holdings, never the static example. Backups are explicit file import/export (`loadOwn`). The privacy posture — your numbers never leave your device — is itself part of the design contract.
 
 ---
 
@@ -114,12 +116,25 @@ The codebase is deliberately split so the modeling can be read, audited, and uni
 
 #### The client store (`components/HouseholdProvider.tsx`)
 
-The single source of truth for user data. It exposes a `useStore()` hook and persists to four `localStorage` keys: `rto-mode`, `rto-own-household`, `rto-settings`, `rto-demo-seed`. Key design points:
+The single source of truth for user data, exposed as `useStore()`. The user can keep any number of plans, each with its own household, settings, choices and freshness dates. Storage: `rto-plans` (the list and which one is active), `rto-plan:<id>` (one plan), `rto-demo-settings`, `rto-demo-seed` and `rto-mode`. A save from when there was one plan (`rto-own-household`, `rto-settings`, `rto-meta`) is read once into a plan called "My plan" and then left alone. Key design points:
 
-- **Two modes.** `"demo"` shows a built-in example (the classic fixed ~$5M "Robert & Linda" household from `lib/demo.ts`, or a re-rollable randomized one keyed by `demoSeed`); `"own"` shows the user's real numbers. Hydration happens in a post-mount `useEffect` to avoid SSR mismatch (`ready` gates first paint).
-- **The demo is read-only.** Editing while in demo mode silently forks into `"own"` mode (`editApply`) so the example stays pristine — *except* dragging the spending dial alone, which is treated as an exploratory "what if" lever and mutates the example in place via `demoSpending` (no fork).
+- **Plans never affect each other.** `planKey` (`"demo"` or the plan's id) names the plan on screen; anything stored per plan (review history, last visit) is keyed by it. The example has its own settings too. The picker is in the desktop sidebar and at the top of every page on phones; create, copy, rename and delete live on the Accounts tab (`components/PlanSwitcher.tsx`). Picking a plan remounts the page, so half-finished edits never carry across.
+- **The example stays intact.** Editing its accounts starts a plan of the user's own from it (filling the first plan if that is still empty, else adding a new one). Loading a backup file works the same way and never overwrites a plan that has accounts. A backup file holds the one plan on screen.
+- **Two modes.** `mode` is `"demo"` or `"own"`. Hydration happens in a post-mount `useEffect` to avoid SSR mismatch (`ready` gates first paint).
 - **Stable `household` reference.** The current household is `useMemo`'d so the heavy engines (Monte Carlo, projections) don't needlessly rerun on every settings change.
 - **Privacy-preserving live data.** `applyLivePrices` / `applyLiveDividends` re-value holdings from market feeds but no-op in demo mode and skip user-hand-edited (`dividendManual`) holdings; only symbols were ever sent to fetch them.
+
+### The year-by-year table, and setting years by hand
+
+`components/YearTable.tsx` is the one year-by-year table. It is editable on the Forecast tab, the Plan tab and the walkthrough's conversion step, and read-only on the Compare tab. It always shows each year's rollover, withdrawals, income, spending, tax and ending balance; column groups add the RMD math (each person's own balance ÷ own divisor), income by person, the tax math, and balances and growth. Opening a year writes its math out as sums. All of it comes from `ProjectionRow.math`, which the engine fills in; `scripts/_audit_year_edits.mts` checks that every sum adds up.
+
+- **What can be set.** Any year's Roth conversion (`settings.conversionPicks`) and total pre-tax withdrawal (`settings.pretaxPicks`), one year at a time or a range at once. Amounts are stored in that year's own dollars. `conversionOthers` says what the years not set do: follow the plan, or convert nothing.
+- **One write path.** Every edit goes through `lib/yearEdits.ts` into settings, and `lib/planContext.ts` turns settings into the assumptions every page runs, so an edit in one view shows up in all of them. The walkthrough's conversion slider writes the same setting for this year.
+- **Limits.** A withdrawal below the year's RMD is raised to it, and nothing can exceed what's in the accounts. Whatever isn't spent or paid in tax is saved. Withdrawals before 59½ add the 10% penalty (see "Rules that apply to some households").
+
+### Each spouse's own money
+
+Accounts belong to one person. RMDs are figured per person from their own pre-tax balance, birth year and divisor; Social Security from each person's own record and claim age; and the under-59½ penalty on withheld conversion tax from the age of whoever's IRA is converted. After the first death the survivor owns everything, files single, and keeps the larger Social Security check (from 60 at the earliest, reduced before full retirement age). Not modeled: the 50% spousal benefit, and the joint-life RMD table for a sole beneficiary spouse more than 10 years younger.
 
 ### The Monte-Carlo Web Worker
 
@@ -142,7 +157,7 @@ The app is a small set of pages plus the proxy API. A persistent `TabBar` (deskt
 | `/plan` | `app/plan/page.tsx` | **Plan** — the home base, action-first: what to do this year (named accounts, deadlines), what's coming up, why, your answers, then the detail collapsed. See "The Plan tab" below. |
 | `/report` | `app/report/page.tsx` | **Quarterly review (PDF)** — the advisor-style client report, previewed on screen and saved as a PDF via the browser's print dialog. See "The quarterly client report" below. |
 | `/accounts` | `app/accounts/page.tsx` | **Accounts** — enter accounts/holdings; ticker search and live price/dividend valuation. |
-| `/projection` | `app/projection/page.tsx` | **Forecast** — the year-by-year lifetime projection and confidence (Monte-Carlo) view. |
+| `/projection` | `app/projection/page.tsx` | **Forecast** — three views, linkable as `#years` and `#whatif`: Overview (does the money last), Year by year (the editable table, RMDs, conversions, dates), and What if? (living longer, survivor, crashes, assumptions). |
 | `/scenarios` | `app/scenarios/page.tsx` | **Compare** — scenario lab: head-to-head plan comparisons, crossover analysis, CSV export. |
 | `/learn` | `app/learn/page.tsx` | **Learn** — plain-English explanations of the methodology. |
 
@@ -164,7 +179,11 @@ The pure-TS engine, roughly in dependency order from data model → tax → proj
 - `accounts.ts` — household/account model; the three tax buckets (pretax / roth / taxable) that drive every withdrawal decision.
 - `tax/constants.ts` — single source of truth for 2026 federal MFJ tax numbers (brackets, deductions, IRMAA tiers).
 - `tax/engine.ts` — pure federal tax engine; computes the whole coupled picture (ordinary income, SS taxability, capital-gains stacking, IRMAA) in one place.
-- `tax/state.ts` — state income tax (Illinois flat 4.95% today, structured for more states).
+- `tax/state.ts` — every state's income tax, with its math line by line. Setup offers Illinois only (`OFFERED` in `components/StateQuestion.tsx`); add a code there to offer another.
+- `tax/estate.ts` — federal and state estate tax on what's left.
+- `health.ts` — marketplace insurance before 65 (and the credit's income cutoff) and long-term care.
+- `home.ts` — the home: growth, loan, sale and the tax on its gain.
+- `law.ts` — "what if" tests: higher federal rates, smaller Social Security checks.
 - `socialSecurity.ts` — per-person SS claiming math (PIA → benefit by claim age).
 - `mortality.ts` — Gompertz longevity model calibrated to the SSA 2021 life table (last-survivor probability for couples).
 - `dividends.ts` — per-holding dividend-income projection (shares × DPS, with growth).
@@ -227,14 +246,13 @@ Total deductions (in `computeTaxes`) are the sum of three layers:
 2. **Age-65 additional standard deduction**, per spouse 65+ — `ADDL_STD_DEDUCTION_65 = 1,650` (MFJ, per spouse) / `ADDL_STD_DEDUCTION_65_SINGLE = 2,050` (single). Multiplied by `input.num65Plus`. Permanent, indexed.
 3. **OBBBA "senior bonus"** — `seniorBonusDeduction()`, `SENIOR_BONUS_DEDUCTION = 6,000` per filer 65+. This exists **only for tax years 2025–2028** (`if (year > 2028) return 0;`, OBBBA §70103) and its dollar amount and phaseout thresholds are **statutory fixed dollars — NOT inflation-indexed**.
 
-The senior-bonus **phaseout** is the subtle part. It reduces the *aggregate* deduction (the combined `6,000 × num65Plus`) by `SENIOR_BONUS_PHASEOUT_RATE = 6%` of **AGI** over the threshold, **once** — not each filer's $6,000 independently. (OBBBA §70103's MAGI adds back only §911/931/933 foreign exclusions — municipal-bond interest is NOT added back, so the engine phases out on AGI:)
+The **phaseout** is per person: each $6,000 is cut by 6% of **AGI** over the threshold (municipal-bond interest isn't added back).
 
 ```
-gross = 6,000 × num65Plus
-return max(0, gross − max(0, agi − phaseoutStart) × 0.06)
+return num65Plus × max(0, 6,000 − max(0, agi − phaseoutStart) × 0.06)
 ```
 
-Thresholds (`SENIOR_BONUS_PHASEOUT_START_*`): **$150,000 MFJ / $75,000 single**. So an MFJ couple with both spouses 65+ phases the combined $12,000 out over a **$150k–$350k** MAGI band (not $150k–$250k). A single filer's $6,000 phases out over $75k–$175k.
+Thresholds (`SENIOR_BONUS_PHASEOUT_START_*`): **$150,000 MFJ / $75,000 single**. A couple who are both 65 lose all of it at $250k; a single filer at $175k.
 
 ### Long-term capital gains — 0/15/20, stacked on ordinary income
 
@@ -299,17 +317,17 @@ The statutory bracket rate misses the torpedo, NIIT, and the senior-bonus phaseo
 
 Standard Part B premium is $202.90/mo. The Part B piece dominates; Part D tops out near $91/mo. Tier `upTo` boundaries are inflation-indexed (`tier.upTo * factor`) even though the surcharge dollars are not.
 
-### Illinois state tax (`state.ts`)
+### State income tax (`state.ts`)
 
-`computeStateTax(input, state = "IL")` via `STATE_TAX["IL"]`. Illinois is a **flat 4.95%** (`rate: 0.0495`) with no brackets and no preferential capital-gains rate. The defining feature for this app: **Illinois exempts all retirement income**. Its `taxableBase` is *only* investment income:
+`computeStateTax(input, state)` runs the state's own `calc`, which works on a small sheet: start from federal AGI, subtract what the state doesn't tax, run brackets, apply credits. The same sheet produces the pop-up's math (`explain()`), so the steps and the tax can't disagree.
 
-```
-taxableBase = taxableInterest + ordinaryDividends + qualifiedDividends + longTermGains
-```
+**Illinois** is a flat 4.95% on wages, rent and investment income. IRA/401(k) withdrawals, RMDs, Roth conversions, pensions and Social Security are exempt, so a conversion costs only federal tax. The exemption is $2,925 a person (indexed) plus $1,000 at 65, and ends above $500,000 of AGI (joint) or $250,000 (single). `"none"` leaves state tax out.
 
-So pre-tax IRA/401(k) withdrawals, **RMDs, Roth conversions**, pensions, and Social Security add **$0** of Illinois tax. This is why the finite-difference `effectiveMarginalRate` on a conversion has a ~0 state component — correct, because a conversion is state-tax-free in Illinois.
+The other states are modeled but not offered. **Probe:** `scripts/_audit_states.mts` compares 16 households in every state and DC with PolicyEngine's published results (`scripts/state-tax-cases.json`); differences with a known reason are listed in the script.
 
-**Exemptions** (subtracted before the rate): a personal exemption `IL_PERSONAL_EXEMPTION = 2,925` per person (2026, cost-of-living indexed), plus `IL_SENIOR_EXEMPTION = 1,000` per person 65+ (fixed, not indexed). The personal exemption phases to **$0** entirely once AGI exceeds the statutory limit — `500,000 MFJ` / `250,000 single`. The `"none"` state config zeroes everything for users outside Illinois.
+### Estate tax (`estate.ts`)
+
+Illinois taxes estates over $4 million (not indexed), worked out through the federal credit table it's tied to; federal tax starts at $15 million a person (indexed). Both come off "left for your family". A couple is not assumed to have done trust planning for the state amount.
 
 ### Inflation indexing
 
@@ -350,6 +368,22 @@ Each iteration executes in a deliberate, fixed order. The ordering is load-beari
 12. **Record the row and check for shortfall.** `endTotal` is summed, the `ProjectionRow` is pushed, and `depleted` flips true on the first year with `plan.shortfall > 1`.
 13. **Advance spending, COLA, and the price level for next year.** Using this year's realized return/inflation (`yearReturn`, `yearInfl`): spending grows per the spending strategy (below), both spouses' Social Security gets the inflation COLA, and `priceLevel *= 1 + yearInfl` advances the index to next year's start.
 
+### Rules that apply to some households
+
+- **Spousal benefit** (`spousalTopUp`, `fullBenefit`, `ssPlanFor` in `lib/socialSecurity.ts`). The lower earner is topped up to half of the other's full-retirement amount, once both have claimed, cut 25/36 of 1% a month for the first 36 months before full retirement age and 5/12 of 1% beyond. It stops at the first death. Every place that shows a benefit uses `fullBenefit`/`ssPlanFor`, not `adjustedAnnualBenefit`.
+- **Survivor's check** (`survivorBase`). The deceased's check; their full amount if they died before claiming (plus delayed credits already earned); or, if they claimed early, the full amount capped at the larger of their check and 82.5% of it.
+- **Joint-life RMD table** (`lib/tax/jointLife.ts`). Used when the spouse is more than 10 years younger and `spouseOnlyBeneficiary` is true. Unanswered means the standard table.
+- **Before 59½** (`lib/earlyWithdrawal.ts`). 10% on pre-tax withdrawals (not conversions), except a government 457(b) or an account marked `noEarlyPenalty`; Roth comes out as contributions, then conversions (10% under five years), then growth (taxed, plus 10%). The penalty is in `tax.federalTax` and `tax.totalTax`; its parts are in `YearPlan.early`. The withdrawal order uses penalty-free money first.
+- **Payroll tax** (`lib/tax/payroll.ts`). The Social Security wage base, both halves on 92.35% for self-employment with half deducted, and the 0.9% extra Medicare tax.
+- **Pension after a death.** `pensionSurvivorShare` applies to the pension and annuities; unanswered means all of it continues.
+- The questions live in `components/PlanQuestions.tsx` and appear only when the answer would change something. **Probe:** `scripts/_audit_rules.mts`.
+- **Home and care** (`lib/home.ts`, `lib/health.ts`). The home grows with inflation, counts in the estate, and can be sold in a chosen year. Care costs and marketplace premiums join that year's spending; care above 7.5% of AGI is deducted, and the insurance credit ends at 400% of the poverty line.
+- **IRA details.** After-tax money comes out pro rata; a SIMPLE IRA's penalty is 25% in its first two years; a new Roth's growth is taxed until five years have passed.
+- **Former or late spouse's record** (`formerBenefit`) for a single person.
+- **Law tests** (`settings.law`): shown on Forecast → What if?, and applied to the plan only if the user says so, with a banner on every page while on. **Probe:** `scripts/_audit_new_rules.mts`.
+- **Conversion window.** Until the user picks a plan, conversions are assumed to run through 75, or ten more years for anyone 70 or over (`withWindow` in `lib/defaults.ts`).
+- **Not modeled:** itemized deductions other than medical costs, property-tax credits, Medicaid, trusts and gifts, and laws not yet passed.
+
 ### RMDs
 
 RMDs are computed in `computeRmd(household, year)` (optimizer.ts) and surfaced as `plan.rmd` / the `ProjectionRow.rmd` field. They apply to **pre-tax accounts only** (Roth has no lifetime RMD for the owner) and are computed **per owner**:
@@ -376,7 +410,7 @@ When `assumptions.survivor = { firstDeathAge, spendingFactor }` is set and the h
 
 The transition is applied **once**, the first year `year >= firstDeathYear`:
 
-- The survivor keeps the **larger** of the two Social Security checks (`keptBenefit = max(self, spouse)` via `adjustedAnnualBenefit`), assigned with a neutral FRA claim age; the deceased's benefit goes to 0.
+- The survivor keeps the **larger** of their own check and the survivor's check (`survivorBase`), assigned with a neutral FRA claim age; the deceased's benefit goes to 0.
 - The survivor **inherits the pre-tax** (spousal rollover): every account owned by `olderWho` is reassigned to `survivorWho`, so RMDs thereafter run on the **survivor's** age and start age.
 - Spending drops to `annualSpending *= spendingFactor`, and the guardrail reference spend `refSpend` is recentered to the same lower base.
 
@@ -452,7 +486,7 @@ After spending is funded (and only if there's no shortfall), the conversion over
 
 > **Real fix worth noting.** `arbitrageCeiling` previously matched the future rate to a bracket by *equality* (`b.rate === futureEffRate`). Because `futureRate` is an effective rate, it almost never equals a statutory rate, so the lookup returned `Infinity` for nearly every household — silently disabling the ceiling. The current code iterates brackets and returns the floor of the first bracket whose statutory rate meets or exceeds the future rate, with `-1e-9` slack.
 
-`ordinaryBracketCeiling` and `arbitrageCeiling` return **nominal 2026** values; `planYear` scales them by `inflationFactor`. Conversion tax is the incremental `totalTax` over the no-conversion `finalEval` and (in IL) is federal-only since Illinois exempts conversions. IRMAA and NIIT notes reflect the conversion income.
+`ordinaryBracketCeiling` and `arbitrageCeiling` return **nominal 2026** values; `planYear` scales them by `inflationFactor`. Conversion tax is the incremental `totalTax` over the no-conversion `finalEval` and is federal-only in Illinois, which exempts conversions. IRMAA and NIIT notes reflect the conversion income.
 
 ### `recommendPlan` — grid search & ranking
 
@@ -629,11 +663,11 @@ Two cross-cutting behaviors apply to every step and are covered once here rather
 
 **`accounts` — portfolio by tax bucket.** Shows the total across all accounts (animated) and `AccountOverview`, which lays the holdings out *by tax treatment*. In `demo` mode it banners the sample `{moneyCompact(total)}` household and offers "🎲 New example"; in `own` mode it offers "Edit my accounts." If `needsOwnSetup`, this step instead shows an "Add my accounts" call to action linking to `/accounts` and the rest of the flow's body is suppressed.
 
-**`aboutyou` — birth year(s) + planned retirement year.** A plain-English identity step. Each person (you, plus an *optional* spouse/partner) gets a birth-year input, with the derived current age shown alongside; a toggle adds or drops the spouse by flipping `spouse.birthYear` to/from the `<= 1900` "no spouse" sentinel the rest of the app keys off (so a single household files single everywhere). A **planned-retirement-year** field (free entry plus quick-pick buttons at *now*, age 65/67/70, clamped to a sane window) writes `household.retirementYear`, showing how many years away it is and your age that year. These are all *exploratory* fields (`EXPLORATORY_KEYS` in `HouseholdProvider`), so editing them on the example layers onto the demo in place instead of forking into "your own numbers." `retirementYear` is captured to frame the plan; the year-by-year projection still begins at the present year (`startYear = new Date().getFullYear()` in `lib/projection.ts`) — wiring it through the engine is a planned follow-up.
+**`aboutyou` — birth years, retired or not, and state.** A plain-English identity step. Each person (you, plus an *optional* spouse/partner) gets a birth-year input, with the derived current age shown alongside; a toggle adds or drops the spouse by flipping `spouse.birthYear` to/from the `<= 1900` "no spouse" sentinel the rest of the app keys off (so a single household files single everywhere). "Are you retired?" asks for a year only when the answer is not yet, and writes `household.retirementYear`. These are all *exploratory* fields (`EXPLORATORY_KEYS` in `HouseholdProvider`), so editing them on the example layers onto the demo in place instead of forking into "your own numbers." `retirementYear` is captured to frame the plan; the year-by-year projection still begins at the present year (`startYear = new Date().getFullYear()` in `lib/projection.ts`) — wiring it through the engine is a planned follow-up.
 
 **`longevity` — plan-to age, optional sex, survivor model.** An optional per-person sex picker (Female/Male/Skip→blended) feeds ONLY the Gompertz longevity context on Forecast — never the tax math — and lives here so every input has a questionnaire home.  *(Skipped when `needsOwnSetup`.)* Picks `endAge` from {90, 95, 100, 105} (95 labeled "typical"). The horizon drives every downstream number. If there's a spouse, a `survivorModel` toggle (**on by default**) models the survivor filing as single (narrower brackets) and keeping the larger Social Security — the widow's penalty — with a `firstDeathAge` picker {80, 85, 88, 90, 92}.
 
-**`ssclaim` — claim age with the optimizer's suggestion.** *(Skipped when `needsOwnSetup`; only shown when `hasSS`, i.e. someone has a positive `socialSecurityAnnual`.)* A per-person `ClaimPicker` offers {62, FRA, 70} (FRA from `fullRetirementAge(birthYear)`), each button showing the `adjustedAnnualBenefit(...)` for that age. When `rec.claimAdvice.delayWho` exists, a Callout surfaces the optimizer's suggested pair (`adv.self / adv.spouse`); for `maxCapital` with `adv.lift > 1000` it quantifies the projected lifetime gain (`moneyCompact(adv.lift)` more than the current ages). It is explicitly framed as a suggestion — the user still sets what they prefer.
+**`ssclaim` — claim age with the optimizer's suggestion.** *(Skipped when `needsOwnSetup`; only shown when `hasSS`, i.e. someone has a positive `socialSecurityAnnual`.)* A per-person `ClaimPicker` offers every age from 62 to 70. Someone already collecting enters the check they get now and the age it started; it is turned back into the full-retirement benefit the engine uses. When `rec.claimAdvice.delayWho` exists, a Callout surfaces the optimizer's suggested pair (`adv.self / adv.spouse`); for `maxCapital` with `adv.lift > 1000` it quantifies the projected lifetime gain (`moneyCompact(adv.lift)` more than the current ages). It is explicitly framed as a suggestion — the user still sets what they prefer.
 
 **`otherincome` — pension + investment income.** The guided home for `pensionAnnual` and the four household investment-income fields (`brokerageDividendsAnnual` qualified, `ordinaryDividendsAnnual`, `taxableInterestAnnual`, `taxExemptInterestAnnual`), with 1099-oriented helper copy. When per-holding dividend data exists (`dividendBreakdown(...).hasData`), the dividend figures are computed from holdings and shown read-only with a link to /accounts. In demo mode the fields are read-only (the example's numbers). A desktop-only explainer covers why each type is asked separately (preferential vs ordinary rates; muni's IRMAA/SS-taxability role; Illinois' retirement-income exemption).
 
@@ -644,6 +678,8 @@ Two cross-cutting behaviors apply to every step and are covered once here rather
 **Most-money comparison (inside `goal`'s Advanced expander).** *(Only when `settings.goal === "maxCapital" && finalists.length >= 2`.)* Runs the top finalists through the *same* hundreds of simulated markets and ranks them by the chosen `mostMoneyMetric`: `winRate` ("Wins most often" — default, the planner's "most likely to leave you the most"), `median` ("Highest typical" — steadiest), or `mean` ("Highest average" — chases upside). The top-ranked plan becomes the active plan immediately (changing the metric writes `mostMoneyMetric` with `planCustomized: false` so it re-picks and auto-applies). While the worker runs (`!mmFresh`) it shows a "Running your plans through the markets…" placeholder; once fresh it renders each finalist with Wins% / Typical / Average and a "Recommended" pill on the winner.
 
 **`spend` — spending + inflation-growth toggle + tax/IRMAA preview.** The core spending screen. A slider over a `sweep` exposes a comfortable ceiling (green), a sustainable max (amber), and a recommended ~4%-pace "quick amount"; a marker rail places those ceilings and every IRMAA cliff (`impact.irmaaCliffs`, red) at the spend level where each bites. The headline readout shows annual after-tax spend; a live tax/IRMAA preview card (fed by the live slider MAGI, not the committed plan) shows the resulting marginal rate, Medicare (IRMAA) tier, and ending-savings value, including whether the IRMAA tier is `irmaaPinned` by other income. A **`spendingStrategy` toggle** chooses "Grow with inflation" (`constant` — the default, keeps real spending steady, showing the grown value at `endAge`) vs. "Stay flat" (`flatNominal`).
+
+**`homehealth` — home, insurance before 65, long-term care.** Each part is a yes/no first; unanswered parts are counted as nothing and listed as open decisions.
 
 **`markets` — return + inflation assumptions.** Sets the *middle* of every projection (the forecast then stress-tests hundreds of paths around it). Return after fees from {4% Cautious, 5% Moderate, 6% Optimistic}; inflation from {2%, 2.5%, 3%, 3.5%}.
 
@@ -681,6 +717,18 @@ The Plan tab answers in a fixed order, so a customer reads "what to do" before a
 6. **The details** — collapsed: monthly pace & paying the tax (`PaceCard`), where the money comes from, the next few years (`LookingAhead`), the conversion plan (`RolloverPlanCard`), Social Security by claim age (`SsTiming`), the strategy under the hood, more ways to save, and the full tax math (now on mobile too).
 
 **Since your last visit.** `SinceLastVisit` sits at the top of the Plan tab. It stores a snapshot of the plan's key figures in localStorage `rto-last-visit-<mode>` and shows what changed, but only when the last visit was at least 3 days ago and something meaningful moved. Tapping "Got it" replaces the baseline with the current snapshot.
+
+### Every number opens its math (`components/MathPopup.tsx`)
+
+Any underlined figure, and every "See the full math" button, opens a pop-up that builds the number up line by line. For a couple it has a **Together / each spouse** switch, and it lists the accounts involved.
+
+- **Where the figures come from.** `lib/yearDetail.ts` records, during the projection itself, what each account did each year (opening balance, divisor, RMD, withdrawal, conversion, growth, ending balance). `lib/breakdown.ts` turns that record into tables: `yearBreakdown` (one year, by topic), `lifeBreakdown` (whole plan), `accountSchedule` (rollovers or RMDs for each account, every year), `compareBreakdown` (plans side by side), `savingsBreakdown`, `oddsBreakdown`. Nothing is re-derived for display.
+- **Using it.** Wrap a view in `<MathScope household projection>` and a figure in `<M b={() => …}>`; `<MathBar>` is the row of buttons. When you add a number to a view, wrap it.
+- **RMDs by account.** Each account's RMD is its own prior Dec 31 balance ÷ its owner's divisor. Spouses are never combined. One person's IRAs can be added up and taken from any of them, likewise their 403(b)s; each 401(k), 457(b) or TSP pays its own (`rmdPool`).
+- **The year table** has the same switch, and a "Which accounts" group with each account's rollover and RMD. Amounts are edited under Together. An account inherited after a death is headed "Inherited from …".
+- **Quick guide** (`components/WhatsNew.tsx`). Opens once after the launch splash: where each tab is, then what's new. Change `GUIDE_VERSION` to open it once more for everyone. The sidebar and the Learn tab reopen it. `components/useModal.ts` holds the focus and Escape handling it shares with the math pop-up.
+- **Side by side** (`components/SideBySide.tsx`, on Compare). Any two of: your plan, your plan without hand-set years, the recommendation, the other options, and other saved plans. It says the difference in a sentence, then shows tax, Medicare, conversions, RMDs and what's left, and any of six figures at each age (RMDs and conversions per spouse).
+- **Probe:** `scripts/_audit_breakdowns.mts` checks that every breakdown's lines add up, that accounts add up to people and people to the household, and that the to-do list, schedules and side-by-side tables match the forecast.
 
 ### The quarterly client report (`/report`)
 

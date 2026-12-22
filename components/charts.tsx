@@ -8,6 +8,8 @@
 
 import { useEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
 import { money, moneyCompact } from "@/lib/format";
+import { M } from "@/components/MathPopup";
+import type { Breakdown } from "@/lib/breakdown";
 
 export interface Segment {
   label: string;
@@ -98,6 +100,23 @@ export function Legend({ segments, total }: { segments: Segment[]; total?: numbe
   );
 }
 
+/** The chart's real width in pixels, so its text stays the same size on a wide
+ *  screen instead of being stretched with the drawing. */
+export function useChartWidth(fallback: number) {
+  const ref = useRef<HTMLDivElement>(null);
+  const [width, setWidth] = useState(fallback);
+  useEffect(() => {
+    const el = ref.current;
+    if (!el) return;
+    const read = () => { if (el.clientWidth > 0) setWidth(el.clientWidth); };
+    read();
+    const o = new ResizeObserver(read);
+    o.observe(el);
+    return () => o.disconnect();
+  }, []);
+  return [ref, width] as const;
+}
+
 /** Count-up animated number. Pass a formatter. */
 export function AnimatedNumber({
   value,
@@ -154,13 +173,13 @@ export function StackedArea({
   height?: number;
   yLabel?: (n: number) => string;
 }) {
+  const [box, width] = useChartWidth(340);
   const [shown, setShown] = useState(false);
   useEffect(() => {
     const t = requestAnimationFrame(() => setShown(true));
     return () => cancelAnimationFrame(t);
   }, []);
 
-  const width = 340;
   const padL = 6;
   const padR = 6;
   const padB = 18;
@@ -182,6 +201,7 @@ export function StackedArea({
   }
 
   return (
+    <div ref={box}>
     <svg viewBox={`0 0 ${width} ${height}`} className="w-full" style={{ opacity: shown ? 1 : 0, transition: "opacity 500ms ease" }}>
       {series.map((ser, si) => {
         const top = cumulative[si];
@@ -189,20 +209,21 @@ export function StackedArea({
         const topPts = top.map((v, i) => `${xAt(i)},${yAt(v)}`).join(" L ");
         const botPts = bottom.map((v, i) => `${xAt(i)},${yAt(v)}`).reverse().join(" L ");
         const d = `M ${topPts} L ${botPts} Z`;
-        return <path key={ser.key} d={d} fill={ser.color} fillOpacity={0.85} style={{ transition: "all 700ms ease" }} />;
+        return <path key={ser.key} d={d} fill={ser.color} fillOpacity={0.85} />;
       })}
       {yLabel && (
-        <text x={padL} y={12} fontSize="9" fill="var(--color-foreground)" opacity="0.4">
+        <text x={padL} y={12} fontSize="11" fill="var(--color-foreground)" opacity="0.65">
           {yLabel(maxY)}
         </text>
       )}
-      <text x={padL} y={height - 4} fontSize="9" fill="var(--color-foreground)" opacity="0.45">
+      <text x={padL} y={height - 4} fontSize="11" fill="var(--color-foreground)" opacity="0.65">
         {rows[0].x}
       </text>
-      <text x={width - padR} y={height - 4} fontSize="9" fill="var(--color-foreground)" opacity="0.45" textAnchor="end">
+      <text x={width - padR} y={height - 4} fontSize="11" fill="var(--color-foreground)" opacity="0.65" textAnchor="end">
         {rows[n - 1].x}
       </text>
     </svg>
+    </div>
   );
 }
 
@@ -226,17 +247,17 @@ export function FanChart({
   /** Age at the FIRST band year — when given, the x-axis shows age under the year. */
   startAge?: number;
 }) {
+  const [box, width] = useChartWidth(360);
   const [shown, setShown] = useState(false);
   const [hoverI, setHoverI] = useState<number | null>(null);
   useEffect(() => {
     const t = requestAnimationFrame(() => setShown(true));
     return () => cancelAnimationFrame(t);
   }, []);
-  const width = 360;
-  const padL = 40;
+  const padL = 46;
   const padR = 10;
   const padT = 10;
-  const padB = startAge != null ? 32 : 22;
+  const padB = startAge != null ? 34 : 22;
   const n = band.length;
   if (n === 0) return null;
   const rawMax = Math.max(1, ...band.map((b) => b.p90));
@@ -280,7 +301,7 @@ export function FanChart({
   const hoverNearRight = hoverLeftPct > 62;
 
   return (
-    <div className="relative">
+    <div ref={box} className="relative">
       <svg
         viewBox={`0 0 ${width} ${height}`}
         className="w-full touch-none"
@@ -293,7 +314,7 @@ export function FanChart({
         {gridVals.map((v, k) => (
           <g key={k}>
             <line x1={padL} y1={yAt(v)} x2={width - padR} y2={yAt(v)} stroke="var(--color-foreground)" strokeOpacity={k === 0 ? 0.18 : 0.08} strokeWidth="1" />
-            <text x={padL - 4} y={yAt(v) + 3} fontSize="8.5" textAnchor="end" fill="var(--color-foreground)" opacity="0.45">
+            <text x={padL - 4} y={yAt(v) + 3} fontSize="11" textAnchor="end" fill="var(--color-foreground)" opacity="0.65">
               {fmt(v)}
             </text>
           </g>
@@ -311,11 +332,11 @@ export function FanChart({
           return (
             <g key={i}>
               <line x1={xAt(i)} y1={height - padB} x2={xAt(i)} y2={height - padB + 3} stroke="var(--color-foreground)" strokeOpacity={0.3} strokeWidth="1" />
-              <text x={tx} y={height - padB + 12} fontSize="8.5" textAnchor={anchor} fill="var(--color-foreground)" opacity="0.5">
+              <text x={tx} y={height - padB + 13} fontSize="11" textAnchor={anchor} fill="var(--color-foreground)" opacity="0.65">
                 {band[i].year}
               </text>
               {startAge != null && (
-                <text x={tx} y={height - padB + 22} fontSize="8" textAnchor={anchor} fill="var(--color-foreground)" opacity="0.38">
+                <text x={tx} y={height - padB + 26} fontSize="10.5" textAnchor={anchor} fill="var(--color-foreground)" opacity="0.65">
                   age {ageAt(i)}
                 </text>
               )}
@@ -399,9 +420,12 @@ export function Bars({
 export function CompareBars({
   items,
   format = (n) => money(n),
+  math,
 }: {
   items: { label: string; value: number; color: string }[];
   format?: (n: number) => string;
+  /** The breakdown the amounts open. */
+  math?: () => Breakdown;
 }) {
   const [shown, setShown] = useState(false);
   useEffect(() => {
@@ -415,7 +439,7 @@ export function CompareBars({
         <div key={i}>
           <div className="mb-1 flex items-center justify-between text-[13px]">
             <span className="font-medium">{it.label}</span>
-            <span className="tabular font-semibold">{format(it.value)}</span>
+            <span className="tabular font-semibold">{math ? <M b={math}>{format(it.value)}</M> : format(it.value)}</span>
           </div>
           <div className="h-3 w-full overflow-hidden rounded-full bg-foreground/5">
             <div
@@ -446,13 +470,13 @@ export function PriceLine({
   color?: string;
   format?: (n: number) => string;
 }) {
+  const [box, width] = useChartWidth(340);
   const [shown, setShown] = useState(false);
   useEffect(() => {
     const t = requestAnimationFrame(() => setShown(true));
     return () => cancelAnimationFrame(t);
   }, []);
 
-  const width = 340;
   const padL = 4;
   const padR = 4;
   const padT = 8;
@@ -475,6 +499,7 @@ export function PriceLine({
   const gradId = "pl-grad";
 
   return (
+    <div ref={box}>
     <svg viewBox={`0 0 ${width} ${height}`} className="w-full" style={{ opacity: shown ? 1 : 0, transition: "opacity 500ms ease" }}>
       <defs>
         <linearGradient id={gradId} x1="0" y1="0" x2="0" y2="1">
@@ -486,15 +511,16 @@ export function PriceLine({
       <path d={linePath} fill="none" stroke={stroke} strokeWidth="2" strokeLinejoin="round" strokeLinecap="round" />
       {/* "today" marker */}
       <circle cx={xAt(n - 1)} cy={yAt(values[n - 1])} r="3.5" fill={stroke} />
-      <text x={width - padR} y={12} fontSize="9" fill={stroke} textAnchor="end" opacity={up ? 0.9 : 0.5}>
+      <text x={width - padR} y={12} fontSize="11" fill={stroke} textAnchor="end" opacity={up ? 0.9 : 0.5}>
         today
       </text>
-      <text x={padL} y={height - 5} fontSize="9" fill="var(--color-foreground)" opacity="0.45">
+      <text x={padL} y={height - 5} fontSize="11" fill="var(--color-foreground)" opacity="0.65">
         {points[0].date}
       </text>
-      <text x={width - padR} y={height - 5} fontSize="9" fill="var(--color-foreground)" opacity="0.45" textAnchor="end">
+      <text x={width - padR} y={height - 5} fontSize="11" fill="var(--color-foreground)" opacity="0.65" textAnchor="end">
         {format(maxV)} high
       </text>
     </svg>
+    </div>
   );
 }

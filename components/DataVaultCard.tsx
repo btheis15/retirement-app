@@ -21,6 +21,8 @@ interface Payload {
   v: 1;
   household: Household;
   settings: Partial<PlannerSettings>;
+  /** The plan's name (absent in older files). */
+  name?: string;
 }
 
 function downloadFile(name: string, text: string) {
@@ -38,8 +40,9 @@ function downloadFile(name: string, text: string) {
 const INPUT = "w-full rounded-xl border border-border bg-background/60 px-3 py-2 text-base text-foreground outline-none focus:border-primary";
 
 export function DataVaultCard() {
-  const { household, settings } = useStore();
+  const { household, settings, mode: planMode, planName } = useStore();
   const loadOwn = useStore().loadOwn;
+  const fileName = planName.replace(/[^\p{L}\p{N}]+/gu, "-").replace(/^-|-$/g, "").toLowerCase() || "retirement-plan";
 
   const [mode, setMode] = useState<"idle" | "export" | "import">("idle");
   const [pass, setPass] = useState("");
@@ -67,10 +70,10 @@ export function DataVaultCard() {
     }
     setBusy(true);
     try {
-      const payload: Payload = { app: "retirement-tax-optimizer", v: 1, household, settings };
+      const payload: Payload = { app: "retirement-tax-optimizer", v: 1, household, settings, name: planMode === "demo" ? undefined : planName };
       const { envelope } = await encryptObject(payload, pass, hint.trim() || undefined);
       const stamp = new Date().toISOString().slice(0, 10);
-      downloadFile(`retirement-plan-${stamp}.retire`, JSON.stringify(envelope, null, 2));
+      downloadFile(`${fileName}-${stamp}.retire`, JSON.stringify(envelope, null, 2));
       setSessionPass({ pass, hint: hint.trim() });
       setMsg({ kind: "ok", text: "Saved. Keep this file somewhere safe (Files, iCloud Drive, your Mac)." });
       reset();
@@ -91,8 +94,8 @@ export function DataVaultCard() {
         setPass("");
       } else if (parsed?.app === "retirement-tax-optimizer" && parsed.household) {
         // Unencrypted payload (allowed, but uncommon).
-        loadOwn(parsed.household as Household, parsed.settings);
-        setMsg({ kind: "ok", text: "Loaded your data." });
+        loadOwn(parsed.household as Household, parsed.settings, parsed.name);
+        setMsg({ kind: "ok", text: "Loaded your plan. It's on screen now." });
         reset();
       } else {
         setMsg({ kind: "err", text: "That doesn't look like a Retirement Plan file." });
@@ -108,7 +111,7 @@ export function DataVaultCard() {
     try {
       const { data } = await decryptObject<Payload>(pendingEnvelope, pass);
       if (!data?.household) throw new Error("File is missing your plan data.");
-      loadOwn(data.household, data.settings);
+      loadOwn(data.household, data.settings, data.name);
       setSessionPass({ pass, hint: pendingEnvelope.hint ?? "" });
       setMsg({ kind: "ok", text: "Unlocked and loaded. Make changes anytime — then “Save my changes” to update your file." });
       reset();
@@ -126,10 +129,10 @@ export function DataVaultCard() {
     setBusy(true);
     setMsg(null);
     try {
-      const payload: Payload = { app: "retirement-tax-optimizer", v: 1, household, settings };
+      const payload: Payload = { app: "retirement-tax-optimizer", v: 1, household, settings, name: planMode === "demo" ? undefined : planName };
       const { envelope } = await encryptObject(payload, sessionPass.pass, sessionPass.hint || undefined);
       const stamp = new Date().toISOString().slice(0, 10);
-      downloadFile(`retirement-plan-${stamp}.retire`, JSON.stringify(envelope, null, 2));
+      downloadFile(`${fileName}-${stamp}.retire`, JSON.stringify(envelope, null, 2));
       setMsg({ kind: "ok", text: "Saved an updated encrypted copy (same passphrase). Replace your old file with it." });
     } catch (e) {
       setMsg({ kind: "err", text: e instanceof Error ? e.message : "Couldn't save your changes." });
@@ -141,8 +144,10 @@ export function DataVaultCard() {
     <>
       <SectionTitle>Your data &amp; privacy</SectionTitle>
       <Explainer>
-        Everything you enter lives only on this device — never uploaded, and I can&apos;t see it. Save an
-        encrypted backup file you control (to move between devices or keep safe), or load one.
+        Everything you enter lives only on this device — never uploaded, so nobody else can see it. Save an
+        encrypted backup file you control (to move between devices or keep safe), or load one. A file holds the one plan on
+        screen (<strong>{planName}</strong>), so save each plan you want to keep. A loaded file never replaces a plan that
+        already has accounts.
       </Explainer>
       <Card>
         {mode === "idle" && (
@@ -197,7 +202,7 @@ export function DataVaultCard() {
         {mode === "export" && (
           <div className="space-y-2">
             <p className="text-[13px] text-foreground/75">
-              Choose a passphrase to lock the file. <strong>Write it down</strong> — there&apos;s no way to
+              Choose a passphrase to lock the file. <strong>Write it down</strong>{" "}— there&apos;s no way to
               recover the file without it.
             </p>
             <input className={INPUT} type="password" placeholder="Passphrase" value={pass} onChange={(e) => setPass(e.target.value)} autoFocus />

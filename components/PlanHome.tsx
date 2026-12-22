@@ -20,15 +20,18 @@ import { ReactNode, useState } from "react";
 import Link from "next/link";
 import { Pill } from "@/components/ui";
 import { Term } from "@/components/Term";
+import { AccountAmounts, M, SeeMath } from "@/components/MathPopup";
+import { oddsBreakdown, YearTopic } from "@/lib/breakdown";
 import { ChecklistItem } from "@/lib/checklist";
 import { YearPace } from "@/lib/pace";
 import { MonteCarloResult } from "@/lib/monteCarlo";
 import { Household, otherIncomeForYear, wageForYear } from "@/lib/accounts";
 import { PlannerSettings } from "@/lib/defaults";
+import { STATE_TAX } from "@/lib/tax/state";
 import { GOAL_META } from "@/lib/goals";
 import { rmdStartAge } from "@/lib/tax/constants";
 import { Quarter, ReviewSnapshot } from "@/lib/quarterly";
-import { adjustedAnnualBenefit } from "@/lib/socialSecurity";
+import { ssPlanFor } from "@/lib/socialSecurity";
 import { money, moneyCompact, oddsText } from "@/lib/format";
 
 /** Same deep-link shape as GuidedPlan's adjustHref (kept local so this module
@@ -63,14 +66,14 @@ export function PlanHero({
     pct == null
       ? { dot: "bg-white/50", text: "Checking how your plan holds up across hundreds of markets…" }
       : pct >= 0.85
-        ? { dot: "bg-[#7ee2a8]", text: `On track — your money lasts to ${endAge} in ${oddsText(pct, confidence?.runs)}` }
+        ? { dot: "bg-[#7ee2a8]", text: `On track — your money lasts to ${endAge} in` }
         : pct >= 0.7
-          ? { dot: "bg-[#f4c870]", text: `Solid, worth watching — lasts to ${endAge} in ${oddsText(pct, confidence?.runs)}` }
-          : { dot: "bg-[#f59d8a]", text: `Needs a look — lasts to ${endAge} in only ${oddsText(pct, confidence?.runs)}` };
-  const stats: { label: string; value: string }[] = [
-    { label: "Withdraw", value: totalDraw > 0.5 ? moneyCompact(totalDraw) : "$0" },
-    { label: "Set aside for tax", value: moneyCompact(yearTax) },
-    conversion > 0.5 ? { label: "Move to Roth", value: moneyCompact(conversion) } : { label: "Plan runs to", value: `age ${endAge}` },
+          ? { dot: "bg-[#f4c870]", text: `Solid, worth watching — lasts to ${endAge} in` }
+          : { dot: "bg-[#f59d8a]", text: `Needs a look — lasts to ${endAge} in only` };
+  const stats: { label: string; value: string; t?: YearTopic }[] = [
+    { label: "Withdraw", value: totalDraw > 0.5 ? moneyCompact(totalDraw) : "$0", t: "withdrawals" },
+    { label: "Set aside for tax", value: moneyCompact(yearTax), t: "tax" },
+    conversion > 0.5 ? { label: "Move to Roth", value: moneyCompact(conversion), t: "conversion" } : { label: "Plan runs to", value: `age ${endAge}` },
   ];
   return (
     <section
@@ -93,15 +96,15 @@ export function PlanHero({
         </div>
         <div className="mt-3 text-[14px] text-white/75">You can spend</div>
         <div className="tabular text-[40px] font-bold leading-none tracking-tight">
-          {money(Math.round(spending / 12))}
+          <M t="spending">{money(Math.round(spending / 12))}</M>
           <span className="ml-1 text-lg font-semibold text-white/70">/mo</span>
         </div>
-        <div className="mt-1 text-[13px] text-white/60">{money(spending)} this year, after tax</div>
+        <div className="mt-1 text-[13px] text-white/60"><M t="spending">{money(spending)}</M> this year, after tax</div>
 
         <div className="mt-4 grid grid-cols-3 divide-x divide-white/15 rounded-2xl bg-white/[0.08] py-2.5 ring-1 ring-white/10">
           {stats.map((s) => (
             <div key={s.label} className="px-2 text-center">
-              <div className="tabular text-[17px] font-bold">{s.value}</div>
+              <div className="tabular text-[17px] font-bold">{s.t ? <M t={s.t}>{s.value}</M> : s.value}</div>
               <div className="text-[11px] leading-tight text-white/60">{s.label}</div>
             </div>
           ))}
@@ -111,6 +114,12 @@ export function PlanHero({
           <span className={`mt-1.5 h-2 w-2 shrink-0 rounded-full ${verdict.dot}`} />
           <span>
             {verdict.text}
+            {pct != null && (
+              <>
+                {" "}
+                <M b={() => oddsBreakdown({ frac: pct, runs: confidence?.runs ?? 1000, endAge, spending })}>{oddsText(pct, confidence?.runs)}</M>
+              </>
+            )}
             {pct != null && pct < 0.85 && (
               <>
                 {" "}
@@ -138,6 +147,11 @@ const TODO_ICON: Record<ChecklistItem["kind"], string> = {
   convert: "🔁",
   tax: "🧾",
   irmaa: "🏥",
+};
+
+/** The pop-up behind each kind of item. */
+const MATH_OF: Partial<Record<ChecklistItem["kind"], YearTopic>> = {
+  rmd: "rmd", withdraw: "withdrawals", sell: "withdrawals", roth: "withdrawals", convert: "conversion", tax: "tax", irmaa: "medicare",
 };
 
 /** Which "Mark done" record a checklist item maps to (null = informational). */
@@ -274,6 +288,7 @@ function TodoItem({
               </Pill>
             </div>
           )}
+          {(item.accounts?.length ?? 0) > 0 && <AccountAmounts rows={item.accounts!} />}
           {item.detail && (!long || open) && (
             <p className="mt-1.5 text-[13px] leading-relaxed text-foreground/65">{item.detail}</p>
           )}
@@ -283,6 +298,7 @@ function TodoItem({
                 {open ? "Hide details" : "How to do it ›"}
               </button>
             )}
+            {MATH_OF[item.kind] && <SeeMath t={MATH_OF[item.kind]} who={item.who} />}
             {done ? (
               <span className="text-[12px] font-medium text-gain">
                 ✓ Done {new Date(done.at).toLocaleDateString(undefined, { month: "short", day: "numeric" })} — {money(done.amount)} recorded
@@ -338,9 +354,12 @@ export function buildTimeline(
     // The single-household default label is literally "You" — conjugate for it.
     const isYou = name === "You";
     const poss = isYou ? "Your" : `${name}'s`;
-    const ssYear = p.birthYear + p.ssClaimAge;
-    if (p.socialSecurityAnnual > 0 && ssYear > year) {
-      const yr = adjustedAnnualBenefit(p.socialSecurityAnnual, p.birthYear, p.ssClaimAge);
+    const ss = ssPlanFor(household, who);
+    const ssYear = ss.startYear;
+    if (ss.spousalLater && ss.spousalLater > year)
+      life.push({ y: ss.spousalLater, when: String(ss.spousalLater), title: `${poss} spousal benefit starts`, sub: `about ${money(Math.round(ss.spousal / 12))}/mo more, on the other spouse's record`, tone: "life" });
+    if (ss.any && ssYear > year) {
+      const yr = ss.spousalLater ? ss.own : ss.total;
       life.push({ y: ssYear, when: String(ssYear), title: `${name} ${isYou ? "start" : "starts"} Social Security`, sub: `about ${money(Math.round(yr / 12))}/mo — withdrawals shrink`, tone: "life" });
     }
     const medYear = p.birthYear + 65;
@@ -446,6 +465,7 @@ export function buildAnswers(household: Household, settings: PlannerSettings, ye
   const total = household.accounts.reduce((s, a) => s + a.balance, 0);
   const rows: AnswerRow[] = [
     { label: "Household", value: `${people} · born ${household.self.birthYear}${hasSpouse ? ` / ${household.spouse.birthYear}` : ""}`, step: "aboutyou" },
+    { label: "State", value: household.state === "none" ? "state tax left out" : `${STATE_TAX[household.state ?? "IL"].name}${household.state ? "" : " (assumed)"}`, step: "aboutyou" },
     { label: "Savings", value: `${moneyCompact(total)} across ${household.accounts.length} account${household.accounts.length === 1 ? "" : "s"}`, step: "accounts" },
     {
       label: "Plan to age",
@@ -459,7 +479,7 @@ export function buildAnswers(household: Household, settings: PlannerSettings, ye
   rows.push({
     label: "Social Security",
     value: hasSS
-      ? `claim at ${household.self.ssClaimAge}${hasSpouse && household.spouse.socialSecurityAnnual > 0 ? ` / ${household.spouse.ssClaimAge}` : ""}`
+      ? `${[household.self, ...(hasSpouse ? [household.spouse] : [])].every((p) => year >= p.birthYear + p.ssClaimAge) ? "started" : "claim"} at ${household.self.ssClaimAge}${hasSpouse && household.spouse.socialSecurityAnnual > 0 ? ` / ${household.spouse.ssClaimAge}` : ""}`
       : "none entered",
     step: "ssclaim",
   });
@@ -482,7 +502,15 @@ export function buildAnswers(household: Household, settings: PlannerSettings, ye
     step: "markets",
   });
   rows.push({ label: "Spending", value: `${moneyCompact(household.annualSpending)}/yr · ${growth}`, step: "spend" });
-  rows.push({ label: "Roth conversions", value: settings.useConversions ? "on" : "off", step: "rollconfirm" });
+  const care = household.self.care || (hasSpouse && household.spouse.care);
+  rows.push({
+    label: "Home and care",
+    value: `${household.home?.value ? `home ${moneyCompact(household.home.value)}${household.home.saleYear ? `, sold ${household.home.saleYear}` : ""}` : "no home counted"} · ${care ? "care planned" : "no care planned"}`,
+    step: "homehealth",
+  });
+  rows.push({ label: "Roth conversions", value: settings.useConversions ? `on, through age ${settings.convertUntilAge}` : "off", step: "rollconfirm" });
+  const pay = settings.taxPayment?.[String(year)];
+  rows.push({ label: "Paying the tax", value: pay === "withhold" ? "withheld" : pay === "estimates" ? "quarterly payments" : "not chosen yet", step: "taxpay" });
   return rows;
 }
 

@@ -14,6 +14,7 @@
  * Pure and date-injected. ⚠️ Educational estimates only — not tax advice.
  */
 
+import { StateCode, STATE_TAX } from "./tax/state";
 import { money, moneyCompact } from "./format";
 
 export type QuarterNum = 1 | 2 | 3 | 4;
@@ -92,8 +93,8 @@ export interface AgendaContext {
   hasBrokerage: boolean;
   /** Has holdings currently below cost (loss-harvest candidates). */
   hasLosses: boolean;
-  /** Illinois resident (state estimated tax). */
-  isIL: boolean;
+  /** The state, when it has an income tax (state estimated tax). */
+  stateTax: StateCode | null;
 }
 
 /** IRS 1040-ES installment covering `year`'s income, by index 0–3. */
@@ -128,7 +129,7 @@ export function quarterAgenda(q: Quarter, ctx: AgendaContext): AgendaItem[] {
             (ctx.withholdPct != null
               ? `Skip this if you're having ${ctx.withholdPct}% withheld from your pre-tax withdrawals instead. Otherwise pay${amt} with IRS Form 1040-ES (IRS Direct Pay works).`
               : `Pay${amt} with IRS Form 1040-ES (IRS Direct Pay works).`) +
-            (ctx.isIL ? " Illinois expects its own installment (IL-1040-ES) if you'll owe the state more than $1,000." : ""),
+            (ctx.stateTax ? ` ${STATE_TAX[ctx.stateTax].name} may expect its own installment too${ctx.stateTax === "IL" ? " (IL-1040-ES, if you'll owe the state more than $1,000)" : ""}.` : ""),
         });
       }
     }

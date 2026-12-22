@@ -11,7 +11,6 @@
 import { useEffect, useRef, useState } from "react";
 import { money } from "@/lib/format";
 
-type Mode = "demo" | "own";
 interface Snap {
   date: string; // ISO
   balance: number;
@@ -21,13 +20,13 @@ interface Snap {
   spending: number;
 }
 
-const KEY = (mode: Mode) => `rto-last-visit-${mode}`;
+const KEY = (planKey: string) => `rto-last-visit-${planKey}`;
 const MIN_DAYS = 3;
 
-function load(mode: Mode): Snap | null {
+function load(planKey: string): Snap | null {
   try {
     if (typeof window === "undefined") return null;
-    const raw = window.localStorage.getItem(KEY(mode));
+    const raw = window.localStorage.getItem(KEY(planKey));
     if (!raw) return null;
     const s = JSON.parse(raw) as Snap;
     return s && typeof s.date === "string" && typeof s.balance === "number" ? s : null;
@@ -35,9 +34,9 @@ function load(mode: Mode): Snap | null {
     return null;
   }
 }
-function save(mode: Mode, s: Snap) {
+function save(planKey: string, s: Snap) {
   try {
-    window.localStorage.setItem(KEY(mode), JSON.stringify(s));
+    window.localStorage.setItem(KEY(planKey), JSON.stringify(s));
   } catch {
     /* storage unavailable — skip quietly */
   }
@@ -82,7 +81,7 @@ function buildLines(prev: Snap, cur: Snap): string[] {
 }
 
 export function SinceLastVisit({
-  mode,
+  planKey,
   ready,
   balance,
   withdrawal,
@@ -90,7 +89,7 @@ export function SinceLastVisit({
   successPct,
   spending,
 }: {
-  mode: Mode;
+  planKey: string;
   ready: boolean;
   balance: number;
   withdrawal: number;
@@ -106,9 +105,9 @@ export function SinceLastVisit({
     if (!ready || successPct == null || decided.current) return;
     decided.current = true;
     const cur: Snap = { date: new Date().toISOString(), balance, withdrawal, tax, successPct, spending };
-    const prev = load(mode);
+    const prev = load(planKey);
     if (!prev) {
-      save(mode, cur);
+      save(planKey, cur);
       return;
     }
     const days = (Date.now() - new Date(prev.date).getTime()) / 86_400_000;
@@ -116,12 +115,12 @@ export function SinceLastVisit({
     const lines = buildLines(prev, cur);
     if (lines.length) setCard({ prev, cur, lines });
     // No meaningful change: keep the baseline so slow drift adds up.
-  }, [ready, mode, balance, withdrawal, tax, successPct, spending]);
+  }, [ready, planKey, balance, withdrawal, tax, successPct, spending]);
 
   if (!card) return null;
   const dateLabel = new Date(card.prev.date).toLocaleDateString(undefined, { month: "short", day: "numeric" });
   const dismiss = () => {
-    save(mode, { ...card.cur, date: new Date().toISOString() });
+    save(planKey, { ...card.cur, date: new Date().toISOString() });
     setCard(null);
   };
 

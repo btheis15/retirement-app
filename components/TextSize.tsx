@@ -8,9 +8,11 @@ import { useEffect, useRef, useState } from "react";
 export const TEXT_SIZE_KEY = "rto-text-size";
 
 const CHOICES = [
+  { id: "smaller", label: "Smaller", scale: 0.92, sample: "text-[14px]" },
   { id: "standard", label: "Standard", scale: 1, sample: "text-[15px]" },
   { id: "larger", label: "Larger", scale: 1.12, sample: "text-[17px]" },
   { id: "largest", label: "Largest", scale: 1.25, sample: "text-[20px]" },
+  { id: "huge", label: "Extra large", scale: 1.4, sample: "text-[22px]" },
 ] as const;
 
 type SizeId = (typeof CHOICES)[number]["id"];
@@ -19,7 +21,9 @@ function apply(scale: number) {
   document.documentElement.style.zoom = scale === 1 ? "" : String(scale);
 }
 
-export function TextSize() {
+/** `sidebar` is the labeled button in the desktop sidebar; the default is the
+ *  floating "Aa" on phones. */
+export function TextSize({ sidebar = false }: { sidebar?: boolean }) {
   const [size, setSize] = useState<SizeId>("standard");
   const [open, setOpen] = useState(false);
   const wrap = useRef<HTMLDivElement>(null);
@@ -28,7 +32,8 @@ export function TextSize() {
   useEffect(() => {
     try {
       const saved = localStorage.getItem(TEXT_SIZE_KEY);
-      if (saved === "larger" || saved === "largest") setSize(saved);
+      const hit = CHOICES.find((c) => c.id === saved);
+      if (hit) setSize(hit.id);
     } catch {
       /* storage unavailable — stay at Standard */
     }
@@ -66,8 +71,8 @@ export function TextSize() {
   return (
     <div
       ref={wrap}
-      className="print:hidden fixed right-3 z-50"
-      style={{ top: "calc(0.5rem + env(safe-area-inset-top))" }}
+      className={sidebar ? "relative" : "print:hidden fixed right-3 z-50 lg:hidden"}
+      style={sidebar ? undefined : { top: "calc(0.5rem + env(safe-area-inset-top))" }}
     >
       <button
         ref={btn}
@@ -76,15 +81,28 @@ export function TextSize() {
         aria-expanded={open}
         aria-haspopup="true"
         onClick={() => setOpen((o) => !o)}
-        className="press flex h-11 min-w-11 items-center justify-center rounded-full border border-border/70 bg-card/90 px-3 text-[15px] font-semibold text-primary shadow-sm backdrop-blur-xl"
+        className={
+          sidebar
+            ? "press flex w-full items-center justify-between rounded-xl border border-border/70 bg-card px-3 py-1.5 text-[13px] font-medium text-foreground/75"
+            : "press flex h-11 min-w-11 items-center justify-center rounded-full border border-border/70 bg-card/90 px-3 text-[15px] font-semibold text-primary shadow-sm backdrop-blur-xl"
+        }
       >
-        A<span className="text-[19px] leading-none">a</span>
+        {sidebar ? (
+          <>
+            <span>Aa&nbsp; Text size</span>
+            <span className="font-semibold text-primary">{CHOICES.find((c) => c.id === size)!.label}</span>
+          </>
+        ) : (
+          <>
+            A<span className="text-[19px] leading-none">a</span>
+          </>
+        )}
       </button>
       {open && (
         <div
           role="group"
           aria-labelledby="text-size-label"
-          className="absolute right-0 mt-2 w-60 rounded-2xl border border-border/70 bg-card p-3 shadow-lg"
+          className={`absolute w-60 rounded-2xl border border-border/70 bg-card p-3 shadow-lg ${sidebar ? "bottom-full left-0 mb-2" : "right-0 mt-2"}`}
         >
           <div id="text-size-label" className="mb-2 text-[15px] font-semibold text-foreground">
             Text size

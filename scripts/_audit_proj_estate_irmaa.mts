@@ -1,6 +1,7 @@
 /**
  * AUDIT PROBE 8+9 — Ending estate math and IRMAA lookback.
- *  Estate: endingEstateAfterTax = pretax×(1−heirTax) + roth + taxable (step-up);
+ *  Estate: endingEstateAfterTax = pretax×(1−heirTax) + roth + taxable (step-up) − estate tax
+ *          (these households live in Illinois; its formula is checked in _audit_new_rules);
  *          netWealthRobust = afterTax − 0.15×taxableGain; real = /end price level.
  *  IRMAA: row T surcharge = tier(magi[T−2]) × 12 × enrollees, tiers scaled by
  *         year-T inflationFactor; first two years fall back to same-year MAGI
@@ -29,7 +30,7 @@ for (const { label, hh } of archetypes()) {
     const p = projectLifetime(hh, A);
     // --- estate identities ---
     const b = p.endingBuckets;
-    const expAfter = Math.max(0, b.pretax * (1 - 0.24) + b.roth + b.taxable);
+    const expAfter = Math.max(0, b.pretax * (1 - 0.24) + b.roth + b.taxable - p.endingEstateTax.total);
     chk(Math.abs(p.endingEstateAfterTax - expAfter) < 1, `${label} conv=${conv}: afterTax ${fmt(p.endingEstateAfterTax)} want ${fmt(expAfter)}`);
     chk(Math.abs(p.endingEstate - (b.pretax + b.roth + b.taxable)) < 1, `${label}: endingEstate = sum of buckets`);
     const endDefl = Math.pow(1.025, p.rows.length);

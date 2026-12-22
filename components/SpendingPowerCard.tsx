@@ -8,6 +8,7 @@ import { activeAssumptions } from "@/lib/planContext";
 import { Household, sumBuckets } from "@/lib/accounts";
 import { returnModel } from "@/lib/returns";
 import { matchReturnChoice } from "@/lib/returnOptions";
+import { M, MathScope } from "@/components/MathPopup";
 import { money, moneyCompact, percent } from "@/lib/format";
 import { SPEND_MAX } from "@/lib/defaults";
 
@@ -226,7 +227,7 @@ export function SpendingPowerCard() {
         )}
         <div className="mt-3 flex items-center justify-between border-t border-border pt-3 text-[13px]">
           <span className="text-foreground/65">At age {settings.endAge} you&apos;d have</span>
-          <span className="tabular font-semibold text-gain">{money(chosen.endingEstateAfterTax)}</span>
+          <span className="tabular font-semibold text-gain"><MathScope household={{ ...household, annualSpending: whatIf }} projection={chosen}><M t="estate">{money(chosen.endingEstateAfterTax)}</M></MathScope></span>
         </div>
         <div className="mt-2">
           {chosen.depleted ? (
@@ -270,14 +271,14 @@ export function SpendingPowerCard() {
             </Card>
           ) : (
             <Callout tone="warn" icon="📉" title="Not self-sustaining at this return">
-              At a {percent(settings.returnRate, 1)} return against {percent(settings.inflationRate, 1)} inflation,
+              At a {percent(settings.returnRate, 1)} return against {percent(settings.inflationRate, 1)}{" "}inflation,
               the portfolio can&apos;t fully keep pace with rising costs even at $0 spending. Try a more optimistic
               return — or know that drawing down some capital is expected here.
             </Callout>
           )}
           <Info q="What does &quot;self-sustaining&quot; mean here?">
             We re-run the full year-by-year forecast at many spending levels and find the highest one where your
-            money lasts <em>and</em> your ending balance still matches today&apos;s — either inflation-adjusted
+            money lasts <em>and</em>{" "}your ending balance still matches today&apos;s — either inflation-adjusted
             (keeps your buying power) or in raw dollars. At or below that level, investment growth covers your
             withdrawals, so the assets essentially fund themselves. It assumes the steady {percent(settings.returnRate, 1)}{" "}
             return shown; real markets bounce around, so leave a cushion.

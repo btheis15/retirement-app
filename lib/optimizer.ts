@@ -19,8 +19,10 @@
  */
 
 import { computeTaxes, ordinaryBracketCeiling, arbitrageCeiling, irmaaFor, TaxResult } from "./tax/engine";
-import { StateCode } from "./tax/state";
-import { rmdStartAge, uniformLifetimeFactor, FilingStatus, FILING_CONSTANTS, FICA_RATE, SE_TAX_RATE } from "./tax/constants";
+import { hasIncomeTax, StateCode, StatePerson, STATE_TAX } from "./tax/state";
+import { healthInYear, HealthYear, MarketplaceInput } from "./health";
+import type { LawYear } from "./law";
+import { rmdStartAge, uniformLifetimeFactor, FilingStatus, FILING_CONSTANTS } from "./tax/constants";
 import {
   Account,
   Household,
@@ -33,8 +35,13 @@ import {
   pretaxOrderFor,
   taxableOrderFor,
   TaxableOrder,
+  splitTaxableDraw,
+  spouseIsReal as hasRealSpouse,
 } from "./accounts";
-import { adjustedAnnualBenefit, earningsTestWithholding, ssChecksInYear } from "./socialSecurity";
+import { adjustedAnnualBenefit, earningsTestWithholding, formerInYear, ssChecksInYear, spousalTopUp, spousalChecksInYear } from "./socialSecurity";
+import { jointLifeFactor } from "./tax/jointLife";
+import { payrollTax } from "./tax/payroll";
+import { earlyShare, EarlyCost, moneyOutOf, penaltyFree, PretaxSplit } from "./earlyWithdrawal";
 import { money } from "./format";
 
 export type StrategyId = "smart" | "conventional" | "proportional";
@@ -72,10 +79,12 @@ export interface RmdDetail {
   pretaxBalance: number;
   factor: number;
   amount: number;
+  /** The IRS joint-life table was used (spouse 10+ years younger, sole beneficiary). */
+  joint?: boolean;
 }
 
 /** Per-owner RMD for the year (current balance approximates prior year-end). */
-export function computeRmd(household: Household, year: number): { total: number; details: RmdDetail[] } {
+export function computeRmd(household: Household, year: number, alone = false): { total: number; details: RmdDetail[] } {
   const details: RmdDetail[] = [];
   // A non-real spouse (the app's "no spouse" sentinel is birthYear <= 1900) must
   // never emit an RMD of their own — a sentinel age ~130 hits the age-120 floor
@@ -91,9 +100,13 @@ export function computeRmd(household: Household, year: number): { total: number;
     const pretaxBalance = household.accounts
       .filter((a) => (a.owner === who || (who === "self" && !spouseIsReal && a.owner === "spouse")) && bucketOf(a.kind) === "pretax")
       .reduce((s, a) => s + a.balance, 0);
-    const factor = age >= startAge ? uniformLifetimeFactor(age) : 0;
+    // A spouse more than 10 years younger who is the only beneficiary: the IRS
+    // joint-life table, a larger divisor (never once one of them has died).
+    const other = household[who === "self" ? "spouse" : "self"];
+    const joint = spouseIsReal && !alone && !!person.spouseOnlyBeneficiary && other.birthYear - person.birthYear > 10;
+    const factor = age < startAge ? 0 : joint ? jointLifeFactor(age, ageInYear(other.birthYear, year)) : uniformLifetimeFactor(age);
     const amount = factor > 0 ? pretaxBalance / factor : 0;
-    details.push({ owner: who, age, startAge, pretaxBalance, factor, amount });
+    details.push({ owner: who, age, startAge, pretaxBalance, factor, amount, joint: joint && factor > 0 });
   }
   return { total: details.reduce((s, d) => s + d.amount, 0), details };
 }
@@ -103,7 +116,9 @@ export function computeRmd(household: Household, year: number): { total: number;
  *  more (a voluntary withdrawal, a Roth conversion) follows the order the user
  *  chose for that year (pretaxOrderFor): one person's accounts first, then the
  *  other's once those run out, or both in proportion to their balances. Within
- *  one person, accounts share pro rata.
+ *  one person, accounts share pro rata, except that someone under 59½ takes a
+ *  withdrawal from accounts without the 10% penalty first (a conversion has no
+ *  penalty, so it shares evenly: pass `forConversion`).
  *  `rmd` = each owner's RMD already due from `accounts` (omit when it's been
  *  taken, e.g. for a conversion after the year's withdrawals). */
 export function pretaxTakes(
@@ -112,6 +127,7 @@ export function pretaxTakes(
   amount: number,
   rmd: { owner: "self" | "spouse"; amount: number }[] = [],
   year: number = new Date().getFullYear(),
+  forConversion = false,
 ): { account: Account; take: number }[] {
   const spouseIsReal = household.spouse.birthYear > 1900;
   const ownerOf = (a: Account): "self" | "spouse" => (a.owner === "spouse" && spouseIsReal ? "spouse" : "self");
@@ -119,7 +135,7 @@ export function pretaxTakes(
   const left = new Map(pretax.map((a) => [a.id, a.balance]));
   const takes = new Map<string, number>();
   let rem = Math.max(0, amount);
-  const takeFromSet = (set: Account[], want: number) => {
+  const takeEvenly = (set: Account[], want: number) => {
     const bal = set.reduce((t, a) => t + (left.get(a.id) ?? 0), 0);
     const use = Math.min(bal, want, rem);
     if (use <= 0.005 || bal <= 0) return;
@@ -130,6 +146,15 @@ export function pretaxTakes(
     }
     rem -= use;
   };
+  const early = (w: "self" | "spouse") => !forConversion && earlyShare(household[w], year) > 0;
+  // One person's accounts: penalty-free ones first when they're under 59½.
+  const takeFromSet = (set: Account[], want: number) => {
+    const free = set.filter(penaltyFree);
+    if (!free.length || free.length === set.length || !early(ownerOf(set[0]))) return takeEvenly(set, want);
+    const bal = free.reduce((t, a) => t + (left.get(a.id) ?? 0), 0);
+    takeEvenly(free, Math.min(want, bal));
+    if (want - bal > 0.005) takeEvenly(set.filter((a) => !penaltyFree(a)), want - bal);
+  };
   const takeFrom = (owner: "self" | "spouse", want: number) => takeFromSet(pretax.filter((a) => ownerOf(a) === owner), want);
   for (const r of rmd) takeFrom(r.owner, r.amount);
   const order = spouseIsReal ? pretaxOrderFor(household, year) : "split";
@@ -138,7 +163,16 @@ export function pretaxTakes(
     takeFrom(order === "self" ? "spouse" : "self", rem);
   }
   // "split" (and anything still owed): pro rata across what's left.
-  if (rem > 0.005) takeFromSet(pretax, rem);
+  if (rem > 0.005) {
+    const by = (w: "self" | "spouse") => pretax.filter((a) => ownerOf(a) === w);
+    const bal = (set: Account[]) => set.reduce((t, a) => t + (left.get(a.id) ?? 0), 0);
+    const [mine, theirs] = [by("self"), by("spouse")];
+    const total = bal(mine) + bal(theirs);
+    const want = Math.min(rem, total);
+    const share = total > 0 ? bal(mine) / total : 1;
+    if (mine.length) takeFromSet(mine, want * share);
+    if (theirs.length) takeFromSet(theirs, want * (1 - share));
+  }
   return pretax.filter((a) => (takes.get(a.id) ?? 0) > 0.005).map((a) => ({ account: a, take: takes.get(a.id)! }));
 }
 
@@ -156,6 +190,22 @@ interface YearContext {
   /** Payroll tax on those wages (FICA or SE by person) — a cash cost off
    *  netCash, deliberately NOT part of income tax (tax.totalTax). */
   ficaTax: number;
+  /** Half of any self-employment tax: deducted before income tax. */
+  seDeduction: number;
+  /** Whose retirement money comes out, how much of it is after-tax, and what
+   *  taking it before 59½ costs. */
+  moneyOut: ReturnType<typeof moneyOutOf>;
+  /** Each living person's own income apart from withdrawals (for state tax). */
+  people: (StatePerson & { who: "self" | "spouse" })[];
+  governmentPension?: boolean;
+  localTaxRate?: number;
+  /** Marketplace insurance and long-term care this year. */
+  health: HealthYear;
+  marketplace?: MarketplaceInput;
+  /** Taxable gain on selling the home this year. */
+  homeGain: number;
+  /** "What if tax rates rise" (1 = today's law). */
+  rateFactor: number;
   socialSecurity: number;
   dividends: number; // qualified
   ordinaryDividends: number;
@@ -193,6 +243,23 @@ interface YearContext {
   irmaaMagi?: number;
 }
 
+/** How much more pre-tax can come out (up to `cap`) before income passes the
+ *  line where the marketplace insurance credit ends. */
+function acaRoom(ctx: YearContext, base: Draws, cap: number, converting = false): number {
+  const aca = ctx.marketplace ? evaluate(ctx, base).tax.aca : null;
+  if (!aca || aca.credit <= 0 || cap <= 0) return Math.max(0, cap);
+  const past = (x: number) => (evaluate(ctx, { ...base, pretax: base.pretax + x }, false, 0, converting ? x : 0).tax.aca?.income ?? 0) > aca.cutoff;
+  if (!past(cap)) return cap;
+  let lo = 0;
+  let hi = cap;
+  for (let i = 0; i < 40; i++) {
+    const mid = (lo + hi) / 2;
+    if (past(mid)) hi = mid;
+    else lo = mid;
+  }
+  return Math.max(0, lo - 1);
+}
+
 /** Full tax + cash picture for a candidate set of withdrawals. `wantMarginal`
  *  turns on the effective-marginal-rate finite difference — a 2nd tax pass we
  *  only need on the FINAL committed plan, not on the ~40 bisection probes per
@@ -216,19 +283,38 @@ function evaluate(
   /** Long-term gain realized outside the spending draws (selling specific
    *  brokerage accounts to pay a conversion's tax). */
   extraLongTermGains = 0,
-): { tax: TaxResult; grossInflow: number; netCash: number } {
+  /** The part of draws.pretax that is a Roth conversion, which has no
+   *  early-withdrawal penalty. */
+  converting = 0,
+): { tax: TaxResult; grossInflow: number; netCash: number; early: EarlyCost | null; split: PretaxSplit } {
+  const { split, early } = ctx.moneyOut(draws.pretax - converting, draws.roth, converting);
+  const afterTax = split.afterTax.self + split.afterTax.spouse;
+  const people = ctx.people.map((p) => ({
+    ...p,
+    ira: split.ira[p.who] - split.afterTax[p.who] + (early?.rothGrowthBy[p.who] ?? 0),
+    plan: split.plan[p.who],
+  }));
   // Cash-first: the first ctx.cashTaxable dollars realize no gain; only the excess
   // sells brokerage and realizes long-term gain. A fund's LONG-TERM cap-gain
   // distributions are long-term gains too (forced on you yearly, taxable even when
   // reinvested); its SHORT-TERM cap-gain distributions are ordinary income instead.
   const longTermGains =
-    brokerageShareOfDraw(ctx.taxableOrder, draws.taxable, ctx.cashTaxable, ctx.brokerageTaxable) * ctx.brokerageGainFraction + ctx.ltCapGainDistributions + extraLongTermGains;
-  const tax = computeTaxes({
+    brokerageShareOfDraw(ctx.taxableOrder, draws.taxable, ctx.cashTaxable, ctx.brokerageTaxable) * ctx.brokerageGainFraction +
+    ctx.ltCapGainDistributions +
+    ctx.homeGain +
+    extraLongTermGains;
+  let tax = computeTaxes({
     otherOrdinaryIncome: ctx.pension,
-    wages: ctx.wages,
+    wages: ctx.wages - ctx.seDeduction,
     rentalIncome: ctx.rentalIncome,
     otherTaxableIncome: ctx.otherTaxableIncome,
-    preTaxWithdrawals: draws.pretax,
+    preTaxWithdrawals: draws.pretax - afterTax + (early?.rothTaxable ?? 0),
+    people,
+    governmentPension: ctx.governmentPension,
+    localTaxRate: ctx.localTaxRate,
+    medicalExpenses: ctx.health.medical,
+    marketplace: ctx.marketplace,
+    rateFactor: ctx.rateFactor,
     socialSecurity: ctx.socialSecurity,
     qualifiedDividends: ctx.dividends,
     longTermGains,
@@ -243,6 +329,8 @@ function evaluate(
     filingStatus: ctx.filingStatus,
     _noMarginal: !wantMarginal,
   });
+  // The 10% for early withdrawals is part of the year's federal tax bill.
+  if (early && early.penalty > 0) tax = { ...tax, federalTax: tax.federalTax + early.penalty, totalTax: tax.totalTax + early.penalty };
   // Dividends & interest are taxed every year regardless (the ctx.* fields above feed
   // computeTaxes). Whether they ALSO cover spending is the household's choice: by
   // default they're reinvested (compound in the account, don't reduce withdrawals);
@@ -257,7 +345,7 @@ function evaluate(
   // Payroll tax (FICA/SE) comes off cash in hand but stays out of tax.totalTax —
   // the set-aside/withholding guidance is about INCOME tax, and payroll tax is
   // already gone from a paycheck before it arrives.
-  return { tax, grossInflow, netCash: grossInflow - tax.totalTax - ctx.ficaTax };
+  return { tax, grossInflow, netCash: grossInflow - tax.totalTax - ctx.ficaTax, early, split };
 }
 
 /**
@@ -308,6 +396,23 @@ export function pretaxRoomToTarget(ctx: YearContext, base: Draws, targetOTI: num
   return lo;
 }
 
+/** How much more pre-tax can come out (up to `cap`) before any early-withdrawal
+ *  penalty starts. */
+function penaltyFreePretax(ctx: YearContext, base: Draws, cap: number): number {
+  const now = cap > 0 ? ctx.moneyOut(base.pretax, base.roth).early?.penalty : undefined;
+  if (now === undefined) return Math.max(0, cap);
+  const adds = (x: number) => ctx.moneyOut(base.pretax + x, base.roth).early!.penalty - now > 0.005;
+  if (!adds(cap)) return cap;
+  let lo = 0;
+  let hi = cap;
+  for (let i = 0; i < 40; i++) {
+    const mid = (lo + hi) / 2;
+    if (adds(mid)) hi = mid;
+    else lo = mid;
+  }
+  return lo;
+}
+
 export interface YearPlan {
   year: number;
   selfAge: number;
@@ -319,9 +424,14 @@ export interface YearPlan {
     /** PAYABLE Social Security this year — after any earnings-test withholding
      *  (the checks that actually arrive; also the only taxable part). */
     socialSecurity: number;
+    /** The same, split by whose check it is. */
+    socialSecurityBy: { self: number; spouse: number };
+    /** The spousal top-up inside socialSecurityBy, by who receives it. */
+    spousalBy: { self: number; spouse: number };
     pension: number;
     /** Household gross wages this year (0 once everyone has stopped working). */
     wages: number;
+    wagesBy: { self: number; spouse: number };
     /** Other income streams this year (annuity + rental + other, nominal). */
     otherIncome: number;
     dividends: number;
@@ -345,10 +455,29 @@ export interface YearPlan {
     /** Gain realized by selling brokerage investments (for spending, and for
      *  paying a conversion's tax). */
     saleGains: number;
+    /** Taxable gain on selling the home this year. */
+    homeGain: number;
     /** Pre-tax (IRA/401k) withdrawals, RMD included. */
     pretaxWithdrawals: number;
+    /** Subtracted: the after-tax part of IRA withdrawals and conversions. */
+    afterTaxIra: number;
+    /** Roth growth taken out too early to be tax-free. */
+    rothGrowth: number;
     conversion: number;
+    /** Subtracted: half of any self-employment tax. */
+    seDeduction: number;
   };
+  /** The cost of taking retirement money before 59½ (null when none). Its
+   *  penalty is inside tax.totalTax. */
+  early: EarlyCost | null;
+  /** Whose IRAs and plans the year's withdrawals and conversion come out of. */
+  split: PretaxSplit;
+  /** What Social Security was multiplied by ("what if it's cut"; 1 = today's law). */
+  ssFactor: number;
+  /** Marketplace insurance and long-term care, already inside spendingTarget. */
+  health: HealthYear;
+  /** Added to spendingTarget: what the next home costs beyond the sale's money. */
+  homeShort: number;
   /** Payroll tax (FICA/SE) on this year's wages — a cash cost shown separately;
    *  NOT inside `tax.totalTax` (income tax only). */
   ficaTax: number;
@@ -367,7 +496,7 @@ export interface YearPlan {
    *  from `withdrawals` because a conversion funds Roth, not spending. */
   conversion: number;
   /** Incremental tax (federal + state) caused by this year's conversion (already
-   *  in `tax`). In Illinois this is federal-only, since IL exempts conversions. */
+   *  in `tax`). Some states don't tax conversions, so there it's federal only. */
   conversionTax: number;
   /** Where the conversion's tax money comes from (null when nothing converts). */
   conversionFunding: ConversionFunding | null;
@@ -377,6 +506,11 @@ export interface YearPlan {
   /** Filing status used this year (so callers like the opportunity detector
    *  pick the right brackets/IRMAA tiers). */
   filingStatus: FilingStatus;
+  /** People 65 or older this year (extra deductions, Medicare). */
+  num65Plus: number;
+  /** The income Medicare's surcharge was looked up on (two years earlier when
+   *  known, else this year's without the conversion). */
+  irmaaIncome: number;
   notes: string[];
 }
 
@@ -404,6 +538,20 @@ export interface PlanParams {
   /** MAGI from 2 years prior, for the IRMAA lookback (a projection supplies it;
    *  the single-year planner omits it and IRMAA falls back to this year's MAGI). */
   irmaaMagi?: number;
+  /** Who is still living, in the years a surviving spouse files alone. Decides
+   *  whose age counts for the 65+ deductions and Medicare. */
+  survivor?: "self" | "spouse";
+  /** Taxable gain on selling the home this year, and any money the next home
+   *  needs beyond what the sale brings in. */
+  homeGain?: number;
+  homeShort?: number;
+  /** "What if the law changes" factors for this year. */
+  law?: LawYear;
+  /** The user's own total pre-tax (IRA/401k) withdrawal for this year, RMD
+   *  included. Never less than the RMD (the law) or more than the balance. Any
+   *  spending it doesn't cover comes from taxable savings, then the Roth; any
+   *  extra is saved like leftover RMD money. */
+  pretaxDraw?: number;
   /** "reinvest" (default) → dividends & interest compound and don't cover spending;
    *  "spend" → they're taken as cash that reduces withdrawals. */
   dividendMode?: "reinvest" | "spend";
@@ -566,22 +714,25 @@ export function conversionFundingNote(conversion: number, f: ConversionFunding):
 
 /**
  * What each cash/brokerage account still holds after `taxableDraw` dollars of
- * spending are taken from them — the way the projection takes them: cash
- * accounts first (in order), then brokerage pro-rata. This is what's actually
+ * spending are taken from them — the way the projection takes them: in the
+ * year's cash/brokerage order (cash accounts one by one, brokerage pro-rata,
+ * drawFromBucket). This is what's actually
  * available to pay a conversion's tax.
  */
-export function taxableLeftAfterDraw(accounts: Account[], taxableDraw: number): Map<string, number> {
+export function taxableLeftAfterDraw(accounts: Account[], taxableDraw: number, order: TaxableOrder = "cash"): Map<string, number> {
   const taxableAccts = accounts.filter((a) => bucketOf(a.kind) === "taxable");
   const brokerageAccts = taxableAccts.filter((a) => a.kind !== "cash");
   const brokerageBal = brokerageAccts.reduce((t, a) => t + Math.max(0, a.balance), 0);
   const left = new Map<string, number>();
-  let rem = taxableDraw;
+  const cashBal = taxableAccts.filter((a) => a.kind === "cash").reduce((t, a) => t + Math.max(0, a.balance), 0);
+  const parts = splitTaxableDraw(order, taxableDraw, cashBal, brokerageBal);
+  let rem = parts.cash;
   for (const a of taxableAccts.filter((x) => x.kind === "cash")) {
     const take = Math.min(Math.max(0, a.balance), Math.max(0, rem));
     left.set(a.id, Math.max(0, a.balance) - take);
     rem -= take;
   }
-  const ratio = brokerageBal > 0 ? Math.min(1, Math.max(0, rem) / brokerageBal) : 0;
+  const ratio = brokerageBal > 0 ? Math.min(1, Math.max(0, parts.brokerage + rem) / brokerageBal) : 0;
   for (const a of brokerageAccts) left.set(a.id, Math.max(0, a.balance) * (1 - ratio));
   return left;
 }
@@ -591,20 +742,36 @@ export function planYear(household: Household, params: PlanParams): YearPlan {
   const selfAge = ageInYear(household.self.birthYear, year);
   const spouseAge = ageInYear(household.spouse.birthYear, year);
   const filingStatus: FilingStatus = params.filingStatus ?? "mfj";
-  // A single survivor counts only the SURVIVING (younger) spouse for the age-65
-  // deductions — never the deceased spouse, even though their age field lingers.
-  const num65Plus =
+  const spouseReal = hasRealSpouse(household);
+  // Filing alone counts one person's age: the one still living (params.survivor),
+  // or you when there is no spouse. Never the person who died.
+  const aloneAge = !spouseReal
+    ? selfAge
+    : params.survivor
+      ? params.survivor === "self"
+        ? selfAge
+        : spouseAge
+      : Math.min(selfAge, spouseAge);
+  /** People 65 or older `bump` years from now. */
+  const count65 = (bump = 0) =>
     filingStatus === "single"
-      ? Math.min(selfAge, spouseAge) >= 65
+      ? aloneAge + bump >= 65
         ? 1
         : 0
-      : (selfAge >= 65 ? 1 : 0) + (spouseAge >= 65 ? 1 : 0);
+      : (selfAge + bump >= 65 ? 1 : 0) + (spouseReal && spouseAge + bump >= 65 ? 1 : 0);
+  const num65Plus = count65();
 
   // The stored benefit is the full-retirement (PIA) amount; the actual check is
   // reduced for early claiming or boosted by delayed-retirement credits, and is
   // only received once each spouse reaches their claim age.
   // In the claim year itself, only the checks from the first one on (see
   // ssChecksInYear); a full year after that.
+  // A spousal top-up needs both to have claimed, and both to be living.
+  const topUp = filingStatus === "single" ? null : spousalTopUp(household);
+  const spousalGross = topUp ? (topUp.annual * spousalChecksInYear(household, topUp, year)) / 12 : 0;
+  // Filing alone from the start: a former or late spouse's record can pay more.
+  const formerGross = filingStatus === "single" && !spouseReal ? formerInYear(household, year) : 0;
+  const spousalOf = (w: "self" | "spouse") => (topUp?.who === w ? spousalGross : w === "self" ? formerGross : 0);
   const ssSelf =
     selfAge >= household.self.ssClaimAge
       ? (adjustedAnnualBenefit(household.self.socialSecurityAnnual, household.self.birthYear, household.self.ssClaimAge) *
@@ -612,7 +779,7 @@ export function planYear(household: Household, params: PlanParams): YearPlan {
         12
       : 0;
   const ssSpouse =
-    spouseAge >= household.spouse.ssClaimAge
+    spouseReal && spouseAge >= household.spouse.ssClaimAge
       ? (adjustedAnnualBenefit(household.spouse.socialSecurityAnnual, household.spouse.birthYear, household.spouse.ssClaimAge) *
           ssChecksInYear(household.spouse, year)) /
         12
@@ -620,12 +787,19 @@ export function planYear(household: Household, params: PlanParams): YearPlan {
   // Earned income (a still-working spouse, part-time work, or the final months of
   // the year someone retires) — per person, prorated in the stop year, growing
   // with inflation. Payroll tax is priced per person by W-2 vs self-employed.
-  const payrollOn = (p: Person, w: number) => w * (p.work?.selfEmployed ? SE_TAX_RATE : FICA_RATE);
   const inflF = params.inflationFactor ?? 1;
   const wagesSelf = wageForYear(household.self, household, year, inflF);
-  const wagesSpouse = wageForYear(household.spouse, household, year, inflF);
+  const wagesSpouse = spouseReal ? wageForYear(household.spouse, household, year, inflF) : 0;
   const wages = wagesSelf + wagesSpouse;
-  const ficaTax = payrollOn(household.self, wagesSelf) + payrollOn(household.spouse, wagesSpouse);
+  const payroll = payrollTax(
+    [
+      { wages: wagesSelf, selfEmployed: household.self.work?.selfEmployed },
+      { wages: wagesSpouse, selfEmployed: household.spouse.work?.selfEmployed },
+    ],
+    filingStatus,
+    inflF,
+  );
+  const ficaTax = payroll.total;
 
   // Unearned income streams beyond the pension. Annuities share the pension's
   // tax treatment (ordinary, IL-exempt) so they ride in ctx.pension; rental and
@@ -647,8 +821,39 @@ export function planYear(household: Household, params: PlanParams): YearPlan {
       inflationFactor: inflF,
       monthsWorked: monthsWorkedInYear(household[who], household, year) || 12,
     });
-  const etSelf = testFor("self", ssSelf, wagesSelf);
-  const etSpouse = testFor("spouse", ssSpouse, wagesSpouse);
+  // Wages hold back everything paid on the earner's record: their own check and
+  // the spousal top-up it pays, in proportion. Then the person receiving the
+  // top-up is tested on what's left, against their own wages.
+  const own = { self: ssSelf, spouse: ssSpouse };
+  const spousal = { self: spousalOf("self"), spouse: spousalOf("spouse") };
+  const wageOf = { self: wagesSelf, spouse: wagesSpouse };
+  const tested = { self: { withheld: 0, months: 0 }, spouse: { withheld: 0, months: 0 } };
+  const order: ("self" | "spouse")[] = topUp?.who === "self" ? ["spouse", "self"] : ["self", "spouse"];
+  for (const w of order) {
+    const pays = topUp && topUp.worker === w ? topUp.who : null;
+    const onRecord = own[w] + (pays ? spousal[pays] : 0) + spousal[w];
+    const t = testFor(w, onRecord, wageOf[w]);
+    if (t.withheld <= 0 || onRecord <= 0) continue;
+    const keep = 1 - t.withheld / onRecord;
+    tested[w].withheld += (own[w] + spousal[w]) * (1 - keep);
+    tested[w].months = t.monthsWithheldEquivalent;
+    own[w] *= keep;
+    spousal[w] *= keep;
+    if (pays) {
+      tested[pays].withheld += spousal[pays] * (1 - keep);
+      spousal[pays] *= keep;
+    }
+  }
+  const etSelf = { withheld: tested.self.withheld, payable: own.self + spousal.self, monthsWithheldEquivalent: tested.self.months };
+  const etSpouse = { withheld: tested.spouse.withheld, payable: own.spouse + spousal.spouse, monthsWithheldEquivalent: tested.spouse.months };
+  // A "what if Social Security is cut" test lowers every check alike.
+  const ssCut = params.law?.ssFactor ?? 1;
+  if (ssCut !== 1)
+    for (const [w, et] of [["self", etSelf], ["spouse", etSpouse]] as const) {
+      et.payable *= ssCut;
+      et.withheld *= ssCut;
+      spousal[w] *= ssCut;
+    }
   const ssWithheld = etSelf.withheld + etSpouse.withheld;
   const socialSecurityPayable = etSelf.payable + etSpouse.payable;
   const earningsTest = [
@@ -661,6 +866,7 @@ export function planYear(household: Household, params: PlanParams): YearPlan {
     roth: household.accounts.filter((a) => bucketOf(a.kind) === "roth").reduce((s, a) => s + a.balance, 0),
     taxable: household.accounts.filter((a) => bucketOf(a.kind) === "taxable").reduce((s, a) => s + a.balance, 0),
   };
+  const { total: rmd, details: rmdDetails } = computeRmd(household, year, filingStatus === "single");
   // Cash-first taxable draw: the cash/savings tranche (zero gain) is sold before any
   // appreciated brokerage, so the marginal taxable dollar realizes brokerage gain
   // only after cash is exhausted. The projection draws in this same order.
@@ -672,6 +878,27 @@ export function planYear(household: Household, params: PlanParams): YearPlan {
   const brokerageGainFraction = brokerageBal > 0 ? Math.min(1, brokerageGain / brokerageBal) : 0;
   const taxableOrder = taxableOrderFor(household, year);
 
+  // The one person living, when there's only one.
+  const alone = filingStatus === "single" ? (spouseReal && params.survivor ? params.survivor : "self") : undefined;
+  const health = healthInYear(household, year, inflF, alone);
+  const covered = health.marketplaceBy.self + health.marketplaceBy.spouse;
+  const pensionWho = alone ?? (spouseReal && household.pensionOwner === "spouse" ? "spouse" : "self");
+  const living = (["self", "spouse"] as const).filter((w) => (alone ? w === alone : w === "self" || spouseReal));
+  const taxableBal = household.accounts.reduce((t, a) => (bucketOf(a.kind) === "taxable" ? t + a.balance : t), 0);
+  const people = living.map((w) => {
+    const mine = household.accounts.reduce((t, a) => (bucketOf(a.kind) === "taxable" && a.owner === w ? t + a.balance : t), 0);
+    return {
+      who: w,
+      age: w === "self" ? selfAge : spouseAge,
+      ira: 0,
+      plan: 0,
+      pension: pensionWho === w ? household.pensionAnnual + streams.annuity : 0,
+      ss: w === "self" ? etSelf.payable : etSpouse.payable,
+      wages: (w === "self" ? wagesSelf : wagesSpouse) * (wages > 0 ? 1 - payroll.seDeduction / wages : 1),
+      investShare: living.length === 1 ? 1 : taxableBal > 0 ? mine / taxableBal : 0.5,
+    };
+  });
+
   const ctx: YearContext = {
     year,
     pension: household.pensionAnnual + streams.annuity,
@@ -679,6 +906,15 @@ export function planYear(household: Household, params: PlanParams): YearPlan {
     otherTaxableIncome: streams.other,
     wages,
     ficaTax,
+    seDeduction: payroll.seDeduction,
+    moneyOut: moneyOutOf(household, year, rmdDetails),
+    people,
+    governmentPension: household.pensionGov,
+    localTaxRate: household.localTaxRate,
+    health,
+    marketplace: covered > 0 ? { price: covered, size: living.length } : undefined,
+    homeGain: params.homeGain ?? 0,
+    rateFactor: params.law?.rateFactor ?? 1,
     socialSecurity: socialSecurityPayable,
     dividends: household.brokerageDividendsAnnual,
     ordinaryDividends: household.ordinaryDividendsAnnual ?? 0,
@@ -699,7 +935,6 @@ export function planYear(household: Household, params: PlanParams): YearPlan {
     spendDividends: params.dividendMode === "spend",
   };
 
-  const { total: rmd, details: rmdDetails } = computeRmd(household, year);
   const notes: string[] = [];
 
   if (ssWithheld > 1) {
@@ -719,7 +954,11 @@ export function planYear(household: Household, params: PlanParams): YearPlan {
     );
   }
 
-  const target = household.annualSpending;
+  // The user's own amount for the year replaces the strategy's pre-tax draw.
+  const ownPretax = params.pretaxDraw != null && Number.isFinite(params.pretaxDraw) ? params.pretaxDraw : null;
+  if (ownPretax != null) draws.pretax = Math.min(balances.pretax, Math.max(draws.pretax, ownPretax));
+
+  const target = household.annualSpending + health.total + (params.homeShort ?? 0);
   let net = evaluate(ctx, draws).netCash;
 
   if (net >= target) {
@@ -735,7 +974,9 @@ export function planYear(household: Household, params: PlanParams): YearPlan {
       .replace(/, ([^,]*)$/, " and $1");
     notes.push(
       rmd > 0
-        ? `${incomeWords} plus the required RMD already cover your spending — no extra withdrawals needed (any surplus is reinvested in your brokerage).`
+        ? ownPretax != null
+          ? `${incomeWords} plus your own ${money(draws.pretax)} pre-tax withdrawal cover your spending. Any extra is saved.`
+          : `${incomeWords} plus the required RMD already cover your spending — no extra withdrawals needed (any surplus is reinvested in your brokerage).`
         : `${incomeWords} already cover your spending — no withdrawals needed yet${wages > 0 ? " (any surplus is reinvested in your brokerage)" : ""}.`,
     );
   } else {
@@ -751,11 +992,27 @@ export function planYear(household: Household, params: PlanParams): YearPlan {
       net = evaluate(ctx, draws).netCash;
     };
 
-    if (strategy === "smart") {
+    if (ownPretax != null) {
+      // The IRA amount is the user's; the gap comes from everything else first.
+      fill("taxable", remainingTaxable());
+      if (net < target) fill("roth", remainingRoth());
+      const before = draws.pretax;
+      if (net < target) fill("pretax", remainingPretax());
+      notes.push(
+        draws.pretax > before + 1
+          ? `You set the pre-tax withdrawal to ${money(before)}, but the other accounts ran out, so ${money(draws.pretax - before)} more had to come from pre-tax to cover spending.`
+          : `You set this year's pre-tax withdrawal to ${money(before)}; the rest of your spending comes from taxable savings, then the Roth.`,
+      );
+    } else if (strategy === "smart") {
       const ceiling = ordinaryBracketCeiling(bracketTarget, ctx.filingStatus) * ctx.inflationFactor;
       const room = pretaxRoomToTarget(ctx, draws, ceiling, remainingPretax());
-      fill("pretax", room);
+      // Before 59½ an IRA dollar costs 10% extra, so "low brackets first" stops
+      // at what has no penalty; the rest of the bracket waits behind savings.
+      // The same goes for income that would end the marketplace insurance credit.
+      const free = Math.min(penaltyFreePretax(ctx, draws, room), acaRoom(ctx, draws, room));
+      fill("pretax", free);
       if (net < target) fill("taxable", remainingTaxable());
+      if (net < target && free < room - 0.5) fill("pretax", pretaxRoomToTarget(ctx, draws, ceiling, remainingPretax()));
       if (net < target) fill("roth", remainingRoth());
       if (net < target) fill("pretax", remainingPretax());
       notes.push(
@@ -784,6 +1041,15 @@ export function planYear(household: Household, params: PlanParams): YearPlan {
   }
 
   const finalEval = evaluate(ctx, draws, true); // committed plan → wants the effective marginal rate
+  const early = finalEval.early && finalEval.early.penalty + finalEval.early.rothTaxable > 0.5 ? finalEval.early : null;
+  if (early && early.penalty > 0.5) {
+    const who = (["self", "spouse"] as const).filter((w) => early.pretaxBy[w] + early.rothBy[w] > 0.5);
+    notes.push(
+      `Retirement money taken before age 59½ costs an extra ${early.simpleBy.self + early.simpleBy.spouse > 0.5 ? "10% (25% from a SIMPLE IRA in its first two years)" : "10%"}: ${money(early.penalty)} this year, on ${money(
+        who.reduce((t, w) => t + early.pretaxBy[w] + early.rothBy[w], 0),
+      )} from ${who.map((w) => `${household[w].label || (w === "self" ? "your" : "your spouse")}'s`).join(" and ")} accounts. It's included in the year's tax.`,
+    );
+  }
   const shortfall = Math.max(0, target - finalEval.netCash);
   if (shortfall > 1) {
     notes.push(`⚠️ Assets can't fully cover spending this year — short by about ${money(shortfall)}.`);
@@ -798,6 +1064,13 @@ export function planYear(household: Household, params: PlanParams): YearPlan {
   let conversionTax = 0;
   let taxResult = finalEval.tax;
   const conv = params.conversion;
+  /** "$X in tax now", and whether the state is part of it. */
+  const costText = (t: TaxResult) => {
+    const none = hasIncomeTax(ctx.state) && t.stateTax - finalEval.tax.stateTax < 1;
+    return `It costs roughly ${money(conversionTax)} in ${none || !hasIncomeTax(ctx.state) ? "federal" : "federal and state"} tax now${
+      none ? ` (${STATE_TAX[ctx.state].name} doesn't tax it, so that's the whole bill)` : ""
+    }`;
+  };
   if (conv && shortfall <= 1) {
     const remainingPretax = Math.max(0, balances.pretax - draws.pretax);
 
@@ -811,15 +1084,11 @@ export function planYear(household: Household, params: PlanParams): YearPlan {
       // rollover's tax and IRMAA. Capped at the pre-tax left after funding spending.
       conversion = Math.min(Math.max(0, conv.amount), remainingPretax);
       if (conversion > 1) {
-        const withConv = evaluate(ctx, { ...draws, pretax: draws.pretax + conversion }, true);
+        const withConv = evaluate(ctx, { ...draws, pretax: draws.pretax + conversion }, true, 0, conversion);
         conversionTax = Math.max(0, withConv.tax.totalTax - finalEval.tax.totalTax);
         taxResult = withConv.tax;
         notes.push(
-          `Roll about ${money(conversion)} from pre-tax to Roth this year. It costs roughly ${money(
-            conversionTax,
-          )} in ${ctx.state === "IL" ? "federal" : "income"} tax now${
-            ctx.state === "IL" ? " (Illinois doesn't tax conversions, so that's the whole bill)" : ""
-          }, but it permanently shrinks the pre-tax balance that drives future RMDs.`,
+          `Roll about ${money(conversion)} from pre-tax to Roth this year. ${costText(withConv.tax)}, but it permanently shrinks the pre-tax balance that drives future RMDs.`,
         );
       }
     } else {
@@ -864,19 +1133,14 @@ export function planYear(household: Household, params: PlanParams): YearPlan {
       const room = pretaxRoomToTarget(ctx, draws, targetOTI, remainingPretax);
       if (room > 1) {
         conversion = room;
-        let withConv = evaluate(ctx, { ...draws, pretax: draws.pretax + conversion }, true); // committed → wants marginal
+        let withConv = evaluate(ctx, { ...draws, pretax: draws.pretax + conversion }, true, 0, conversion); // committed → wants marginal
 
         // IRMAA cliff guard (recommended mode only — a manual bracket fill is
         // the user's explicit choice). Bill lands two years out, so count the
         // Medicare enrollees THEN, not now — this also protects a 63/64-year-old
         // whose income this year sets their very first premium at 65.
         if (conv.mode === "recommended") {
-          const enrolleesAtBilling =
-            ctx.filingStatus === "single"
-              ? Math.min(selfAge, spouseAge) + 2 >= 65
-                ? 1
-                : 0
-              : (selfAge + 2 >= 65 ? 1 : 0) + (spouseAge + 2 >= 65 ? 1 : 0);
+          const enrolleesAtBilling = count65(2);
           const capped = capConversionBelowIrmaaCliff({
             preMagi: finalEval.tax.magi,
             withMagi: withConv.tax.magi,
@@ -890,7 +1154,7 @@ export function planYear(household: Household, params: PlanParams): YearPlan {
           if (capped && capped.conversion < conversion - 0.5) {
             conversion = capped.conversion > 1 ? capped.conversion : 0;
             withConv =
-              conversion > 1 ? evaluate(ctx, { ...draws, pretax: draws.pretax + conversion }, true) : finalEval;
+              conversion > 1 ? evaluate(ctx, { ...draws, pretax: draws.pretax + conversion }, true, 0, conversion) : finalEval;
             // The bracket-fill label no longer holds once trimmed — say where it stops.
             label = `stopping just under the ${capped.cliffLabel.toLowerCase()} Medicare (IRMAA) line`;
             notes.push(
@@ -899,15 +1163,28 @@ export function planYear(household: Household, params: PlanParams): YearPlan {
           }
         }
 
+        // Same idea for the marketplace insurance credit: past its cutoff the whole
+        // credit is lost, so stop just under it unless crossing still pays.
+        const acaNow = finalEval.tax.aca;
+        if (conv.mode === "recommended" && conversion > 1 && acaNow && acaNow.credit > 0 && withConv.tax.aca?.credit === 0) {
+          const under = acaRoom(ctx, draws, conversion, true);
+          const at = under > 1 ? evaluate(ctx, { ...draws, pretax: draws.pretax + under }, true, 0, under) : finalEval;
+          const extraTax = withConv.tax.totalTax - at.tax.totalTax;
+          if (extraTax > conv.futureRate * (conversion - under)) {
+            notes.push(
+              `Trimmed the conversion by ${money(conversion - under)} to keep income under ${money(acaNow.cutoff)}. Past that, the year's health-insurance credit (${money(at.tax.aca?.credit ?? 0)}) would be lost.`,
+            );
+            conversion = under > 1 ? under : 0;
+            withConv = at;
+            label = "stopping just under the line where the health-insurance credit ends";
+          }
+        }
+
         if (conversion > 1) {
           conversionTax = Math.max(0, withConv.tax.totalTax - finalEval.tax.totalTax);
           taxResult = withConv.tax; // the year's tax now reflects the conversion income
           notes.push(
-            `Roll about ${money(conversion)} from pre-tax to Roth this year, ${label}. It costs roughly ${money(
-              conversionTax,
-            )} in ${ctx.state === "IL" ? "federal" : "income"} tax now${
-              ctx.state === "IL" ? " (Illinois doesn't tax conversions, so that's the whole bill)" : ""
-            }, but it permanently shrinks the pre-tax balance that drives future RMDs, then grows tax-free with no RMDs of its own.`,
+            `Roll about ${money(conversion)} from pre-tax to Roth this year, ${label}. ${costText(withConv.tax)}, but it permanently shrinks the pre-tax balance that drives future RMDs, then grows tax-free with no RMDs of its own.`,
           );
         }
       }
@@ -924,7 +1201,7 @@ export function planYear(household: Household, params: PlanParams): YearPlan {
     // What each cash/brokerage account still holds after this year's spending
     // draw — taken the way the projection takes it: cash accounts first (in
     // order), then brokerage pro-rata.
-    const left = taxableLeftAfterDraw(household.accounts, draws.taxable);
+    const left = taxableLeftAfterDraw(household.accounts, draws.taxable, taxableOrder);
     const gainFrac = (a: Account) =>
       a.kind === "cash" || a.balance <= 0 ? 0 : Math.min(1, Math.max(0, a.balance - (a.costBasis ?? a.balance)) / a.balance);
     // Who pays, in order. Each group is used up before the next; within a group
@@ -994,7 +1271,7 @@ export function planYear(household: Household, params: PlanParams): YearPlan {
       if (ltg <= 0.5) break;
       const extra = Math.max(
         0,
-        evaluate(ctx, { pretax: draws.pretax + conversion, taxable: draws.taxable, roth: draws.roth }, false, ltg).tax.totalTax -
+        evaluate(ctx, { pretax: draws.pretax + conversion, taxable: draws.taxable, roth: draws.roth }, false, ltg, conversion).tax.totalTax -
           convTaxResult.totalTax,
       );
       const done = Math.abs(extra - gainTax) < 0.5;
@@ -1004,7 +1281,7 @@ export function planYear(household: Household, params: PlanParams): YearPlan {
     }
     const ltg = takes.reduce((t, x) => t + x.amount * gainFrac(x.a), 0);
     if (ltg > 0.5) {
-      const final = evaluate(ctx, { pretax: draws.pretax + conversion, taxable: draws.taxable, roth: draws.roth }, true, ltg);
+      const final = evaluate(ctx, { pretax: draws.pretax + conversion, taxable: draws.taxable, roth: draws.roth }, true, ltg, conversion);
       gainTax = Math.max(0, final.tax.totalTax - convTaxResult.totalTax);
       taxResult = final.tax;
     }
@@ -1021,13 +1298,26 @@ export function planYear(household: Household, params: PlanParams): YearPlan {
     const unpaid = Math.max(0, incomeTax + gainTax - fromCash - brokerageSale);
     // Withheld dollars are a distribution; under 59½ the 10% additional tax applies
     // to them, and it's withheld too (so the withholding grosses up: W = unpaid/0.9).
-    const under59Half = selfAge <= 59;
+    // The penalty goes by the age of the person whose IRA is being converted.
+    const convertedBy = { self: 0, spouse: 0 };
+    {
+      const after = household.accounts.map((a) => ({ ...a }));
+      for (const { account, take } of pretaxTakes(household, after, draws.pretax, rmdDetails, year)) account.balance -= take;
+      for (const { account, take } of pretaxTakes(household, after, conversion, [], year, true))
+        convertedBy[account.owner === "spouse" && spouseReal ? "spouse" : "self"] += take;
+    }
+    const convertedAll = convertedBy.self + convertedBy.spouse;
+    const under59Share =
+      convertedAll > 0
+        ? ((selfAge <= 59 ? convertedBy.self : 0) + (spouseReal && spouseAge <= 59 ? convertedBy.spouse : 0)) / convertedAll
+        : 0;
     let withheld = unpaid;
     let penalty = 0;
-    if (unpaid > 0.5 && under59Half) {
-      withheld = unpaid / 0.9;
-      penalty = withheld * 0.1;
-      taxResult = { ...taxResult, totalTax: taxResult.totalTax + penalty };
+    if (unpaid > 0.5 && under59Share > 0) {
+      const rate = 0.1 * under59Share;
+      withheld = unpaid / (1 - rate);
+      penalty = withheld * rate;
+      taxResult = { ...taxResult, federalTax: taxResult.federalTax + penalty, totalTax: taxResult.totalTax + penalty };
     }
     withheld = Math.min(conversion, withheld);
     conversionTax = incomeTax + gainTax + penalty;
@@ -1045,6 +1335,8 @@ export function planYear(household: Household, params: PlanParams): YearPlan {
     notes.push(conversionFundingNote(conversion, conversionFunding));
   }
 
+  const split = conversion > 0 ? ctx.moneyOut(draws.pretax, draws.roth, conversion).split : finalEval.split;
+
   // IRMAA fallback years must not price the conversion. When the caller has no
   // 2-year MAGI lookback yet (the first two projection years), the engine falls
   // back to same-year MAGI — but those years' real premiums were set by income
@@ -1052,8 +1344,10 @@ export function planYear(household: Household, params: PlanParams): YearPlan {
   // raised. Left as-is, an early conversion was billed in the fallback years AND
   // again when the real lookback kicked in (double-billed), biasing the advisor
   // against early conversions. Price the fallback on pre-conversion MAGI instead.
-  if (params.irmaaMagi == null && conversion > 0) {
-    taxResult = { ...taxResult, irmaa: finalEval.tax.irmaa };
+  // The same goes for a one-time gain on selling the home.
+  const irmaaIncome = params.irmaaMagi ?? finalEval.tax.magi - ctx.homeGain;
+  if (params.irmaaMagi == null && (conversion > 0 || ctx.homeGain > 0)) {
+    taxResult = { ...taxResult, irmaa: ctx.homeGain > 0 ? irmaaFor(irmaaIncome, inflF, FILING_CONSTANTS[filingStatus].irmaaTiers, ctx.num65Plus) : finalEval.tax.irmaa };
   }
 
   // IRMAA / NIIT awareness — reflect the conversion income too.
@@ -1077,8 +1371,11 @@ export function planYear(household: Household, params: PlanParams): YearPlan {
     rmdDetails,
     fixed: {
       socialSecurity: socialSecurityPayable,
+      socialSecurityBy: { self: etSelf.payable, spouse: etSpouse.payable },
+      spousalBy: spousal,
       pension: household.pensionAnnual,
       wages,
+      wagesBy: { self: wagesSelf, spouse: wagesSpouse },
       otherIncome: streams.total,
       dividends: household.brokerageDividendsAnnual,
       ordinaryDividends: household.ordinaryDividendsAnnual ?? 0,
@@ -1095,12 +1392,21 @@ export function planYear(household: Household, params: PlanParams): YearPlan {
       capGainDistributions: (household.ltCapGainDistributionsAnnual ?? 0) + (household.stCapGainDistributionsAnnual ?? 0),
       taxableInterest: household.taxableInterestAnnual ?? 0,
       taxExemptInterest: household.taxExemptInterestAnnual ?? 0,
+      homeGain: ctx.homeGain,
+      afterTaxIra: split.afterTax.self + split.afterTax.spouse,
       saleGains:
         brokerageShareOfDraw(taxableOrder, draws.taxable, cashTaxable, brokerageBal) * brokerageGainFraction +
         (conversionFunding?.byAccount.reduce((t, x) => t + x.gain, 0) ?? 0),
       pretaxWithdrawals: draws.pretax,
+      rothGrowth: finalEval.early?.rothTaxable ?? 0,
       conversion,
+      seDeduction: payroll.seDeduction,
     },
+    early,
+    split,
+    ssFactor: ssCut,
+    health,
+    homeShort: params.homeShort ?? 0,
     ficaTax,
     ssWithheld,
     earningsTest,
@@ -1115,6 +1421,8 @@ export function planYear(household: Household, params: PlanParams): YearPlan {
     conversionFunding,
     inflationFactor: params.inflationFactor ?? 1,
     filingStatus,
+    num65Plus,
+    irmaaIncome,
     notes,
   };
 }

@@ -24,8 +24,9 @@
 
 import { useDeferredValue, useEffect, useMemo, useState } from "react";
 import { Household } from "@/lib/accounts";
-import { DEFAULT_SETTINGS, PlannerSettings } from "@/lib/defaults";
+import { conversionWindowAge, DEFAULT_SETTINGS, PlannerSettings } from "@/lib/defaults";
 import { baseAssumptions } from "@/lib/planContext";
+import { hasYearEdits, NO_YEAR_EDITS } from "@/lib/yearEdits";
 import { Candidate, PlanInputs, recommendPlan, Recommendation } from "@/lib/goals";
 import { computeMostMoney } from "@/lib/mcClient";
 import { argmaxByMetric, MostMoneyStat } from "@/lib/recommendMonteCarlo";
@@ -34,13 +35,13 @@ import { WhyContext } from "@/lib/recommendationWhy";
 import { LabAssumptions, planAssumptions, PlanConfig } from "@/lib/scenarioLab";
 
 /** The recommender's inputs from settings — the same everywhere. */
-export function recommendationInputs(s: PlannerSettings): PlanInputs {
+export function recommendationInputs(s: PlannerSettings, household: Household): PlanInputs {
   return {
     // Every choice of the user's except the plan itself (one builder).
     ...baseAssumptions(s),
     // A fixed starting window (the recommender then searches around it), so the
     // pick is a pure function of the household and assumptions.
-    convertUntilAge: DEFAULT_SETTINGS.convertUntilAge,
+    convertUntilAge: conversionWindowAge(new Date().getFullYear() - household.self.birthYear),
   };
 }
 
@@ -87,9 +88,9 @@ export function useRecommendation(
   const spend = opts.spend ?? household.annualSpending;
   const recHousehold = useMemo(() => ({ ...household, annualSpending: spend }), [household, spend]);
   // Keyed on every input (not a hand-kept list), so any choice re-runs it.
-  const inputsKey = JSON.stringify(recommendationInputs(settings));
+  const inputsKey = JSON.stringify(recommendationInputs(settings, household));
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  const inputs = useMemo(() => recommendationInputs(settings), [inputsKey]);
+  const inputs = useMemo(() => recommendationInputs(settings, household), [inputsKey]);
   // The claim-age search only feeds rec.claimAdvice (never the plan pick), so pages
   // that don't show that advice can skip it.
   const claimAdvice = opts.claimAdvice ?? true;
@@ -198,7 +199,8 @@ export function useRecommendation(
 }
 
 /** Whether the active plan IS the recommendation for the user's goal (same
- *  withdrawal method, bracket, conversions and conversion window). */
+ *  withdrawal method, bracket, conversions and conversion window, and no years
+ *  set to the user's own amounts). */
 export function onRecommendedPlan(state: RecommendationState, settings: PlannerSettings): boolean {
   const rc = state.targetConfig;
   return (
@@ -206,6 +208,7 @@ export function onRecommendedPlan(state: RecommendationState, settings: PlannerS
     settings.bracketTarget === rc.bracketTarget &&
     settings.useConversions === rc.useConversions &&
     settings.convertMode === rc.convertMode &&
+    !hasYearEdits(settings) &&
     (!rc.useConversions || settings.convertUntilAge === state.targetWindow)
   );
 }
@@ -223,6 +226,9 @@ export function recommendedPlanPatch(state: RecommendationState, settings: Plann
     useConversions: rc.useConversions,
     convertMode: rc.convertMode,
     ...(rc.useConversions ? { convertUntilAge: state.targetWindow } : {}),
+    // The recommended plan is what its card shows, so any years set by hand go
+    // back to the plan's own amounts.
+    ...NO_YEAR_EDITS,
     planCustomized: false,
     decided: { ...settings.decided, plan: Date.now() },
   };

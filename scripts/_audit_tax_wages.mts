@@ -12,8 +12,8 @@
  *  B. Same $120,000 as PENSION instead: federal identical (same ordinary
  *     income), Illinois $0 (retirement income exempt).
  *  C. Senior bonus phaseout on a wagey AGI: wages 200,000, both 65+ →
- *     bonus = 12,000 − 6%·(200,000−150,000) = 9,000; deductions =
- *     32,200 + 2×1,650 + 9,000 = 44,500.
+ *     bonus = 2 × (6,000 − 6%·(200,000−150,000)) = 6,000; deductions =
+ *     32,200 + 2×1,650 + 6,000 = 41,500.
  *  D. NIIT: wages 300,000 + LTG 50,000 → AGI 350,000; NII = 50,000 (wages are
  *     NOT investment income) → NIIT = 3.8%·min(50,000, 100,000) = 1,900.
  */
@@ -48,7 +48,7 @@ check("B: IL exempts the pension ($0)", b.state.tax === 0, `${b.state.tax}`);
 
 // C — senior-bonus phaseout driven by wage AGI
 const c = computeTaxes({ ...base, wages: 200_000, num65Plus: 2 });
-check("C: deductions 44,500 (32,200 + 3,300 + phased 9,000)", Math.abs(c.deductions - 44_500) < 0.01, `${c.deductions}`);
+check("C: deductions 41,500 (32,200 + 3,300 + phased 6,000)", Math.abs(c.deductions - 41_500) < 0.01, `${c.deductions}`);
 
 // D — NIIT: wages raise AGI over the threshold but are not investment income
 const d = computeTaxes({ ...base, wages: 300_000, longTermGains: 50_000 });
