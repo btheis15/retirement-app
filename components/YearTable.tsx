@@ -10,6 +10,7 @@
  * the to-do list, the forecast, the odds, the taxes and every other view at once.
  */
 
+import Link from "next/link";
 import { Fragment, ReactNode, useEffect, useMemo, useState } from "react";
 import { ACCOUNT_KIND_META, Household, spouseIsReal } from "@/lib/accounts";
 import { conversionPicksOf } from "@/lib/defaults";
@@ -336,7 +337,9 @@ export function YearTable({
           , compared with the plan&apos;s own amounts{projection.depleted && !without.depleted ? <strong className="text-tax">, and savings now run short</strong> : null}.{" "}
           <button onClick={() => updateSettings(clearYearEdits(settings))} className="press font-semibold text-primary underline underline-offset-2">
             Put every year back
-          </button>
+          </button>{" "}
+          or{" "}
+          <Link href="/scenarios" className="font-semibold text-primary underline underline-offset-2">compare with the recommendation</Link>.
         </div>
       )}
       <div className="mb-1.5 flex flex-wrap items-center gap-1.5">
@@ -582,6 +585,7 @@ function YearMathPanel({ r, d, name, people }: { r: ProjectionRow; d: number; na
   const f = r.conversionFunding;
   const invest = m.dividends + m.interest;
   const leftover = r.netCash - r.spendingTarget;
+  const homeShort = Math.max(0, -(m.homeSale?.toSavings ?? 0));
   type Line = [sign: string, label: string, n: number];
   const Sum = ({ title, lines, result }: { title: string; lines: Line[]; result: [string, number] }) => (
     <div>
@@ -646,8 +650,10 @@ function YearMathPanel({ r, d, name, people }: { r: ProjectionRow; d: number; na
             ["−", "Income tax (not counting the conversion)", spendTax],
             ["−", "Payroll tax on wages", m.ficaTax],
             ...(leftover < -1 ? [] : [["−", "Left over", leftover] as Line]),
+            ["−", "Health insurance and care", leftover < -1 ? 0 : m.health.total],
+            ["−", "Next home, beyond the sale", leftover < -1 ? 0 : homeShort],
           ]}
-          result={[leftover < -1 ? `Cash in hand (short of ${$(r.spendingTarget)})` : "Your spending", leftover < -1 ? r.netCash : r.spendingTarget]}
+          result={[leftover < -1 ? `Cash in hand (short of ${$(r.spendingTarget)})` : m.health.total + homeShort > 0.5 ? "Everyday spending" : "Your spending", leftover < -1 ? r.netCash : r.spendingTarget - m.health.total - homeShort]}
         />
         <Sum
           title="The year's income tax"
@@ -670,7 +676,7 @@ function YearMathPanel({ r, d, name, people }: { r: ProjectionRow; d: number; na
         <Sum
           title="The tax bill"
           lines={[
-            ["", m.earlyPenalty > 0.5 ? `Federal (${$(m.earlyPenalty)} of it the 10% for money taken before 59½)` : "Federal", m.federalTax],
+            ["", m.earlyPenalty > 0.5 ? `Federal (${$(m.earlyPenalty)} of it the penalty for money taken before 59½)` : "Federal", m.federalTax],
             ["+", "State", m.stateTax],
           ]}
           result={[m.conversionTax > 0.5 ? `Total tax (${$(m.conversionTax)} of it from the conversion)` : "Total tax", r.tax]}
@@ -682,6 +688,7 @@ function YearMathPanel({ r, d, name, people }: { r: ProjectionRow; d: number; na
             ["−", "Withdrawals", r.fromPretax + r.fromTaxable + r.fromRoth],
             ["−", "Conversion's tax, paid from savings or withheld", m.conversionTaxPaid],
             ["+", "Left over and saved", r.leftoverSaved],
+            ["+", "From selling the home", Math.max(0, m.homeSale?.toSavings ?? 0)],
             ["−", "Medicare surcharge paid from savings", m.premiumFromSavings],
             ["+", m.investmentIncomeSpent ? "Growth (after the dividends you spend)" : "Growth", m.growth],
           ]}

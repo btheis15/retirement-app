@@ -17,6 +17,8 @@ import { Household, ageInYear, bucketOf, spouseIsReal } from "./accounts";
 import { convertFromSettings, PlannerSettings, survivorFromSettings, taxPlanParams } from "./defaults";
 import { planYear, PlanParams, YearPlan } from "./optimizer";
 import { conversionParamFor, projectLifetime, ProjectionAssumptions, ProjectionResult, BaseAssumptions } from "./projection";
+import { HomeSale, owedIn, saleOf } from "./home";
+import { lawIn } from "./law";
 import { FilingStatus } from "./tax/constants";
 import { metricsOf } from "./goals";
 import { hasYearEdits } from "./yearEdits";
@@ -25,6 +27,12 @@ import { conversionTradeoff } from "./recommendationWhy";
 /** A genuinely single household (sentinel spouse, birthYear ≤ 1900) files single. */
 export function filingStatusOf(household: Household): FilingStatus {
   return spouseIsReal(household) ? "mfj" : "single";
+}
+
+/** The home sale planned for `year` itself, at today's value. */
+export function homeSaleNow(household: Household, year: number): HomeSale | null {
+  const h = household.home;
+  return h && h.value > 0 && h.saleYear === year ? saleOf(h, h.value, owedIn(h, year, year), 1, filingStatusOf(household)) : null;
 }
 
 export function activeAssumptions(settings: PlannerSettings): ProjectionAssumptions {
@@ -43,6 +51,7 @@ export function activeAssumptions(settings: PlannerSettings): ProjectionAssumpti
     conversionTaxAccounts: settings.conversionTaxAccounts,
     conversionTaxByYear: settings.conversionTaxPlans,
     pretaxByYear: settings.pretaxPicks,
+    law: settings.law,
   };
 }
 
@@ -61,6 +70,7 @@ export function baseAssumptions(settings: PlannerSettings): BaseAssumptions {
  *  accounts first, cash or brokerage first, leftover money, state — travel on
  *  the household itself.) */
 export function yearPlanParams(household: Household, settings: PlannerSettings, year: number): Omit<PlanParams, "conversion"> {
+  const sale = homeSaleNow(household, year);
   return {
     strategy: settings.strategy,
     bracketTarget: settings.bracketTarget,
@@ -71,6 +81,8 @@ export function yearPlanParams(household: Household, settings: PlannerSettings, 
     irmaaMagi: household.priorMagi?.twoYearsAgo || undefined,
     dividendMode: settings.dividendMode,
     pretaxDraw: settings.pretaxPicks?.[String(year)],
+    law: lawIn(settings.law, year),
+    ...(sale ? { homeGain: sale.taxableGain, homeShort: Math.max(0, -sale.toSavings) } : {}),
     ...taxPlanParams(settings, year),
   };
 }

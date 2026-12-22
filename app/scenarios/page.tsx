@@ -2,8 +2,11 @@
 
 import { useMemo } from "react";
 import Link from "next/link";
-import { useStore } from "@/components/HouseholdProvider";
-import { Card, PageTitle, SectionTitle, Pill, Disclaimer, Callout, Explainer, Info, PageSkeleton, AdjustLink, DesktopOnly } from "@/components/ui";
+import { taxScope } from "@/lib/tax/state";
+import { LawBanner } from "@/components/LawWhatIf";
+import { planOnScreen, useStore } from "@/components/HouseholdProvider";
+import { Side, SideBySide } from "@/components/SideBySide";
+import { Card, PageTitle, SectionTitle, Pill, Disclaimer, Callout, Collapsible, Explainer, Info, PageSkeleton, AdjustLink, DesktopOnly } from "@/components/ui";
 import { CompareBars } from "@/components/charts";
 import { ScenarioLab } from "@/components/ScenarioLab";
 import { GOAL_META, metricsOf } from "@/lib/goals";
@@ -27,7 +30,7 @@ import { SOURCES } from "@/lib/sources";
 const sigOf = (c: PlanConfig) => `${c.strategy}|${c.bracketTarget}|${c.useConversions ? c.convertMode : "none"}`;
 
 export default function ScenariosPage() {
-  const { ready, household, settings, updateSettings } = useStore();
+  const { ready, mode, plans, planKey, planName, household, settings, updateSettings } = useStore();
 
   const rm = useMemo(() => returnModel(household.accounts), [JSON.stringify(household.accounts)]);
   const model = rm;
@@ -43,7 +46,14 @@ export default function ScenariosPage() {
   // numbers the plan was chosen on.
   const base: LabAssumptions = recState.labBase;
 
-  const scenarios = useMemo(() => buildScenarios(household, base, recommended), [household, base, recommended]);
+  // An option that comes out the same as one already listed adds nothing to compare.
+  const scenarios = useMemo(() => {
+    const all = buildScenarios(household, base, recommended);
+    const first = all.filter((s) => s.id === "recommended");
+    const twin = (x: (typeof all)[number], y: (typeof all)[number]) =>
+      Math.abs(x.projection.lifetimeTax - y.projection.lifetimeTax) < 1 && Math.abs(x.projection.endingEstateAfterTax - y.projection.endingEstateAfterTax) < 1;
+    return [...first, ...all.filter((s) => s.id !== "recommended")].filter((s, i, list) => !list.slice(0, i).some((y) => twin(s, y)));
+  }, [household, base, recommended]);
 
   const activeConfig: PlanConfig = {
     strategy: settings.strategy,
@@ -92,6 +102,26 @@ export default function ScenariosPage() {
   const resetToRecommended = () => updateSettings(recommendedPlanPatch(recState, settings));
   const keepCurrent = () => updateSettings({ decided: { ...settings.decided, plan: Date.now() } });
 
+  // What the side-by-side can show: every option here, your plan without the
+  // years you set by hand, and your other saved plans.
+  const yoursId = allScenarios.find((s) => s.id === "yours" || cardIsYours(s.config))?.id ?? "yours";
+  const sides = useMemo<Side[]>(() => {
+    const others = plans.filter((p) => (mode === "demo" || p.id !== planKey) && p.household.accounts.length > 0);
+    // With several plans saved, each goes by its own name.
+    const yours = others.length ? planName : "Your plan";
+    const options = allScenarios.map((s) => ({ id: s.id, label: s.id !== yoursId ? s.label : s.id === "yours" ? yours : `${yours} (${s.label})`, household, projection: s.projection }));
+    const mine = options.filter((s) => s.id === yoursId);
+    const plain: Side[] = edited
+      ? [{ id: "plain", label: `${yours}, without your own amounts`, household, projection: projectLifetime(household, activeAssumptions({ ...settings, ...NO_YEAR_EDITS })) }]
+      : [];
+    const saved: Side[] = others
+      .map((p) => {
+        const x = planOnScreen(p);
+        return { id: `plan:${p.id}`, label: p.name, household: x.household, projection: projectLifetime(x.household, activeAssumptions(x.settings)) };
+      });
+    return [...mine, ...plain, ...options.filter((s) => s.id !== yoursId), ...saved];
+  }, [allScenarios, yoursId, edited, household, settings, plans, mode, planKey, planName]);
+
   if (!ready) return <PageSkeleton />;
 
   const withMetrics = allScenarios.map((s) => ({
@@ -122,8 +152,9 @@ export default function ScenariosPage() {
     <div>
       <PageTitle
         title="Compare your options"
-        subtitle="Your plan next to the others, with the evidence, odds and raw numbers for each. You choose."
+        subtitle="Put any two options next to each other: tax, RMDs at each age, and what's left. You choose."
       />
+      <LawBanner className="mb-3" />
 
       {/* ───── Your goal (from Start) + active vs recommended ───── */}
       <SectionTitle>Your goal</SectionTitle>
@@ -191,54 +222,12 @@ export default function ScenariosPage() {
         </p>
       )}
 
-      {/* ───── Assumed return ───── */}
-      <SectionTitle hint={`spending ${moneyCompact(household.annualSpending)}/yr · to age ${settings.endAge}`}>Assumed yearly return</SectionTitle>
-      <Explainer>Built from your holdings ({percent(rm.equityPct, 0)} stocks · {percent(rm.bondPct, 0)} bonds · {percent(rm.cashPct, 0)} cash).</Explainer>
-      <ReturnMethodInfo rm={rm} />
-
-      {/* ───── Bottom line ───── */}
-      <SectionTitle>The bottom line</SectionTitle>
-      <Callout tone="good" icon="🏆" title="Most money left after tax">
-        Of the options we compared, <strong>{mostWealth.label}</strong> leaves the most — about{" "}
-        <strong><M b={allMath}>{money(mostWealth.netWealth)}</M></strong> after tax at age {settings.endAge}
-        {mostWealth.id !== lowestTax.id ? <>. It isn&apos;t the lowest-tax option, but it comes out ahead.</> : <>, and it&apos;s also the lowest-tax option here.</>}
-        {mostWealth.id !== "recommended" && recCard && (
-          <span className="mt-1.5 block">
-            It isn&apos;t the one we recommend, though. <strong>Why:</strong> {whyFor(mostWealth.label)?.text ?? ""}
-          </span>
-        )}
-      </Callout>
-
-      {/* ───── After-tax wealth bars ───── */}
-      <SectionTitle>After-tax money left at age {settings.endAge}</SectionTitle>
-      <Explainer>The true bottom line — what you&apos;d actually keep or pass on, taxes accounted for. Higher is better.</Explainer>
-      <Card>
-        <CompareBars
-          items={ranked.map((p) => ({ label: p.label, value: p.netWealth, color: p.id === mostWealth.id ? HEX.gain : HEX.taxable }))}
-          format={(n) => money(n)}
-          math={allMath}
-        />
-        <Info q="How is &quot;after-tax money left&quot; calculated?">
-          A pre-tax dollar still owes income tax when withdrawn, so to compare fairly we discount leftover pre-tax by your
-          heirs&apos; assumed {percent(settings.heirTaxRate, 0)} rate. The brokerage counts at full value, because heirs
-          get a step-up in basis that wipes out the gain, and Roth counts at full value (already tax-free). An estimate
-          for comparison, not a prediction.
-        </Info>
-      </Card>
-
-      {/* ───── Lifetime tax bars ───── */}
-      <SectionTitle>Total lifetime tax (federal + Illinois)</SectionTitle>
-      <Explainer>Every dollar of tax across the whole projection. Lower looks better — but it&apos;s only half the story (the lowest-tax plan can leave you poorer).</Explainer>
-      <Card>
-        <CompareBars
-          items={ranked.map((p) => ({ label: p.label, value: p.lifetimeTax, color: p.id === lowestTax.id ? HEX.gain : HEX.tax }))}
-          format={(n) => money(n)}
-          math={allMath}
-        />
-      </Card>
+      {/* ───── Any two, side by side ───── */}
+      <SectionTitle>Side by side</SectionTitle>
+      <SideBySide sides={sides} first={yoursId} second={yoursId === "recommended" ? (sides.find((x) => x.id !== yoursId)?.id ?? yoursId) : "recommended"} note={pending ? "The recommendation is still being checked against simulated markets, so its numbers may change." : undefined} />
 
       {/* ───── The options, with Use this plan ───── */}
-      <SectionTitle>Your options, side by side</SectionTitle>
+      <SectionTitle>Every option</SectionTitle>
       <Explainer>Your plan, the one recommended for your goal, and the main alternatives. &quot;Use this plan&quot; switches the whole app to it.{edited ? <> It also clears {yearEditsPhrase(settings)}, so you get exactly the card&apos;s numbers.</> : null}</Explainer>
       <div className="space-y-2 lg:grid lg:grid-cols-2 lg:gap-3 lg:space-y-0">
         {ranked.map((p) => {
@@ -309,6 +298,55 @@ export default function ScenariosPage() {
           );
         })}
       </div>
+
+      <Collapsible title="All the options on one chart" summary="What's left and lifetime tax, ranked, and the return they assume" defaultOpenDesktop={false} className="mt-4">
+      {/* ───── Bottom line ───── */}
+      <SectionTitle>The bottom line</SectionTitle>
+      <Callout tone="good" icon="🏆" title="Most money left after tax">
+        Of the options we compared, <strong>{mostWealth.label}</strong> leaves the most — about{" "}
+        <strong><M b={allMath}>{money(mostWealth.netWealth)}</M></strong> after tax at age {settings.endAge}
+        {mostWealth.id !== lowestTax.id ? <>. It isn&apos;t the lowest-tax option, but it comes out ahead.</> : <>, and it&apos;s also the lowest-tax option here.</>}
+        {mostWealth.id !== "recommended" && recCard && (
+          <span className="mt-1.5 block">
+            It isn&apos;t the one we recommend, though. <strong>Why:</strong> {whyFor(mostWealth.label)?.text ?? ""}
+          </span>
+        )}
+      </Callout>
+
+      {/* ───── After-tax wealth bars ───── */}
+      <SectionTitle>After-tax money left at age {settings.endAge}</SectionTitle>
+      <Explainer>The true bottom line — what you&apos;d actually keep or pass on, taxes accounted for. Higher is better.</Explainer>
+      <Card>
+        <CompareBars
+          items={ranked.map((p) => ({ label: p.label, value: p.netWealth, color: p.id === mostWealth.id ? HEX.gain : HEX.taxable }))}
+          format={(n) => money(n)}
+          math={allMath}
+        />
+        <Info q="How is &quot;after-tax money left&quot; calculated?">
+          A pre-tax dollar still owes income tax when withdrawn, so to compare fairly we discount leftover pre-tax by your
+          heirs&apos; assumed {percent(settings.heirTaxRate, 0)} rate. The brokerage counts at full value, because heirs
+          get a step-up in basis that wipes out the gain, and Roth counts at full value (already tax-free). An estimate
+          for comparison, not a prediction.
+        </Info>
+      </Card>
+
+      {/* ───── Lifetime tax bars ───── */}
+      <SectionTitle>Total lifetime tax ({taxScope(household.state)})</SectionTitle>
+      <Explainer>Every dollar of tax across the whole projection. Lower looks better — but it&apos;s only half the story (the lowest-tax plan can leave you poorer).</Explainer>
+      <Card>
+        <CompareBars
+          items={ranked.map((p) => ({ label: p.label, value: p.lifetimeTax, color: p.id === lowestTax.id ? HEX.gain : HEX.tax }))}
+          format={(n) => money(n)}
+          math={allMath}
+        />
+      </Card>
+
+      {/* ───── Assumed return ───── */}
+      <SectionTitle hint={`spending ${moneyCompact(household.annualSpending)}/yr · to age ${settings.endAge}`}>Assumed yearly return</SectionTitle>
+      <Explainer>Built from your holdings ({percent(rm.equityPct, 0)} stocks · {percent(rm.bondPct, 0)} bonds · {percent(rm.cashPct, 0)} cash).</Explainer>
+      <ReturnMethodInfo rm={rm} />
+
+      </Collapsible>
 
       <Info q="How can paying more tax leave me with more money?" sources={[SOURCES.rothConversion, SOURCES.rmd]} className="mt-3">
         <p className="mb-1.5">Pre-tax accounts (IRA/401k) have a catch: the IRS eventually <em>forces</em> big withdrawals (RMDs), taxed as ordinary income — often at a higher rate than today.</p>

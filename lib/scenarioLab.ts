@@ -80,7 +80,7 @@ export function buildScenarios(
     {
       id: "recommended",
       label: "Recommended for your goal",
-      how: "The plan the app picks for the goal you chose on Start, after testing every withdrawal order × bracket × conversion setting.",
+      how: "The plan the app picks for the goal you chose in Setup, after testing every withdrawal order × bracket × conversion setting.",
       config: recommended,
     },
     {
@@ -157,6 +157,7 @@ export function perYearCSV(scenarios: Pick<Scenario, "label" | "projection">[]):
     "self_social_security", "spouse_social_security", "pension", "other_income", "dividends_and_interest",
     "agi", "deductions", "taxable_income", "federal_tax", "state_tax", "conversion_tax", "payroll_tax", "early_withdrawal_penalty",
     "conversion_from_self", "conversion_from_spouse", "conversion_tax_from_savings_or_withheld", "leftover_saved", "medicare_from_savings",
+    "health_insurance_before_65", "long_term_care_after_insurance", "home_sale_to_savings",
     "growth", "end_pretax", "end_roth", "end_taxable",
   ];
   // Then every account: its RMD, what's taken, what's rolled over, its year-end balance.
@@ -181,6 +182,7 @@ export function perYearCSV(scenarios: Pick<Scenario, "label" | "projection">[]):
         ...[r.math.ssBy.self, r.math.ssBy.spouse, r.math.pension, r.otherIncome, r.math.dividends + r.math.interest,
           r.math.agi, r.math.deductions, r.math.taxableIncome, r.math.federalTax, r.math.stateTax, r.math.conversionTax, r.math.ficaTax, r.math.earlyPenalty,
           r.math.conversionBy.self, r.math.conversionBy.spouse, r.math.conversionTaxPaid, r.leftoverSaved, r.math.premiumFromSavings,
+          r.math.health.marketplaceBy.self + r.math.health.marketplaceBy.spouse, r.math.health.careBy.self + r.math.health.careBy.spouse - r.math.health.careInsuranceBy.self - r.math.health.careInsuranceBy.spouse, r.math.homeSale?.toSavings ?? 0,
           r.math.growth, r.math.endBuckets.pretax, r.math.endBuckets.roth, r.math.endBuckets.taxable].map(Math.round),
         ...[...accounts.keys()].flatMap((id) => {
           const a = r.detail?.accounts.find((x) => x.id === id);

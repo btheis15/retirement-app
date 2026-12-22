@@ -16,7 +16,7 @@ import { createContext, useCallback, useContext, useEffect, useMemo, useRef, use
 import { Account, Household, syncAccountFromHoldings } from "@/lib/accounts";
 import { demoHousehold } from "@/lib/demo";
 import { syncHouseholdDividends } from "@/lib/dividends";
-import { emptyHousehold, DEFAULT_SETTINGS, PlannerSettings } from "@/lib/defaults";
+import { emptyHousehold, DEFAULT_SETTINGS, PlannerSettings, withWindow } from "@/lib/defaults";
 import { NO_YEAR_EDITS } from "@/lib/yearEdits";
 import { returnModel } from "@/lib/returns";
 import { matchReturnChoice, resolveReturnRate } from "@/lib/returnOptions";
@@ -32,6 +32,12 @@ export interface SavedPlan {
   /** When the plan was last touched / its balances last edited (epoch ms). */
   touchedAt: number | null;
   balancesAt: number | null;
+}
+
+/** One of your plans as the app would show it: dividends from its holdings, and
+ *  the settings its people's ages imply. */
+export function planOnScreen(p: SavedPlan): { household: Household; settings: PlannerSettings } {
+  return { household: syncHouseholdDividends(p.household), settings: withWindow(p.settings, p.household) };
 }
 
 interface Store {
@@ -279,7 +285,10 @@ export function HouseholdProvider({ children }: { children: React.ReactNode }) {
 
   const { ready, mode, plans, activeId, demoSettings, demoOverrides, demoSeed, switches } = state;
   const active = plans.find((p) => p.id === activeId) ?? plans[0];
-  const settings = mode === "demo" ? demoSettings : active.settings;
+  const settings = useMemo(
+    () => (mode === "demo" ? withWindow(demoSettings, exampleOf({ demoSeed, demoOverrides })) : withWindow(active.settings, active.household)),
+    [mode, demoSettings, demoSeed, demoOverrides, active.settings, active.household],
+  );
 
   /** Change the active own plan (never the example). */
   const patchPlan = useCallback(
@@ -452,10 +461,10 @@ export function HouseholdProvider({ children }: { children: React.ReactNode }) {
   const updateSettings = useCallback(
     (patch: Partial<PlannerSettings>, opts?: { quiet?: boolean }) => {
       if (latest.current.mode === "demo") {
-        commit((s) => ({ ...s, demoSettings: { ...s.demoSettings, ...patch } }));
+        commit((s) => ({ ...s, demoSettings: { ...withWindow(s.demoSettings, exampleOf(s)), ...patch } }));
         return;
       }
-      patchPlan((p) => ({ ...p, settings: { ...p.settings, ...patch }, ...(opts?.quiet ? {} : { touchedAt: Date.now() }) }));
+      patchPlan((p) => ({ ...p, settings: { ...withWindow(p.settings, p.household), ...patch }, ...(opts?.quiet ? {} : { touchedAt: Date.now() }) }));
     },
     [commit, patchPlan],
   );

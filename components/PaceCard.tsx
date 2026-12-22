@@ -12,6 +12,7 @@
  * calendar year only (lib/defaults progressFor).
  */
 
+import { hasIncomeTax, STATE_TAX } from "@/lib/tax/state";
 import { M } from "@/components/MathPopup";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Card, DesktopOnly, Info } from "@/components/ui";
@@ -60,7 +61,7 @@ function DoneField({ value, onCommit, label }: { value: number | null; onCommit:
 
 export function PaceCard({ pace, incomeNote, bare = false }: { pace: YearPace; incomeNote?: string; bare?: boolean }) {
   const { household, settings, updateSettings } = useStore();
-  const isIllinois = (household.state ?? "IL") === "IL";
+  const myState = household.state ?? "IL";
   const realMonth = new Date().getMonth() + 1;
   const prog = progressFor(settings, pace.year);
   const save = (patch: Partial<YearProgress>) => updateSettings({ yearProgress: { ...prog, ...patch, year: pace.year } });
@@ -263,7 +264,7 @@ export function PaceCard({ pace, incomeNote, bare = false }: { pace: YearPace; i
                 <strong>{money(Math.round(p.amount))}</strong> by {p.when}
               </span>
             ))}
-            {isIllinois ? <>. Illinois expects its own estimates (Form IL-1040-ES) if you&apos;ll owe it more than $1,000</> : null}.
+            {hasIncomeTax(myState) ? <>. {STATE_TAX[myState].name} may expect its own estimated payments too{myState === "IL" ? " (Form IL-1040-ES, if you'll owe it more than $1,000)" : ""}</> : null}.
           </p>
           {(pace.tax.lateIncome.length > 0 || pace.asOfMonth > 4) && (
             <p className="mt-2 text-[12px] leading-snug text-foreground/65">

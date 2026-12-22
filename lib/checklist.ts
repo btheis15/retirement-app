@@ -160,7 +160,7 @@ export function buildChecklist(
         (split.length
           ? `${list(split.map((s) => `${money(Math.round(s.take))} from ${acctName(household, s.account)}`))}. `
           : "") + (plan.early && plan.early.pretaxBy.self + plan.early.pretaxBy.spouse > 0.5
-            ? `Part of it comes out before age 59½, so the IRS adds a 10% penalty (${money(0.1 * (plan.early.pretaxBy.self + plan.early.pretaxBy.spouse))}), counted in your tax.${whyOrder(split)}`
+            ? `Part of it comes out before age 59½, so the IRS adds a penalty (${money(plan.early.penalty)}), counted in your tax.${whyOrder(split)}`
             : `This fills your low tax brackets on purpose — cheap dollars now instead of forced ones later.${whyOrder(split)}`),
     });
   }

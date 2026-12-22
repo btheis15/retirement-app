@@ -7,6 +7,7 @@
  * advice. Confirm with a tax professional before acting.
  */
 
+import { hasIncomeTax, STATE_TAX } from "./tax/state";
 import { Household, sumBuckets, bucketOf, spouseIsReal } from "./accounts";
 import { YearPlan, BracketTarget } from "./optimizer";
 import { ordinaryBracketCeiling, ltcgZeroCeiling } from "./tax/engine";
@@ -66,7 +67,8 @@ export function detectOpportunities(
   const zeroRoom = zeroCeiling - tax.taxableIncome;
   if (zeroRoom > 2_000 && buckets.taxableGain > 1_000) {
     const harvest = Math.min(zeroRoom, buckets.taxableGain);
-    const taxesGains = (household.state ?? "IL") !== "none"; // IL (and most states) tax realized LTCG even when it's federally 0%
+    const st = household.state ?? "IL"; // most states tax realized gains even when they're federally 0%
+    const taxesGains = hasIncomeTax(st);
     out.push({
       id: "cap-gains-harvest",
       icon: "🎁",
@@ -79,10 +81,10 @@ export function detectOpportunities(
         harvest,
       )} of gains — then rebuying — resets your cost basis higher, shrinking future taxable gains.${
         taxesGains
-          ? " Important: Illinois still taxes the realized gain at 4.95%, so it's only free federally."
+          ? ` Important: ${STATE_TAX[st].name} can still tax the realized gain, so it may only be free federally.`
           : ""
       } And only harvest shares you actually plan to SELL during retirement — anything you'd leave to heirs gets a step-up at death that forgives the gain entirely, so realizing it early just pays tax you'd never owe.`,
-      impact: taxesGains ? `Up to ${money(harvest)} of gains at 0% federal (still 4.95% Illinois)` : `Up to ${money(harvest)} of gains realized tax-free`,
+      impact: taxesGains ? `Up to ${money(harvest)} of gains at 0% federal (${STATE_TAX[st].name} may still tax them)` : `Up to ${money(harvest)} of gains realized tax-free`,
       tone: "good",
       sources: [SOURCES.capGains, SOURCES.stepUp, SOURCES.brackets2026],
     });

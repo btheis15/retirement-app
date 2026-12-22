@@ -12,7 +12,10 @@
 import { useCallback, useMemo, useState, useEffect, useRef, useDeferredValue, useTransition, ReactNode } from "react";
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
-import { BeneficiaryQuestion, EarlyMoneyQuestions, PensionSurvivorQuestion } from "./PlanQuestions";
+import { BeneficiaryQuestion, Choices, EarlyMoneyQuestions, FormerSpouseQuestion, PensionQuestions, PensionSurvivorQuestion } from "./PlanQuestions";
+import { HomeHealthCare } from "./HomeHealthCare";
+import { StateQuestion } from "./StateQuestion";
+import { hasIncomeTax, iraFree, STATE_TAX } from "@/lib/tax/state";
 import { useStore } from "@/components/HouseholdProvider";
 import { Card, Pill, Info, Callout, DesktopOnly, Collapsible } from "@/components/ui";
 import { SOURCES } from "@/lib/sources";
@@ -44,8 +47,8 @@ import { buildReturnOptions, matchReturnChoice, describeMix } from "@/lib/return
 import { ReturnMethodInfo } from "@/components/ReturnMethodInfo";
 import { YearField } from "@/components/inputs";
 import { NO_CONVERSION_EDITS, NO_YEAR_EDITS, setConversionYears } from "@/lib/yearEdits";
-import { conversionPickFor, convertFromSettings, decide, isDecided, GoalId, survivorFromSettings, SPEND_MAX, taxFutureSame, taxSourceChosenFor, taxPlanFor, taxPlanParams, ConversionTaxPlan, taxPaymentFor, TaxPaymentMethod, progressFor, SURVIVOR_SPENDING_FACTOR } from "@/lib/defaults";
-import { adjustedAnnualBenefit, fullRetirementAge, earningsTestWithholding, ssChecksInYear, ssFirstCheckMonth, fullBenefit } from "@/lib/socialSecurity";
+import { conversionPickFor, convertFromSettings, decide, isDecided, GoalId, survivorFromSettings, SPEND_MAX, taxFutureSame, taxSourceChosenFor, taxPlanFor, taxPlanParams, ConversionTaxPlan, taxPaymentFor, TaxPaymentMethod, progressFor, SURVIVOR_SPENDING_FACTOR, windowChoices } from "@/lib/defaults";
+import { adjustedAnnualBenefit, fullRetirementAge, earningsTestWithholding, ssChecksInYear, ssFirstCheckMonth, fullBenefit, ssBenefitFactor } from "@/lib/socialSecurity";
 import { useMarketPulse } from "@/components/MarketCheck";
 import { rmdStartAge } from "@/lib/tax/constants";
 import { bucketOf, ACCOUNT_KIND_META, TaxBucket, Household, Account, AccountKind, PretaxOrder, pretaxOrderFor, pretaxOrderChosen, TaxableOrder, taxableOrderFor, taxableOrderChosen, taxableOrderPhrase, splitTaxableDraw, SurplusTo, SURPLUS_TO_UNCHOSEN, defaultRetirementYear, wageForYear, monthsWorkedInYear, otherIncomeForYear, spouseIsReal, WorkIncome, OtherIncomeStream } from "@/lib/accounts";
@@ -85,6 +88,7 @@ const STEP_CHAPTER: Record<string, ChapterId> = {
   goal: "goal",
   spend: "spending",
   "spend-growth": "spending",
+  homehealth: "spending",
   markets: "markets",
   rollconfirm: "conversion",
   convtax: "conversion",
@@ -242,9 +246,9 @@ function IncomeField({
 }
 
 const STREAM_KIND_META: Record<OtherIncomeStream["kind"], { label: string; icon: string; hint: string }> = {
-  rental: { label: "Rental property", icon: "🏠", hint: "Net rent after expenses. Taxed as regular income (federal + Illinois) and counts for the 3.8% investment-income tax." },
-  annuity: { label: "Annuity", icon: "📜", hint: "Taxed like your pension — Illinois exempts it as retirement income." },
-  other: { label: "Other income", icon: "💵", hint: "Royalties, a note someone pays you, misc. — taxed as regular income (federal + Illinois)." },
+  rental: { label: "Rental property", icon: "🏠", hint: "Net rent after expenses. Taxed as regular income and counts for the 3.8% investment-income tax." },
+  annuity: { label: "Annuity", icon: "📜", hint: "Taxed like your pension." },
+  other: { label: "Other income", icon: "💵", hint: "Royalties, a note someone pays you, misc. — taxed as regular income." },
 };
 
 /** Editor for the recurring other-income streams (rental / annuity / other) —
@@ -545,8 +549,8 @@ function WorkCard({ who, household, updateHousehold, year }: { who: "self" | "sp
               ) : (
                 <> — stopping {MONTH_NAMES[stopMonth - 1] === "December" ? `at year-end ${year}` : `end of ${MONTH_NAMES[stopMonth - 1]} ${year}`}.</>
               )}{" "}
-              It covers spending first, so you draw less from savings — and it&apos;s taxed like a paycheck
-              (Illinois included), unlike your retirement income.
+              It covers spending first, so you draw less from savings — and it&apos;s taxed like a paycheck,
+              with payroll tax on top.
             </p>
           )}
         </div>
@@ -581,13 +585,18 @@ function ClaimPicker({ who, household, updateHousehold, onDecide }: { who: "self
   const fra = Math.round(fullRetirementAge(p.birthYear));
   // Every claim age 62–70 — the old three-preset picker couldn't express "claim
   // at 65" at all. FRA keeps its ★.
+  const nowAge = new Date().getFullYear() - p.birthYear;
+  // Someone already collecting knows their check, not their full benefit, so ask
+  // for the check and work back to the full benefit the rest of the app uses.
+  const collecting = nowAge >= p.ssClaimAge;
+  const factor = collecting ? ssBenefitFactor(p.birthYear, p.ssClaimAge) : 1;
   const ages = [62, 63, 64, 65, 66, 67, 68, 69, 70];
   return (
     <div className="rounded-2xl border border-border p-3">
       <div className="flex items-center justify-between gap-2">
         <div>
           <div className="text-[14px] font-semibold">{p.label || (who === "self" ? "You" : "Spouse")}</div>
-          <div className="text-[11px] text-foreground/65">Full retirement age {fra}</div>
+          <div className="text-[11px] text-foreground/65">{collecting ? "Monthly check now" : `Full retirement age ${fra}`}</div>
         </div>
         {/* The user's OWN benefit — we can't know it, so let them enter it. This
             is the full (FRA) monthly amount from their SSA statement; the buttons
@@ -596,12 +605,12 @@ function ClaimPicker({ who, household, updateHousehold, onDecide }: { who: "self
           <span className="text-foreground/65">$</span>
           <input
             inputMode="numeric"
-            aria-label={`${p.label || who} full monthly Social Security benefit at age ${fra}`}
-            value={p.socialSecurityAnnual ? String(Math.round(p.socialSecurityAnnual / 12)) : ""}
+            aria-label={collecting ? `${p.label || who} monthly Social Security check now` : `${p.label || who} full monthly Social Security benefit at age ${fra}`}
+            value={p.socialSecurityAnnual ? String(Math.round((p.socialSecurityAnnual * factor) / 12)) : ""}
             placeholder="0"
             onChange={(e) => {
               const v = Math.max(0, Number(e.target.value.replace(/[^0-9]/g, "")) || 0);
-              updateHousehold({ [who]: { ...p, socialSecurityAnnual: v * 12 } } as never);
+              updateHousehold({ [who]: { ...p, socialSecurityAnnual: (v * 12) / factor } } as never);
             }}
             className="tabular w-16 bg-transparent text-right text-[14px] font-semibold outline-none"
           />
@@ -609,9 +618,13 @@ function ClaimPicker({ who, household, updateHousehold, onDecide }: { who: "self
         </label>
       </div>
       <p className="mt-1 text-[10px] leading-snug text-foreground/65">
-        Your <strong>full benefit at {fra}</strong> (from your SSA statement). The buttons below adjust it for when you claim.
+        {collecting ? (
+          <>The amount <strong>before Medicare is taken out</strong>, on {p.label ? `${p.label}'s` : "their"} own record. Then pick the age it started.</>
+        ) : (
+          <>Your <strong>full benefit at {fra}</strong> (from your SSA statement). The buttons below adjust it for when you claim.</>
+        )}
       </p>
-      {p.socialSecurityAnnual / 12 > 5_500 && (
+      {(p.socialSecurityAnnual * factor) / 12 > 5_500 && (
         <p className="mt-1 rounded-lg bg-tax/10 px-2 py-1 text-[13px] leading-snug text-tax">
           That&apos;s above the largest possible Social Security check (~$5,200/mo in 2026) — double-check
           your statement. Enter the <strong>monthly</strong> amount, not yearly.
@@ -624,7 +637,9 @@ function ClaimPicker({ who, household, updateHousehold, onDecide }: { who: "self
             <button
               key={a}
               onClick={() => {
-                updateHousehold({ [who]: { ...p, ssClaimAge: a } } as never);
+                // A check already coming in stays what it is; only the age it started moves.
+                const pia = collecting && nowAge >= a ? (p.socialSecurityAnnual * factor) / ssBenefitFactor(p.birthYear, a) : p.socialSecurityAnnual;
+                updateHousehold({ [who]: { ...p, ssClaimAge: a, socialSecurityAnnual: pia } } as never);
                 onDecide?.();
               }}
               className={`press rounded-xl border py-1.5 ${on ? "border-primary bg-primary/10" : "border-border"}`}
@@ -632,7 +647,7 @@ function ClaimPicker({ who, household, updateHousehold, onDecide }: { who: "self
               <div className={`text-[13px] font-bold ${on ? "text-primary" : ""}`}>
                 {a}{a === fra ? " ★" : ""}
               </div>
-              <div className="text-[10px] text-foreground/65">{moneyCompact(fullBenefit({ ...household, [who]: { ...p, ssClaimAge: a } }, who).total)}/yr</div>
+              {!(collecting && nowAge >= a) && <div className="text-[10px] text-foreground/65">{moneyCompact(fullBenefit({ ...household, [who]: { ...p, ssClaimAge: a } }, who).total)}/yr</div>}
             </button>
           );
         })}
@@ -977,7 +992,7 @@ export function GuidedPlan({ onSeeDetails }: { onSeeDetails: () => void }) {
   }, [
     household.accounts, household.self, household.spouse, household.pensionAnnual, household.otherIncome,
     household.brokerageDividendsAnnual, household.ordinaryDividendsAnnual, household.taxableInterestAnnual,
-    household.taxExemptInterestAnnual, household.state, household.priorMagi, activeAssumptions,
+    household.taxExemptInterestAnnual, household.state, household.localTaxRate, household.home, household.pensionOwner, household.pensionGov, household.priorMagi, activeAssumptions,
   ]);
   // The recommended plan — the SAME one the Plan and Compare tabs show (see
   // components/useRecommendation). It is chosen at the ACTUAL spending, but that
@@ -1156,7 +1171,9 @@ export function GuidedPlan({ onSeeDetails }: { onSeeDetails: () => void }) {
   const spentDivInt = settings.dividendMode === "spend" ? divIntIncome : 0;
   const fromSavings = spentDivInt + totalDraw;
   const coveredByIncome = totalDraw < 0.5; // no selling/withdrawal needed this year
-  const isIL = (household.state ?? "IL") === "IL";
+  const myState = household.state ?? "IL";
+  const stateName = STATE_TAX[myState].name;
+  const stateFree = hasIncomeTax(myState) && iraFree(myState);
 
   // ---- "What pays for it" context ----
   // Share of this year's spending covered by guaranteed income (SS + pension) vs.
@@ -1507,14 +1524,11 @@ export function GuidedPlan({ onSeeDetails }: { onSeeDetails: () => void }) {
       render: () => {
         const optBtn = (on: boolean) =>
           `press flex w-full items-start gap-3 rounded-2xl border p-3.5 text-left ${on ? "border-primary bg-primary/10" : "border-border"}`;
-        const yearsAway = retYear - year;
-        const selfAgeAtRet = retYear - household.self.birthYear;
         return (
           <div>
             <h2 className="text-xl font-bold leading-snug">A little about you</h2>
             <p className="mt-1 text-[13px] leading-relaxed text-foreground/65">
-              The year you were born sets your ages, when RMDs begin, and how Social Security grows. Tell us when you plan
-              to start retirement, too — you can change any of this anytime.
+              The year you were born sets your ages, when RMDs begin, and how Social Security grows. You can change any of this anytime.
             </p>
 
             <div className="mt-4 space-y-2">
@@ -1565,70 +1579,38 @@ export function GuidedPlan({ onSeeDetails }: { onSeeDetails: () => void }) {
               <NotChosen assumed={aboutHasSpouse ? "a couple" : "just you"} onChoose={() => updateSettings(decide(settings, "household"))} />
             )}
 
-            {/* Planned retirement year */}
+            {/* Retired already, or when */}
             <div className="mt-5 rounded-2xl border border-border p-3">
-              <div className="flex items-center justify-between gap-3">
-                <div className="min-w-0">
-                  <div className="text-[14px] font-semibold">Year you plan to start retirement</div>
-                  <div className="mt-0.5 text-[11px] text-foreground/65">
-                    {yearsAway <= 0 ? "This is now or in the past" : `${yearsAway} ${yearsAway === 1 ? "year" : "years"} from now`}{" "}·
-                    you&apos;d be {selfAgeAtRet} that year
+              <div className="text-[14px] font-semibold">Are you retired?</div>
+              <Choices
+                label="Are you retired?"
+                value={retYear <= year ? "yes" : "no"}
+                options={[{ v: "yes", text: "Yes, or by the end of this year" }, { v: "no", text: "Not yet" }]}
+                onPick={(v) => updateHousehold({ retirementYear: v === "yes" ? year : Math.max(year + 1, household.self.birthYear + 67) })}
+              />
+              {retYear > year && (
+                <>
+                  <div className="mt-3 flex items-center justify-between gap-3">
+                    <div className="text-[13px]">Year you plan to retire</div>
+                    <YearField
+                      value={retYear}
+                      ariaLabel="Year you plan to retire"
+                      min={year}
+                      max={year + 40}
+                      labelFor={(y) => `${y} — age ${y - household.self.birthYear}`}
+                      onChange={(v) => updateHousehold({ retirementYear: v })}
+                      className="w-40"
+                    />
                   </div>
-                </div>
-                <YearField
-                  value={retYear}
-                  ariaLabel="Year you plan to start retirement"
-                  min={year - 5}
-                  max={year + 40}
-                  labelFor={(y) => (y === year ? `${y} — now` : `${y} — age ${y - household.self.birthYear}`)}
-                  onChange={(v) => updateHousehold({ retirementYear: v })}
-                  className="w-40"
-                />
-              </div>
-              <div className="mt-3 grid grid-cols-4 gap-2">
-                {[year, household.self.birthYear + 65, household.self.birthYear + 67, household.self.birthYear + 70]
-                  .map((y) => Math.max(year - 5, Math.min(year + 40, y)))
-                  .filter((y, i, arr) => arr.indexOf(y) === i)
-                  .map((y) => (
-                    <button
-                      key={y}
-                      onClick={() => updateHousehold({ retirementYear: y })}
-                      className={`press rounded-xl border py-2 text-center ${retYear === y ? "border-primary bg-primary/10 text-primary font-semibold" : "border-border text-foreground/65"}`}
-                    >
-                      <div className="text-[14px] font-bold leading-none">{y}</div>
-                      <div className="mt-0.5 text-[10px]">{y === year ? "now" : `age ${y - household.self.birthYear}`}</div>
-                    </button>
-                  ))}
-              </div>
-              <p className="mt-2 text-[13px] leading-snug text-foreground/65">
-                If you&apos;re still working, your pay runs through this year in the plan — set the amount and exact
-                stop month on the <strong>Income</strong> steps. The year-by-year projection starts now; working years
-                are simply years with a paycheck.
-              </p>
+                  <p className="mt-2 text-[12px] leading-snug text-foreground/65">Your pay runs through that year. You set the amount on the Income steps.</p>
+                </>
+              )}
             </div>
 
             {/* State of residence — state income tax. */}
             <div className="mt-5 rounded-2xl border border-border p-3">
               <div className="text-[14px] font-semibold">Which state do you live in?</div>
-              <div className="mt-2 grid grid-cols-2 gap-2">
-                {([
-                  ["IL", "Illinois", "Its 4.95% tax is counted. Illinois doesn't tax IRA/401(k) withdrawals, conversions, pensions or Social Security, only investment income."],
-                  ["none", "Another state", "This app only models Illinois, so no state tax is counted. If your state taxes retirement income, your real tax is higher than shown."],
-                ] as const).map(([code, name, what]) => {
-                  const sel = household.state != null && household.state === code;
-                  return (
-                    <button
-                      key={code}
-                      onClick={() => updateHousehold({ state: code })}
-                      aria-pressed={sel}
-                      className={`press rounded-xl border p-2.5 text-left ${sel ? "border-primary bg-primary/10" : "border-border"}`}
-                    >
-                      <div className={`text-[13.5px] font-semibold ${sel ? "text-primary" : ""}`}>{name}</div>
-                      <div className="mt-0.5 text-[11px] leading-snug text-foreground/65">{what}</div>
-                    </button>
-                  );
-                })}
-              </div>
+              <StateQuestion household={household} onChange={updateHousehold} />
               {household.state == null && (
                 <NotChosen assumed="Illinois (its tax is counted)" onChoose={() => updateHousehold({ state: "IL" })} />
               )}
@@ -1785,8 +1767,8 @@ export function GuidedPlan({ onSeeDetails }: { onSeeDetails: () => void }) {
 
     // STEP — work & earned income. The "I just retired mid-year", "my spouse
     // still works", and "I consult part-time" realities: wages fund spending
-    // before withdrawals, are taxed federally AND by Illinois (unlike retirement
-    // income), raise Medicare/IRMAA and the taxable share of Social Security —
+    // before withdrawals, are taxed federally AND by most states
+    // , raise Medicare/IRMAA and the taxable share of Social Security —
     // and claiming SS early while earning triggers the earnings test (warned on
     // the claim step, which is right after this one so the answer is fresh).
     // The stop year defaults from the retirement year set in "About you", which
@@ -1832,7 +1814,7 @@ export function GuidedPlan({ onSeeDetails }: { onSeeDetails: () => void }) {
         chapter: "income",
         render: () => {
           const adv = rec.claimAdvice;
-          const getsSS = (["self", ...(hasSpouse ? ["spouse"] : [])] as ("self" | "spouse")[]).filter((x) => household[x].socialSecurityAnnual > 0);
+          const getsSS = (["self", ...(hasSpouse ? ["spouse"] : [])] as ("self" | "spouse")[]).filter((x) => !hasSS || household[x].socialSecurityAnnual > 0);
           const collecting = getsSS.length > 0 && getsSS.every((x) => year - household[x].birthYear >= household[x].ssClaimAge);
           return (
             <div>
@@ -1841,7 +1823,7 @@ export function GuidedPlan({ onSeeDetails }: { onSeeDetails: () => void }) {
               </h2>
               <p className="mt-1 text-[13px] leading-relaxed text-foreground/65">
                 {collecting ? (
-                  <>Already collecting, so there&apos;s nothing left to decide. Check that each benefit and claim age below is right: every year of the plan counts on it.</>
+                  <>Already collecting, so there&apos;s nothing left to decide. Enter the monthly check and the age it started: every year of the plan counts on it.</>
                 ) : hasSS ? (
                   <>
                     This is often the single highest-value lever. Claiming later means a bigger, inflation-protected
@@ -1869,10 +1851,11 @@ export function GuidedPlan({ onSeeDetails }: { onSeeDetails: () => void }) {
                 {hasSpouse && <ClaimPicker who="spouse" household={household} updateHousehold={updateHousehold} onDecide={() => updateSettings(decide(settings, "ssClaim"))} />}
                 {!isDecided(settings, "ssClaim") && (household.self.socialSecurityAnnual > 0 || (hasSpouse && household.spouse.socialSecurityAnnual > 0)) && (
                   <NotChosen
-                    assumed={hasSpouse ? `claiming at ${household.self.ssClaimAge} and ${household.spouse.ssClaimAge}` : `claiming at ${household.self.ssClaimAge}`}
+                    assumed={`${collecting ? "started" : "claiming"} at ${household.self.ssClaimAge}${hasSpouse ? ` and ${household.spouse.ssClaimAge}` : ""}`}
                     onChoose={() => updateSettings(decide(settings, "ssClaim"))}
                   />
                 )}
+                {mode !== "demo" && <FormerSpouseQuestion household={household} onChange={updateHousehold} />}
               </div>
             </div>
           );
@@ -1920,6 +1903,7 @@ export function GuidedPlan({ onSeeDetails }: { onSeeDetails: () => void }) {
               onCommit={(v) => updateHousehold({ pensionAnnual: v })}
               readOnly={isDemoIncome}
             />
+            {!isDemoIncome && <PensionQuestions household={household} onChange={updateHousehold} />}
             {!isDemoIncome && settings.survivorModel && <PensionSurvivorQuestion household={household} onChange={updateHousehold} />}
             <StreamsEditor
               streams={household.otherIncome ?? []}
@@ -1990,7 +1974,7 @@ export function GuidedPlan({ onSeeDetails }: { onSeeDetails: () => void }) {
                 2-year lookback means those years — not this plan — set the first
                 two premium years; without them the model guesses from THIS year's
                 (usually much lower) income. Collapsed: it's a refinement, not a gate. */}
-            <Collapsible title="Just retired? Set your first Medicare premiums straight (optional)">
+            <Collapsible defaultOpenDesktop={false} title="Just retired? Set your first Medicare premiums straight (optional)">
               <p className="text-[13px] leading-relaxed text-foreground/65">
                 Medicare sets each year&apos;s premium from your income <strong>two years earlier</strong> — so your{" "}
                 {year} and {year + 1} premiums come from your {year - 2} and {year - 1} tax returns (often working
@@ -2021,10 +2005,9 @@ export function GuidedPlan({ onSeeDetails }: { onSeeDetails: () => void }) {
               <div className="mb-1 font-semibold text-foreground/75">Why the plan asks for each type separately</div>
               Each type is taxed differently, and the difference compounds over a long retirement:{" "}
               <strong>qualified dividends</strong> get the preferential 0/15/20% capital-gains rates;{" "}
-              <strong>ordinary dividends and interest</strong> are taxed like wages; <strong>municipal-bond
-              interest</strong> is federally tax-free but still raises the income that sets your Medicare (IRMAA)
-              premium and how much of your Social Security is taxed. A pension is fully taxable federally — though
-              Illinois exempts it, along with all retirement income.
+              <strong>ordinary dividends and interest</strong> are taxed like wages; <strong>municipal-bond interest</strong>{" "}is federally tax-free but still raises the income that sets your Medicare (IRMAA)
+              premium and how much of your Social Security is taxed. A pension is fully taxable federally;
+              Illinois doesn&apos;t tax it.
             </div>
           </DesktopOnly>
         </div>
@@ -3043,6 +3026,21 @@ export function GuidedPlan({ onSeeDetails }: { onSeeDetails: () => void }) {
   // STEP — market assumptions (return + inflation). These set the MIDDLE of every
   // projection; the forecast still stress-tests across hundreds of paths around them.
   steps.push({
+    key: "homehealth",
+    chapter: "spending",
+    render: () => (
+      <div>
+        <h2 className="text-xl font-bold leading-snug">Your home, health insurance and care</h2>
+        <p className="mb-4 mt-1 text-[13px] leading-relaxed text-foreground/65">
+          Three things that sit outside your {money(household.annualSpending)} of yearly spending. Answer only what applies;
+          a quick no is fine.
+        </p>
+        <HomeHealthCare household={household} settings={settings} onHousehold={updateHousehold} onSettings={updateSettings} />
+      </div>
+    ),
+  });
+
+  steps.push({
     key: "markets",
     chapter: "markets",
     render: () => {
@@ -3498,7 +3496,7 @@ export function GuidedPlan({ onSeeDetails }: { onSeeDetails: () => void }) {
                 <div>
                   <div className="mb-1 text-[12px] font-medium text-foreground/70">Keep converting through age</div>
                   <div className="grid grid-cols-4 gap-2 text-[13px]">
-                    {[70, 73, 75, 80].map((a) => (
+                    {windowChoices(year - household.self.birthYear, settings.convertUntilAge).map((a) => (
                       <button
                         key={a}
                         onClick={() => updateSettings({ convertUntilAge: a, planCustomized: true, ...decide(settings, "plan") })}
@@ -4806,7 +4804,7 @@ export function GuidedPlan({ onSeeDetails }: { onSeeDetails: () => void }) {
               )}
               <Row label="…Sold or withdrawn from your accounts" value={<M t="withdrawals">{money(totalDraw)}</M>} sub />
               <div className="my-1 border-t border-border/60" />
-              {plan.early && <Row label={`…10% IRS penalty for money taken before 59½ (in the tax below)`} value={<M t="withdrawals">{money(plan.early.penalty)}</M>} sub />}
+              {plan.early && <Row label={`…IRS penalty for money taken before 59½ (in the tax below)`} value={<M t="withdrawals">{money(plan.early.penalty)}</M>} sub />}
               <Row label="Less income tax on it" value={<>− <M t="tax">{money(plan.tax.totalTax - plan.conversionTax)}</M></>} />
               <Row label="Yours to spend" value={<M t="spending">{money(Math.min(plan.netCash, spending))}</M>} bold />
               {plan.netCash - spending > 0.5 && <Row label="Left over, saved for you" value={<M t="spending">{money(plan.netCash - spending)}</M>} />}
@@ -5047,7 +5045,7 @@ export function GuidedPlan({ onSeeDetails }: { onSeeDetails: () => void }) {
                     <div className="tabular text-sm font-bold text-tax"><M t="tax">{moneyCompact(shown.federalTax)}</M></div>
                   </div>
                   <div className="rounded-xl border border-border bg-background/60 p-2 text-center">
-                    <div className="text-[10px] uppercase tracking-wide text-foreground/65">{isIL ? "Illinois" : "State"} (4.95%)</div>
+                    <div className="text-[10px] uppercase tracking-wide text-foreground/65">{hasIncomeTax(myState) ? stateName : "State"}</div>
                     <div className="tabular text-sm font-bold text-tax"><M t="tax">{moneyCompact(shown.stateTax)}</M></div>
                   </div>
                 </div>
@@ -5056,11 +5054,11 @@ export function GuidedPlan({ onSeeDetails }: { onSeeDetails: () => void }) {
                     Federal is about $0 because most of your income is qualified dividends &amp; long-term gains, which
                     get a <strong>0% federal rate</strong> while your taxable income stays under about{" "}
                     {money(ltcgZeroCeiling(planNoConv.filingStatus))}
-                    {isIL ? <> — Illinois still taxes that investment income at 4.95% (the {moneyCompact(t.stateTax)}).</> : "."}
+                    {t.stateTax > 0.5 ? <>. {stateName} still taxes that income (the {moneyCompact(t.stateTax)}).</> : "."}
                   </p>
-                ) : isIL ? (
+                ) : stateFree ? (
                   <p className="mt-2 text-[12px] text-foreground/65">
-                    🟢 Illinois taxes only your investment income — withdrawals, RMDs, pension, and Social Security are state-tax-free.
+                    🟢 {STATE_TAX[myState].note}
                   </p>
                 ) : null}</DesktopOnly>
               </div>
@@ -5335,9 +5333,9 @@ export function GuidedPlan({ onSeeDetails }: { onSeeDetails: () => void }) {
                   You decide whether to do this back on the <strong>&ldquo;Confirm your Roth conversion&rdquo;</strong> step — this is
                   just the detailed comparison behind that choice.
                 </p>
-                {isIL && (
+                {stateFree && (
                   <p className="mt-2 rounded-xl bg-gain/10 px-3 py-2 text-[12px] text-gain">
-                    🟢 In Illinois the conversion itself is <strong>state-tax-free</strong> — you only owe federal tax to do it.
+                    🟢 In {stateName} the conversion itself is <strong>state-tax-free</strong> — you only owe federal tax to do it.
                   </p>
                 )}
               </div>

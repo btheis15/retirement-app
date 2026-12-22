@@ -1,12 +1,11 @@
 /** Shared formatters. Keep all display formatting here. */
 
+// Built once: making a formatter costs far more than using one.
+const usd = (digits: number) => new Intl.NumberFormat("en-US", { style: "currency", currency: "USD", minimumFractionDigits: digits, maximumFractionDigits: digits });
+const [WHOLE, CENTS] = [usd(0), usd(2)];
+
 export function money(n: number, opts?: { cents?: boolean }): string {
-  return n.toLocaleString("en-US", {
-    style: "currency",
-    currency: "USD",
-    minimumFractionDigits: opts?.cents ? 2 : 0,
-    maximumFractionDigits: opts?.cents ? 2 : 0,
-  });
+  return (opts?.cents ? CENTS : WHOLE).format(n);
 }
 
 /** Compact money for tight spots: $1.2M, $850K, $4,300. */

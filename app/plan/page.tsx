@@ -2,6 +2,8 @@
 
 import { useMemo, useState, useEffect, ReactNode } from "react";
 import Link from "next/link";
+import { hasIncomeTax, iraFree, STATE_TAX, taxScope } from "@/lib/tax/state";
+import { LawBanner } from "@/components/LawWhatIf";
 import { useStore } from "@/components/HouseholdProvider";
 import { YearTable } from "@/components/YearTable";
 import { AccountAmounts, M, MathBar, MathScope } from "@/components/MathPopup";
@@ -39,7 +41,7 @@ import {
   ssChecksInYear,
   ssFirstCheckMonth, fullBenefit, ssPlanFor } from "@/lib/socialSecurity";
 import { ageInYear, bucketOf, Household, spouseIsReal, wageForYear, monthsWorkedInYear, taxableOrderFor } from "@/lib/accounts";
-import { conversionPickFor, convertFromSettings, GoalId, PlannerSettings, progressFor, survivorFromSettings, taxFutureSame, taxPlanFor, taxSourceChosenFor, taxPaymentFor, YearDecision } from "@/lib/defaults";
+import { conversionPickFor, convertFromSettings, GoalId, PlannerSettings, progressFor, survivorFromSettings, taxFutureSame, taxPlanFor, taxSourceChosenFor, taxPaymentFor, windowChoices, YearDecision } from "@/lib/defaults";
 import { NO_CONVERSION_EDITS } from "@/lib/yearEdits";
 import { MonteCarloResult } from "@/lib/monteCarlo";
 import { computeMonteCarlo } from "@/lib/mcClient";
@@ -68,7 +70,8 @@ export default function PlanPage() {
   // real-life transaction is what marks the step done.
   const [markingDone, setMarkingDone] = useState<{ step: DoneStep; doneKey: string; label: string; amount: number } | null>(null);
   const year = useMemo(() => new Date().getFullYear(), []);
-  const taxScopeLabel = (household.state ?? "IL") === "IL" ? "federal + Illinois" : "federal";
+  const taxScopeLabel = taxScope(household.state);
+  const stateFree = hasIncomeTax(household.state ?? "IL") && iraFree(household.state);
   // "The plan ages": the calendar rolled past the last confirmation, or manually
   // entered balances (accounts without ticker holdings) haven't been touched in
   // 6+ months. Ticker holdings reprice automatically and don't go stale.
@@ -380,14 +383,13 @@ export default function PlanPage() {
     return pending.length ? `First check ${pending[0].year} (${pending[0].name} at ${pending[0].age})` : undefined;
   })();
 
-  const answers = buildAnswers(household, settings, year);
-
   const convMath = () => compareBreakdown("With and without Roth conversions", [{ label: "With conversions", proj: convImpact!.withConv }, { label: "Without", proj: convImpact!.noConv }], settings.heirTaxRate);
 
   return (
     <MathScope household={household} projection={activeProj} plan={planConv}>
     <div>
       <PageTitle title={`What to do in ${year}`} subtitle="Your plan, step by step — then the why, and the detail if you want it." />
+      <LawBanner className="mb-3" />
 
       {mode === "own" && lastReview && lastReview.quarter < quarter.key && (
         <div className="mt-3 flex items-center justify-between gap-3 rounded-2xl border border-primary/25 bg-primary/[0.05] px-3.5 py-2.5 text-[13px] text-foreground/75">
@@ -437,10 +439,6 @@ export default function PlanPage() {
           isDemo={mode === "demo"}
         />
       </div>
-      <SpendingOddsCard household={household} settings={settings} confidence={confidence} />
-
-      <DecisionsCard year={year} className="mt-3" />
-
       {/* ---------- The plan ages: nudge when the calendar rolled or balances
            went stale. One banner at a time; new-tax-year wins (it has a real
            deadline behind it — new constants, a re-sized conversion). ---------- */}
@@ -564,6 +562,8 @@ export default function PlanPage() {
       <ComingUp entries={timeline} />
 
       {/* ---------- 3. WHY — one short reason per decision, detail one tap away ---------- */}
+      <SpendingOddsCard household={household} settings={settings} confidence={confidence} />
+      <DecisionsCard year={year} className="mt-3" />
       <SectionTitle>Why this plan</SectionTitle>
       <div className="space-y-2.5 lg:grid lg:grid-cols-2 lg:gap-3 lg:space-y-0">
         <WhyCard
@@ -603,7 +603,7 @@ export default function PlanPage() {
                 A big pre-tax balance carries a deferred IRS bill. From age 73–75 the IRS forces out a rising share every
                 year (RMDs), taxed as ordinary income whether you need it or not. Converting in your low-bracket years pays
                 that tax at a known, lower rate, and the Roth then grows tax-free with no forced withdrawals ever.
-                {(household.state ?? "IL") === "IL" && " Illinois doesn't tax the conversion at all."}
+                {stateFree && ` ${STATE_TAX[household.state ?? "IL"].name} doesn't tax the conversion at all.`}
               </>
             }
           >
@@ -624,13 +624,14 @@ export default function PlanPage() {
         {ssCards.length > 0 && (
           <WhyCard
             icon="🏦"
-            title="When Social Security starts"
-            action={<AdjustLink step="ssclaim" label="See what waiting is worth" />}
+            title={ssCards.every((c) => c.started) ? "Your Social Security" : "When Social Security starts"}
+            action={<AdjustLink step="ssclaim" label={ssCards.every((c) => c.started) ? "Change" : "See what waiting is worth"} />}
           >
             {ssCards.map((c, i) => (
               <span key={c.name} className="block">
-                <strong>{c.name}</strong> claims at {c.age} — about <strong><M t="ss" who={spouseIsReal(household) ? c.who : "both"}>{money(Math.round(c.monthly))}/mo</M></strong>
-                {c.started ? " (already started)" : `, from ${c.year}`}
+                <strong>{c.name}</strong> {c.started ? "started" : "claims"} at {c.age} — about{" "}
+                <strong>{c.started ? <M t="ss" who={spouseIsReal(household) ? c.who : "both"}>{money(Math.round(c.monthly))}/mo</M> : `${money(Math.round(c.monthly))}/mo`}</strong>
+                {c.started ? "" : `, from ${c.year}`}
                 {i === ssCards.length - 1 ? "." : ";"}
               </span>
             ))}
@@ -692,10 +693,6 @@ export default function PlanPage() {
       <SectionTitle>Your full report</SectionTitle>
       <QuarterlyReviewCard quarter={quarter} nextLabel={nextQuarter(quarter).label} last={lastReview} />
 
-      {/* ---------- 4. YOUR ANSWERS — every decision, one tap from its step ---------- */}
-      <SectionTitle>Your answers</SectionTitle>
-      <YourAnswers rows={answers} />
-
       {/* ---------- 5. THE DETAILS — everything else, collapsed ---------- */}
       <SectionTitle>The details</SectionTitle>
       <div className="space-y-2">
@@ -735,7 +732,7 @@ export default function PlanPage() {
             <span className="tabular"><M t="spending">{money(plan.grossInflow)}</M></span>
           </div>
           <div className="flex justify-between">
-            <span className="text-foreground/65">− Tax (federal + {plan.tax.state.state === "IL" ? "Illinois" : "state"})</span>
+            <span className="text-foreground/65">− Tax ({taxScopeLabel})</span>
             <span className="tabular text-tax">− <M t="tax">{money(plan.tax.totalTax)}</M></span>
           </div>
           {leftover > 0.5 ? (
@@ -822,9 +819,11 @@ export default function PlanPage() {
           </Collapsible>
         )}
 
-        <Collapsible title="Social Security: when to claim" summary="Your check at every claim age, breakeven, and the survivor angle" defaultOpenDesktop={false}>
-          <SsTiming household={household} year={year} />
-        </Collapsible>
+        {ssCards.some((c) => !c.started) && (
+          <Collapsible title="Social Security: when to claim" summary="Your check at every claim age, breakeven, and the survivor angle" defaultOpenDesktop={false}>
+            <SsTiming household={household} year={year} />
+          </Collapsible>
+        )}
 
       <Collapsible
         eyebrow="under the hood"
@@ -992,37 +991,20 @@ export default function PlanPage() {
           <Row label="Capital gains tax" value={<M t="tax">{money(planConv.tax.capitalGainsTax)}</M>} />
           {planConv.tax.niit > 0 && <Row label="Net investment income tax" value={money(planConv.tax.niit)} />}
           {(planConv.conversionFunding?.penalty ?? 0) + (planConv.early?.penalty ?? 0) > 0.5 && (
-            <Row label="10% penalty on money taken before 59½" value={<M t="tax">{money((planConv.conversionFunding?.penalty ?? 0) + (planConv.early?.penalty ?? 0))}</M>} />
+            <Row label="Penalty on money taken before 59½" value={<M t="tax">{money((planConv.conversionFunding?.penalty ?? 0) + (planConv.early?.penalty ?? 0))}</M>} />
           )}
+          {(planConv.tax.aca?.credit ?? 0) > 0.5 && <Row label="Health-insurance credit" value={<>− <M t="tax">{money(planConv.tax.aca!.credit)}</M></>} />}
           <Row label="Federal tax" value={<M t="tax">{money(planConv.tax.federalTax)}</M>} />
-          <Row label={`${planConv.tax.state.stateName} state tax (${percent(planConv.tax.state.rate, 2)})`} value={<M t="tax">{money(planConv.tax.stateTax)}</M>} />
+          <Row label={hasIncomeTax(planConv.tax.state.state) ? `${planConv.tax.state.stateName} state tax` : "State tax"} value={<M t="tax">{money(planConv.tax.stateTax)}</M>} />
           <Row label="Total tax (federal + state)" value={<M t="tax">{money(planConv.tax.totalTax)}</M>} bold tone="tax" />
         </div>
-        {planConv.tax.state.state === "IL" && (
+        {planConv.tax.state.state !== "none" && (
           <p className="mt-3 rounded-xl bg-gain/5 px-3 py-2 text-[12px] text-foreground/65">
-            🟢 Illinois taxes only your investment income (interest, dividends, capital gains) at a flat 4.95% — your
-            IRA/401(k) withdrawals, RMDs, Roth conversions, pension, and Social Security are all <strong>state-tax-free</strong>.
+            {planConv.tax.state.note}
           </p>
         )}
       </Card>
         </Collapsible>
-      </div>
-
-      {/* ---------- Go deeper ---------- */}
-      <SectionTitle>Go deeper</SectionTitle>
-      <div className="grid grid-cols-2 gap-2">
-        {[
-          { href: "/projection", icon: "📊", title: "Forecast", sub: "Every year to age " + settings.endAge },
-          { href: "/scenarios", icon: "⚖️", title: "Compare", sub: "Try other strategies" },
-          { href: "/accounts", icon: "💼", title: "Accounts", sub: "Balances & holdings" },
-          { href: "/learn", icon: "📖", title: "Learn", sub: "The rules, in plain English" },
-        ].map((c) => (
-          <Link key={c.href} href={c.href} className="press rounded-2xl border border-border bg-card p-3.5" style={{ boxShadow: "var(--shadow-card)" }}>
-            <div className="text-xl">{c.icon}</div>
-            <div className="mt-1 text-[14px] font-semibold">{c.title} →</div>
-            <div className="text-[12px] text-foreground/65">{c.sub}</div>
-          </Link>
-        ))}
       </div>
 
       {/* ---------- Advanced: tune the strategy yourself (collapsed by default) ---------- */}
@@ -1643,7 +1625,8 @@ function ConvertUntilControl({
   settings: PlannerSettings;
   updateSettings: (p: Partial<PlannerSettings>) => void;
 }) {
-  const opts = [70, 73, 75, 80];
+  const { household } = useStore();
+  const opts = windowChoices(new Date().getFullYear() - household.self.birthYear, settings.convertUntilAge);
   return (
     <div>
       <div className="text-[11px] font-medium text-foreground/65">Keep rolling through age</div>
@@ -1697,9 +1680,9 @@ function RolloverPlanCard({ conv }: { conv: ConversionImpact }) {
           <strong className="text-tax"><M b={convMath}>{money(conv.peakRmdBaseline)}</M></strong> down to{" "}
           <strong className="text-gain"><M b={convMath}>{money(conv.peakRmdWithConversions)}</M></strong>.
         </p>
-        {(household.state ?? "IL") === "IL" && (
+        {hasIncomeTax(household.state ?? "IL") && iraFree(household.state) && (
           <p className="mt-2 rounded-lg bg-gain/10 px-2.5 py-1.5 text-[12px] text-gain">
-            🟢 In Illinois the conversion itself is <strong>state-tax-free</strong> — you only owe federal tax to convert,
+            🟢 In {STATE_TAX[household.state ?? "IL"].name} the conversion itself is <strong>state-tax-free</strong> — you only owe federal tax to convert,
             which makes converting more attractive here than in most states.
           </p>
         )}

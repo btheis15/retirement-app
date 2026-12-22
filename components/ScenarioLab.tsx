@@ -313,7 +313,7 @@ export function ScenarioLab({
             <li><strong>Pre-tax / Broker-cash / Roth</strong> — where that year&apos;s spending was pulled from.</li>
             <li><strong>→Roth</strong> — pre-tax dollars converted to Roth that year (not spent).</li>
             <li><strong>MAGI</strong> — modified adjusted gross income; it sets your Medicare (IRMAA) tier two years later.</li>
-            <li><strong>Rate</strong> — the top federal bracket your ordinary income reached. <strong>Tax</strong> is federal + Illinois that year.</li>
+            <li><strong>Rate</strong> — the top federal bracket your ordinary income reached. <strong>Tax</strong> is federal and state tax that year.</li>
             <li><strong>End total</strong> — all accounts combined at year-end (nominal).</li>
           </ul>
         </Info>

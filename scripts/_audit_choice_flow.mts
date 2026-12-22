@@ -80,7 +80,7 @@ async function consumers(h: Household, s: PlannerSettings) {
   const ctx = buildPlanContext(h, s, Y);
   const report = buildReport(h, s, NOW);
   // The recommender scoring the user's own plan config at the user's window.
-  const recIn = { ...recommendationInputs(s), convertUntilAge: s.convertUntilAge };
+  const recIn = { ...recommendationInputs(s, h), convertUntilAge: s.convertUntilAge };
   const cfg = { strategy: s.strategy, bracketTarget: s.bracketTarget, useConversions: s.useConversions, convertMode: s.convertMode };
   const recScored = evaluateConfig(h, recIn, { config: cfg, label: "yours" }).projection;
   // The Compare tab / scenario lab with the user's base.
@@ -214,6 +214,25 @@ await testChoice("State: another state", H({ state: "none" }), {
   decisionId: "state",
   decisionTarget: (h, s) => ({ h: { ...h, state: "none" } as Household, s }),
 });
+const self = (patch: Partial<Household["self"]>) => (h: Household, s: PlannerSettings) => ({ h: { ...h, self: { ...h.self, ...patch } } as Household, s });
+await testChoice("State: California", H({ state: "CA" }), { reaches: "forecast" });
+await testChoice("County tax rate", H({ localTaxRate: 0.01 }), { reaches: "forecast", baseHH: { ...HH, state: "MD" } as Household });
+await testChoice("Whose pension", H({ pensionOwner: "self" }), { reaches: "forecast", baseHH: { ...HH, pensionAnnual: 60_000, pensionSurvivorShare: 0.5 } as Household, decisionId: "pensionOwner", decisionTarget: (h, s) => ({ h, s }) });
+await testChoice("Government pension", H({ pensionGov: true }), { reaches: "forecast", baseHH: { ...HH, state: "NY", pensionAnnual: 60_000 } as Household });
+await testChoice("Home", H({ home: { value: 800_000 } }), { reaches: "forecast", decisionId: "home" });
+await testChoice("Selling the home", H({ home: { value: 800_000, basis: 100_000, saleYear: Y } }), { reaches: "forecast" });
+await testChoice("Long-term care", self({ care: { annual: 80_000, startAge: 80, years: 3 } }), { reaches: "forecast", decisionId: "care" });
+await testChoice("Marketplace insurance", self({ marketplaceMonthly: 1_100 }), {
+  reaches: "forecast",
+  baseHH: { ...HH, self: { ...HH.self, birthYear: Y - 61, ssClaimAge: 67 } } as Household,
+  decisionId: "marketplace",
+});
+await testChoice("Former spouse's record", self({ former: { kind: "divorced", annual: 40_000, birthYear: Y - 70 } }), {
+  reaches: "forecast",
+  baseHH: { ...HH, self: { ...HH.self, socialSecurityAnnual: 6_000 }, spouse: { label: "", birthYear: 1900, socialSecurityAnnual: 0, ssClaimAge: 67 }, accounts: HH.accounts.map((a) => ({ ...a, owner: "self" })) } as Household,
+});
+await testChoice("After-tax IRA money", (h, s) => ({ h: { ...h, accounts: h.accounts.map((a) => (a.id === "li" ? { ...a, afterTax: 200_000 } : a)) } as Household, s }), { reaches: "forecast" });
+await testChoice("Law test", S({ law: { ssCut: 0.22, ssFrom: Y, taxUp: 0.15, taxFrom: Y } }), { reaches: "forecast" });
 
 // ── Stale-state / carry-over ──
 {
@@ -242,7 +261,7 @@ await testChoice("State: another state", H({ state: "none" }), {
 {
   // A decision made on the example household is not the user's (store keeps them apart).
   const src = readFileSync(new URL("../components/HouseholdProvider.tsx", import.meta.url), "utf8");
-  check("the example's settings (and decisions) are stored apart from the user's plans", /const settings = mode === "demo" \? demoSettings : active\.settings/.test(src) && /decided: undefined/.test(src));
+  check("the example's settings (and decisions) are stored apart from the user's plans", /mode === "demo" \? withWindow\(demoSettings, .*: withWindow\(active\.settings, active\.household\)/.test(src) && /decided: undefined/.test(src));
 }
 {
   // No screen builds its own partial assumptions any more: every projection /

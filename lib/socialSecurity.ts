@@ -105,7 +105,7 @@ export function spousalFactor(birthYear: number, startAge: number): number {
   return 1 - (Math.min(36, early) * 25) / 3600 - (Math.max(0, early - 36) * 5) / 1200;
 }
 
-type SsPerson = { birthYear: number; ssClaimAge: number; ssFiledAge?: number; socialSecurityAnnual: number; birthMonth?: number; ssFirstCheck?: { year: number; month: number } };
+type SsPerson = { birthYear: number; ssClaimAge: number; ssFiledAge?: number; socialSecurityAnnual: number; birthMonth?: number; ssFirstCheck?: { year: number; month: number }; former?: FormerSpouse };
 export interface SpousalTopUp {
   /** Who gets it, and whose record it's paid on. */
   who: "self" | "spouse";
@@ -151,14 +151,70 @@ export function spousalChecksInYear(h: { self: SsPerson; spouse: SsPerson }, t: 
   return Math.min(ssChecksInYear(h[t.who], year), ssChecksInYear({ ...w, ssClaimAge: w.ssFiledAge ?? w.ssClaimAge }, year));
 }
 
+export interface FormerBenefit {
+  kind: "divorced" | "died";
+  startAge: number;
+  startYear: number;
+  /** divorced: half of theirs, your own full amount it tops up, and the cut for
+   *  starting early. died: all of theirs, and the cut for starting before full
+   *  retirement age. */
+  base: number;
+  own: number;
+  factor: number;
+  /** A full year once it and your own check have both started: the part above your own check. */
+  annual: number;
+  /** died: a full year of the survivor benefit itself. */
+  whole: number;
+}
+
+/** What someone filing alone gets on a former or late spouse's record.
+ *  Divorced after 10+ years: topped up to half of theirs, once the ex is 62 and
+ *  this person has claimed. Widowed: the larger of the two checks; the survivor
+ *  one can start at 60, on its own schedule. */
+export function formerBenefit(h: { self: SsPerson; spouse: SsPerson }): FormerBenefit | null {
+  const p = h.self;
+  const x = p.former;
+  if (h.spouse.birthYear > 1900 || !x || !(x.annual > 0)) return null;
+  if (x.kind === "divorced") {
+    const own = Math.max(p.socialSecurityAnnual, adjustedAnnualBenefit(p.socialSecurityAnnual, p.birthYear, p.ssClaimAge), 0);
+    const base = x.annual / 2;
+    if (base - own <= 0.5) return null;
+    const startAge = Math.max(p.ssClaimAge, x.birthYear + CLAIM_MIN - p.birthYear);
+    const factor = spousalFactor(p.birthYear, startAge);
+    return { kind: x.kind, startAge, startYear: Math.ceil(p.birthYear + startAge), base, own, factor, annual: (base - own) * factor, whole: 0 };
+  }
+  const startAge = Math.max(SURVIVOR_MIN_AGE, x.startAge ?? p.ssClaimAge);
+  const factor = survivorBenefitFactor(p.birthYear, startAge);
+  const whole = x.annual * factor;
+  const own = adjustedAnnualBenefit(p.socialSecurityAnnual, p.birthYear, p.ssClaimAge);
+  // Never above their own check, and never before it: nothing to add.
+  if (whole <= own && startAge >= p.ssClaimAge) return null;
+  return { kind: x.kind, startAge, startYear: p.birthYear + startAge, base: x.annual, own, factor, annual: Math.max(0, whole - own), whole };
+}
+
+/** The part of `year`'s Social Security that comes from a former spouse's record. */
+export function formerInYear(h: { self: SsPerson; spouse: SsPerson }, year: number): number {
+  const b = formerBenefit(h);
+  if (!b || year < b.startYear) return 0;
+  const p = h.self;
+  const ownChecks = p.socialSecurityAnnual > 0 ? ssChecksInYear(p, year) : 0;
+  const checks = ssChecksInYear({ ...p, ssClaimAge: b.startAge, ssFirstCheck: p.ssFirstCheck }, year);
+  if (b.kind === "divorced") return (b.annual * Math.min(checks, ownChecks || checks)) / 12;
+  // Months with the survivor check only pay all of it; once both could, the larger one.
+  const onlyMonths = Math.max(0, checks - ownChecks);
+  return (b.whole * onlyMonths + b.annual * Math.min(checks, ownChecks)) / 12;
+}
+
 /** One person's yearly check once everything has started: their own plus any
  *  spousal top-up (this year's dollars, before any earnings test). */
-export function fullBenefit(h: { self: SsPerson; spouse: SsPerson }, who: "self" | "spouse"): { own: number; spousal: number; total: number; topUp: SpousalTopUp | null } {
+export function fullBenefit(h: { self: SsPerson; spouse: SsPerson }, who: "self" | "spouse"): { own: number; spousal: number; total: number; topUp: SpousalTopUp | null; former: FormerBenefit | null } {
   const p = h[who];
   const own = adjustedAnnualBenefit(p.socialSecurityAnnual, p.birthYear, p.ssClaimAge);
   const t = spousalTopUp(h);
   const topUp = t?.who === who ? t : null;
-  return { own, spousal: topUp?.annual ?? 0, total: own + (topUp?.annual ?? 0), topUp };
+  const former = who === "self" ? formerBenefit(h) : null;
+  const spousal = (topUp?.annual ?? 0) + (former?.annual ?? 0);
+  return { own, spousal, total: own + spousal, topUp, former };
 }
 
 /** What one person will collect and from when, for the read-outs around the app.
@@ -166,8 +222,10 @@ export function fullBenefit(h: { self: SsPerson; spouse: SsPerson }, who: "self"
 export function ssPlanFor(h: { self: SsPerson; spouse: SsPerson }, who: "self" | "spouse") {
   const p = h[who];
   const b = fullBenefit(h, who);
-  const startYear = b.own > 0.5 || !b.topUp ? p.birthYear + p.ssClaimAge : b.topUp.startYear;
-  return { ...b, any: b.total > 0.5, startYear, startAge: startYear - p.birthYear, spousalLater: b.topUp && b.topUp.startYear > startYear ? b.topUp.startYear : null };
+  const other = b.topUp ?? b.former;
+  const claimYear = p.birthYear + p.ssClaimAge;
+  const startYear = b.former?.kind === "died" ? Math.min(b.former.startYear, b.own > 0.5 ? claimYear : Infinity) : b.own > 0.5 || !other ? claimYear : other.startYear;
+  return { ...b, any: b.total > 0.5, startYear, startAge: startYear - p.birthYear, spousalLater: other && other.startYear > startYear ? other.startYear : null };
 }
 
 /** Social Security actually arriving in `year` for one person, before any
@@ -176,7 +234,9 @@ export function ssInYear(h: { self: SsPerson; spouse: SsPerson }, who: "self" | 
   const b = fullBenefit(h, who);
   const ownChecks = b.own > 0.5 ? ssChecksInYear(h[who], year) : 0;
   const spChecks = b.topUp ? spousalChecksInYear(h, b.topUp, year) : 0;
-  return { amount: (b.own * ownChecks + b.spousal * spChecks) / 12, checks: Math.max(ownChecks, spChecks) };
+  const former = who === "self" ? formerInYear(h, year) : 0;
+  const formerChecks = former > 0 && b.former ? ssChecksInYear({ ...h[who], ssClaimAge: b.former.startAge }, year) : 0;
+  return { amount: (b.own * ownChecks + (b.topUp?.annual ?? 0) * spChecks) / 12 + former, checks: Math.max(ownChecks, spChecks, formerChecks) };
 }
 
 /** Annual benefit at a claim age, given the PIA (full-retirement-age) benefit. */
@@ -219,6 +279,7 @@ export function ssChecksInYear(
 // ─── The retirement earnings test ────────────────────────────────────────────
 
 import { SS_EARNINGS_TEST_2026 } from "./tax/constants";
+import type { FormerSpouse } from "./accounts";
 
 export interface EarningsTestParams {
   /** This year's claim-adjusted, COLA'd annual benefit (what would arrive with

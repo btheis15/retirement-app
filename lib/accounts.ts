@@ -89,6 +89,17 @@ export interface Account {
   rothPutIn?: number;
   /** Roth: converted amounts the forecast has moved in, by year. */
   rothConversions?: { year: number; amount: number }[];
+  /** IRAs: after-tax money still in it (contributions that were never deducted,
+   *  tracked on Form 8606). Unset → none. The IRS spreads it across all of one
+   *  person's IRAs, so each withdrawal or conversion is partly tax-free. */
+  afterTax?: number;
+  /** SIMPLE IRA: the year money first went in. Before 59½, withdrawals in the
+   *  first two years cost 25% instead of 10%. Unset → more than two years ago. */
+  simpleSince?: number;
+  /** Roth: the year of this person's first Roth contribution or conversion.
+   *  Growth is tax-free only from the fifth year after it, even past 59½.
+   *  Unset on a Roth the user entered → already past it. */
+  rothSince?: number;
   /** Optional line-item holdings (shares × price). When present, `balance` and
    *  `costBasis` are kept in sync with the sum of the holdings. */
   holdings?: Holding[];
@@ -123,6 +134,8 @@ export function syncAccountFromHoldings(a: Account): Account {
 }
 
 import type { StateCode } from "./tax/state";
+import type { CarePlan } from "./health";
+import type { Home } from "./home";
 
 /** Earned income (a job, self-employment, part-time/consulting work) for one
  *  person — the thing a just-retired or still-working household needs modeled:
@@ -173,6 +186,24 @@ export interface Person {
   spouseOnlyBeneficiary?: boolean;
   /** Earned income while (still) working. Unset → not working. */
   work?: WorkIncome;
+  /** Filing alone: a benefit on a former or late spouse's record. */
+  former?: FormerSpouse;
+  /** Marketplace health insurance before 65: the full monthly price for this
+   *  person, before any credit, today's dollars. Unset → none. */
+  marketplaceMonthly?: number;
+  /** Long-term care to plan for. Unset → none. */
+  care?: CarePlan;
+}
+
+/** Someone's ex-husband or -wife (married 10+ years), or a spouse who died. */
+export interface FormerSpouse {
+  kind: "divorced" | "died";
+  /** Their full-retirement benefit a year, today's dollars. */
+  annual: number;
+  birthYear: number;
+  /** kind "died": the age this survivor benefit starts (60 or later). Unset →
+   *  the person's own claim age. */
+  startAge?: number;
 }
 
 export type OtherIncomeKind = "rental" | "annuity" | "other";
@@ -298,6 +329,10 @@ export interface Household {
   /** The share (0–1) of the pension and annuities that keeps paying after the
    *  first death. Unset → all of it, as an assumption the user is asked about. */
   pensionSurvivorShare?: number;
+  /** Whose pension it is, for state tax breaks that go by person. Unset → yours. */
+  pensionOwner?: "self" | "spouse";
+  /** The pension is from a government job (some states don't tax those). */
+  pensionGov?: boolean;
   /** Desired annual after-tax spending (today's dollars). */
   annualSpending: number;
   /** Annual QUALIFIED dividends thrown off by the brokerage (preferential rate). */
@@ -322,6 +357,10 @@ export interface Household {
   taxExemptInterestAnnual?: number;
   /** State of residence for state income tax (defaults to Illinois). */
   state?: StateCode;
+  /** City or county income tax rate (0–1), where there is one. Unset → LOCAL_TAX's assumption. */
+  localTaxRate?: number;
+  /** The home, if it should count. */
+  home?: Home;
   /** Rough MAGI from the two years BEFORE the plan starts (usually working-year
    *  income — the AGI line on those returns is close enough). Medicare's IRMAA
    *  looks back two years, so these set the plan's first two premium years: a

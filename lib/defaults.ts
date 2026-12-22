@@ -1,5 +1,6 @@
 import { Household, defaultRetirementYear } from "./accounts";
 import { BracketTarget, ConversionTaxSource, ConversionTaxPick, StrategyId } from "./optimizer";
+import type { LawChange } from "./law";
 import type { Sex } from "./mortality";
 import type { ReturnChoice } from "./returnOptions";
 
@@ -131,6 +132,8 @@ export interface PlannerSettings {
    *  ending estate), or "mean" (highest average/upside). All run on common random
    *  numbers. Only affects the maxCapital recommendation. */
   mostMoneyMetric: "winRate" | "median" | "mean";
+  /** "What if the law changes" (Forecast → What if?). Unset = today's law. */
+  law?: LawChange;
   /** Sex used for the Gompertz longevity model (survival curve / plan-to age).
    *  "blended" = unisex average; only affects the longevity display, not taxes. */
   selfSex: Sex;
@@ -289,6 +292,25 @@ export function isDecided(s: Pick<PlannerSettings, "decided">, id: string): bool
 export function decide(s: Pick<PlannerSettings, "decided">, ...ids: string[]): Pick<PlannerSettings, "decided"> {
   const now = Date.now();
   return { decided: { ...s.decided, ...Object.fromEntries(ids.map((id) => [id, now])) } };
+}
+
+/** How long conversions are assumed to run until the user picks an age: through
+ *  75, or ten more years for anyone 70 or over. A fixed 75 would leave someone
+ *  who is 75 now with one year to convert, and someone 78 with none. */
+export const conversionWindowAge = (selfAge: number) => (selfAge < 70 ? 75 : selfAge + 10);
+
+/** The settings as the app uses them: the conversion window follows the person's
+ *  age until they choose a plan. */
+export function withWindow(s: PlannerSettings, household: { self: { birthYear: number } }, year = new Date().getFullYear()): PlannerSettings {
+  if (s.planCustomized || s.decided?.plan) return s;
+  const age = conversionWindowAge(year - household.self.birthYear);
+  return s.convertUntilAge === age ? s : { ...s, convertUntilAge: age };
+}
+
+/** Ages to offer for "keep converting through". */
+export function windowChoices(selfAge: number, current: number): number[] {
+  const near = [70, 73, 75, 80, 85, 90].filter((a) => a > selfAge && a !== current).slice(0, 3);
+  return [...near, current].sort((a, b) => a - b);
 }
 
 export const DEFAULT_SETTINGS: PlannerSettings = {

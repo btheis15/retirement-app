@@ -245,7 +245,7 @@ const TOPICS: Topic[] = [
     sources: [SOURCES.niit],
   },
   {
-    icon: "🧓",
+    icon: "➕",
     title: "Deductions for age 65+",
     body: [
       "At 65+, each spouse gets an additional standard deduction on top of the regular one.",
@@ -269,7 +269,7 @@ const TOPICS: Topic[] = [
     title: "The spousal benefit: up to half of the other's Social Security",
     body: [
       "Someone married to a higher earner can be topped up to half of that person's full-retirement benefit, even with no work record of their own. It starts once both have claimed. Taken before full retirement age it's cut: starting at 62, with a full retirement age of 67, pays 32.5% of the worker's amount instead of 50%. Waiting past full retirement age doesn't raise it.",
-      "Enter only each person's own benefit from their Social Security statement. The app adds the spousal part, shows it on the claim-age step, and includes it in every year of the forecast. It ends if either spouse passes away; the survivor's check takes its place. Benefits on a former spouse's record aren't included.",
+      "Enter only each person's own benefit from their Social Security statement. The app adds the spousal part, shows it on the claim-age step, and includes it in every year of the forecast. It ends if either spouse passes away; the survivor's check takes its place. If you're single, Setup also asks about a former or late spouse's record.",
     ],
     sources: [SOURCES.ssSpousal],
   },
@@ -349,23 +349,45 @@ const TOPICS: Topic[] = [
   },
   {
     icon: "🏥",
-    title: "Health coverage before 65 (ACA subsidies)",
+    title: "Health coverage before 65",
     body: [
-      "Retiring before 65 means buying health insurance on the ACA marketplace until Medicare starts. The subsidy (premium tax credit) is based on your income — so a big Roth conversion or IRA withdrawal in those years can cost you thousands in lost subsidy, sometimes a bigger hit than IRMAA later.",
-      "If a spouse is under 65, weigh conversions against the subsidy you'd give up. This app models federal tax, not ACA subsidies, so keep this trade-off in mind for the pre-65 years.",
+      "Medicare starts at 65. Before that, many people buy insurance on HealthCare.gov or their state's own site. A federal tax credit covers part of the price, and it depends on the year's income.",
+      "In 2026 you're expected to pay about 2% to 10% of income, and the credit covers the rest of a middle-priced plan. Above four times the poverty guideline (about $62,600 for one person, $84,600 for two) the whole credit is gone, even if you're one dollar over. The larger credits of 2021 to 2025 have expired.",
+      "Pre-tax withdrawals, conversions and gains all count as income, and so does Social Security, even the part that isn't taxed. Roth and cash withdrawals don't. So before 65, the cheapest-looking conversion can cost you thousands in lost credit.",
+      "Enter each person's full monthly price in Setup, under home, health insurance and care. The plan adds it to your spending, takes the credit off your tax, and trims its suggested conversion when crossing the line would cost more than it saves.",
     ],
     sources: [SOURCES.aca],
   },
   {
     icon: "🟢",
-    title: "Illinois state tax — why it loves retirees (and conversions)",
+    title: "Illinois taxes: easy on retirement income",
     body: [
-      "Illinois has a flat 4.95% income tax, but it does NOT tax retirement income. Distributions from 401(k)s, 403(b)s, and IRAs (including your RMDs), pensions and government/military retirement, and Social Security are all subtracted on the Illinois return (IL-1040 Line 5). So at the state level, those are tax-free.",
-      "The big one for planning: a Traditional-IRA-to-Roth CONVERSION is also subtracted — Illinois doesn't tax the conversion at all. You only pay FEDERAL tax to convert. That makes Roth conversions more attractive in Illinois than in most states, because the state takes nothing on the way over.",
-      "What Illinois DOES tax (at the flat 4.95%, with no preferential capital-gains rate): your investment income — taxable interest, dividends, and capital gains in a brokerage account. So the state-tax lever here is mostly about your taxable brokerage, not your retirement accounts.",
-      "One catch: a very large conversion can push your AGI over $500,000 (married filing jointly), which phases out the Illinois personal exemption (about $2,925 per person) — a small effect, but the planner accounts for it. Illinois figures are 2026 (verified against the IL Dept. of Revenue). This tool now models Illinois; more states are coming.",
+      "Illinois has a flat 4.95% income tax, but it doesn't tax retirement income. IRA and 401(k) withdrawals, RMDs, pensions and Social Security are all free of Illinois tax.",
+      "Roth conversions aren't taxed by Illinois either, so you only pay federal tax to convert. That makes converting cheaper here than in most states.",
+      "What Illinois does tax is wages, rent, and investment income: interest, dividends and gains in a brokerage account. Each person gets an exemption (about $2,925, plus $1,000 at 65), which ends when a couple's income passes $500,000, or $250,000 for one person.",
+      "Illinois also has its own estate tax, starting at $4 million, far below the federal amount. The planner counts it in what's left for your family.",
     ],
     sources: [SOURCES.ilRetirement, SOURCES.ilRate, SOURCES.rothConversion],
+  },
+  {
+    icon: "🏡",
+    title: "Your home, long-term care and estate tax",
+    body: [
+      "Your home isn't money you can spend, so the plan never withdraws from it. It counts in what's left for your family. If you plan to sell, the plan takes off 6% for selling costs, any loan, and the cost of the next home, and adds the rest to your savings that year. The first $250,000 of gain ($500,000 for a couple) isn't taxed.",
+      "Medicare doesn't pay for long-term care. National medians in 2025 were about $80,000 a year for help at home, $74,000 for assisted living and $130,000 for a private room in a nursing home. If you plan for it, the plan adds the cost for the years you choose, less anything care insurance pays, and deducts medical costs above 7.5% of income when that beats the standard deduction.",
+      "Federal estate tax starts above $15 million a person, so few families pay it. But Illinois has its own, starting at $4 million. The plan figures both on everything left at the end, your home included, and takes them off what your family keeps. Trusts can often reduce a couple's state estate tax; ask an estate attorney.",
+    ],
+    sources: [SOURCES.homeSale, SOURCES.careCosts, SOURCES.medicalDeduction, SOURCES.estateTax],
+  },
+  {
+    icon: "🧾",
+    title: "After-tax money in an IRA, new Roths and SIMPLE IRAs",
+    body: [
+      "If you ever put money in an IRA without deducting it, that part has been taxed already. The IRS spreads it across all of one person's IRAs, so each withdrawal or conversion is partly tax-free. Enter the total from Form 8606 on the account, and the plan keeps track of it, separately for each spouse.",
+      "Roth growth is tax-free once your first Roth is five years old and you're 59½. Before that, what you put in still comes out free first. The plan counts tax on growth taken too early, and starts the clock itself when a conversion opens your first Roth.",
+      "Taking money from a SIMPLE IRA before 59½ costs 25% instead of 10% during its first two years.",
+    ],
+    sources: [SOURCES.form8606, SOURCES.earlyWithdrawal, SOURCES.simpleIra],
   },
   {
     icon: "🔬",
@@ -374,7 +396,7 @@ const TOPICS: Topic[] = [
       "To project decades realistically, the tool moves things forward in nominal dollars and keeps them consistent: your spending rises with inflation, Social Security gets a matching cost-of-living adjustment, and the federal tax brackets, standard deduction, and Medicare (IRMAA) tiers are inflation-indexed each year — so your income and the brackets rise together instead of you silently drifting into higher brackets ('bracket creep'). A few thresholds are deliberately frozen because the law freezes them: the Social Security taxability thresholds ($32k/$44k) and the 3.8% NIIT threshold ($250k) aren't indexed, so over time more income crosses them — exactly as in real life.",
       "It also models the annual 'tax drag' on a taxable brokerage: as that account grows, it throws off proportionally more taxable dividends each year, which is a real cost that tax-free Roth (and tax-deferred pre-tax) accounts avoid — a key reason conversions help.",
       "It DOES model the 'widow's penalty' if you choose to: when one spouse passes (you choose who, and at what age), the survivor files Single, with roughly half the brackets and deductions and keeping only the larger of the two Social Security checks. That's exactly why converting while both spouses are alive, in the wide joint brackets, is so valuable. It also reflects the 2-year Medicare (IRMAA) lookback — a conversion or RMD spike raises your premiums two years later, not the same year — and it applies the step-up in basis at death, so a taxable brokerage left to heirs passes income-tax-free.",
-      "Market risk is handled in two layers: the year-by-year plan uses one steady (geometric/compound) return for clarity, and the separate Monte-Carlo confidence check runs 1,000 randomized-return simulations to show sequence-of-returns risk and the range of outcomes (see the methodology topic below for exactly how). A few things are deliberate simplifications — treat them as judgment calls: state income tax is Illinois only; estate taxes, long-term care costs and the value of your home aren't included; pre-65 ACA premium subsidies aren't modeled; any after-tax (nondeductible) IRA basis is ignored, so every conversion is treated as fully taxable (the IRS pro-rata rule); and inherited pre-tax is valued as drained over an heir's 10-year window at an assumed heir bracket (24% by default, adjustable on the Forecast tab). You can switch the whole forecast to today's dollars, choose Guyton-Klinger dynamic spending, and run stress tests there too. Everything here is an educational estimate — confirm with a tax professional before acting.",
+      "Market risk is handled in two layers: the year-by-year plan uses one steady (geometric/compound) return for clarity, and the separate Monte-Carlo confidence check runs 1,000 randomized-return simulations to show sequence-of-returns risk and the range of outcomes (see the methodology topic below for exactly how). A few things are deliberate simplifications — treat them as judgment calls: deductions are the standard ones, or medical costs when those are larger (not mortgage interest, property tax or gifts); Illinois property-tax credits aren't counted; estate tax assumes no trust planning; Medicaid isn't counted; a home grows with inflation; and inherited pre-tax money is valued as drained over an heir's 10-year window at an assumed heir bracket (24% by default, adjustable on the Forecast tab). Everything uses today's law; to see a Social Security cut or higher tax rates, use 'What if the law changes?' on the Forecast tab. You can switch the whole forecast to today's dollars, choose Guyton-Klinger dynamic spending, and run stress tests there too. Everything here is an educational estimate — confirm with a tax professional before acting.",
     ],
     sources: [SOURCES.brackets2026, SOURCES.ssSurvivor, SOURCES.rothConversion],
   },
@@ -393,10 +415,10 @@ const TOPICS: Topic[] = [
   },
   {
     icon: "📍",
-    title: "Muni-bond interest & other states",
+    title: "Muni-bond interest",
     body: [
       "Tax-exempt municipal bond interest isn't taxed federally — but it still counts toward the income that determines how much of your Social Security is taxed and which Medicare (IRMAA) tier you're in. 'Tax-free' isn't free of those effects, and the planner accounts for it (enter it on the Accounts tab).",
-      "This tool currently models FEDERAL tax plus ILLINOIS state tax. Other states tax retirement income very differently — some (like Illinois) exempt it entirely, others tax it in full — and that can change which strategy wins. If you move or live elsewhere, treat the state piece as Illinois-specific until more states are added.",
+      "Most states don't tax interest from their own bonds but do tax other states'. The planner treats muni interest as free of state tax, so if you hold many out-of-state bonds, your state tax may be a little higher than shown.",
     ],
     sources: [SOURCES.ssTax, SOURCES.irmaa],
   },

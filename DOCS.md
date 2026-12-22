@@ -24,7 +24,7 @@ The **Retirement Tax Optimizer** is a client-side retirement and tax-planning pl
 
 It is not a toy. It models the real, interacting federal rules that make that question hard — ordinary brackets, the up-to-85% taxability of Social Security, the 0%/15%/20% long-term capital-gains and qualified-dividend stack, Required Minimum Distributions (RMDs at age 73 or 75 under SECURE 2.0, pre-tax only), the Medicare **IRMAA** surcharge cliffs, and the Net Investment Income Tax — all on **2026** figures, with both **single** and married-filing-jointly tax tables supported (`FilingStatus = "mfj" | "single"` in [`lib/tax/constants.ts`](lib/tax/constants.ts)). The engine is split into a pure tax core ([`lib/tax/engine.ts`](lib/tax/engine.ts)), a withdrawal optimizer ([`lib/optimizer.ts`](lib/optimizer.ts)), a multi-year projection ([`lib/projection.ts`](lib/projection.ts)), a milestone detector, and an opportunity detector, with [`lib/tax/constants.ts`](lib/tax/constants.ts) as the single source of truth for the yearly numbers.
 
-Scope is deliberately bounded: **federal tax plus Illinois state tax (other states not yet modeled), educational estimates only — not tax, legal, or investment advice.** That disclaimer is load-bearing, not boilerplate, and appears prominently in-product.
+Scope is deliberately bounded: **federal tax plus Illinois state tax (the engine knows every state; only Illinois is offered in Setup), educational estimates only — not tax, legal, or investment advice.** That disclaimer is load-bearing, not boilerplate, and appears prominently in-product.
 
 ### Two audiences, at the same time
 
@@ -179,7 +179,11 @@ The pure-TS engine, roughly in dependency order from data model → tax → proj
 - `accounts.ts` — household/account model; the three tax buckets (pretax / roth / taxable) that drive every withdrawal decision.
 - `tax/constants.ts` — single source of truth for 2026 federal MFJ tax numbers (brackets, deductions, IRMAA tiers).
 - `tax/engine.ts` — pure federal tax engine; computes the whole coupled picture (ordinary income, SS taxability, capital-gains stacking, IRMAA) in one place.
-- `tax/state.ts` — state income tax (Illinois flat 4.95% today, structured for more states).
+- `tax/state.ts` — every state's income tax, with its math line by line. Setup offers Illinois only (`OFFERED` in `components/StateQuestion.tsx`); add a code there to offer another.
+- `tax/estate.ts` — federal and state estate tax on what's left.
+- `health.ts` — marketplace insurance before 65 (and the credit's income cutoff) and long-term care.
+- `home.ts` — the home: growth, loan, sale and the tax on its gain.
+- `law.ts` — "what if" tests: higher federal rates, smaller Social Security checks.
 - `socialSecurity.ts` — per-person SS claiming math (PIA → benefit by claim age).
 - `mortality.ts` — Gompertz longevity model calibrated to the SSA 2021 life table (last-survivor probability for couples).
 - `dividends.ts` — per-holding dividend-income projection (shares × DPS, with growth).
@@ -242,14 +246,13 @@ Total deductions (in `computeTaxes`) are the sum of three layers:
 2. **Age-65 additional standard deduction**, per spouse 65+ — `ADDL_STD_DEDUCTION_65 = 1,650` (MFJ, per spouse) / `ADDL_STD_DEDUCTION_65_SINGLE = 2,050` (single). Multiplied by `input.num65Plus`. Permanent, indexed.
 3. **OBBBA "senior bonus"** — `seniorBonusDeduction()`, `SENIOR_BONUS_DEDUCTION = 6,000` per filer 65+. This exists **only for tax years 2025–2028** (`if (year > 2028) return 0;`, OBBBA §70103) and its dollar amount and phaseout thresholds are **statutory fixed dollars — NOT inflation-indexed**.
 
-The senior-bonus **phaseout** is the subtle part. It reduces the *aggregate* deduction (the combined `6,000 × num65Plus`) by `SENIOR_BONUS_PHASEOUT_RATE = 6%` of **AGI** over the threshold, **once** — not each filer's $6,000 independently. (OBBBA §70103's MAGI adds back only §911/931/933 foreign exclusions — municipal-bond interest is NOT added back, so the engine phases out on AGI:)
+The **phaseout** is per person: each $6,000 is cut by 6% of **AGI** over the threshold (municipal-bond interest isn't added back).
 
 ```
-gross = 6,000 × num65Plus
-return max(0, gross − max(0, agi − phaseoutStart) × 0.06)
+return num65Plus × max(0, 6,000 − max(0, agi − phaseoutStart) × 0.06)
 ```
 
-Thresholds (`SENIOR_BONUS_PHASEOUT_START_*`): **$150,000 MFJ / $75,000 single**. So an MFJ couple with both spouses 65+ phases the combined $12,000 out over a **$150k–$350k** MAGI band (not $150k–$250k). A single filer's $6,000 phases out over $75k–$175k.
+Thresholds (`SENIOR_BONUS_PHASEOUT_START_*`): **$150,000 MFJ / $75,000 single**. A couple who are both 65 lose all of it at $250k; a single filer at $175k.
 
 ### Long-term capital gains — 0/15/20, stacked on ordinary income
 
@@ -314,17 +317,17 @@ The statutory bracket rate misses the torpedo, NIIT, and the senior-bonus phaseo
 
 Standard Part B premium is $202.90/mo. The Part B piece dominates; Part D tops out near $91/mo. Tier `upTo` boundaries are inflation-indexed (`tier.upTo * factor`) even though the surcharge dollars are not.
 
-### Illinois state tax (`state.ts`)
+### State income tax (`state.ts`)
 
-`computeStateTax(input, state = "IL")` via `STATE_TAX["IL"]`. Illinois is a **flat 4.95%** (`rate: 0.0495`) with no brackets and no preferential capital-gains rate. The defining feature for this app: **Illinois exempts all retirement income**. Its `taxableBase` is *only* investment income:
+`computeStateTax(input, state)` runs the state's own `calc`, which works on a small sheet: start from federal AGI, subtract what the state doesn't tax, run brackets, apply credits. The same sheet produces the pop-up's math (`explain()`), so the steps and the tax can't disagree.
 
-```
-taxableBase = taxableInterest + ordinaryDividends + qualifiedDividends + longTermGains
-```
+**Illinois** is a flat 4.95% on wages, rent and investment income. IRA/401(k) withdrawals, RMDs, Roth conversions, pensions and Social Security are exempt, so a conversion costs only federal tax. The exemption is $2,925 a person (indexed) plus $1,000 at 65, and ends above $500,000 of AGI (joint) or $250,000 (single). `"none"` leaves state tax out.
 
-So pre-tax IRA/401(k) withdrawals, **RMDs, Roth conversions**, pensions, and Social Security add **$0** of Illinois tax. This is why the finite-difference `effectiveMarginalRate` on a conversion has a ~0 state component — correct, because a conversion is state-tax-free in Illinois.
+The other states are modeled but not offered. **Probe:** `scripts/_audit_states.mts` compares 16 households in every state and DC with PolicyEngine's published results (`scripts/state-tax-cases.json`); differences with a known reason are listed in the script.
 
-**Exemptions** (subtracted before the rate): a personal exemption `IL_PERSONAL_EXEMPTION = 2,925` per person (2026, cost-of-living indexed), plus `IL_SENIOR_EXEMPTION = 1,000` per person 65+ (fixed, not indexed). The personal exemption phases to **$0** entirely once AGI exceeds the statutory limit — `500,000 MFJ` / `250,000 single`. The `"none"` state config zeroes everything for users outside Illinois.
+### Estate tax (`estate.ts`)
+
+Illinois taxes estates over $4 million (not indexed), worked out through the federal credit table it's tied to; federal tax starts at $15 million a person (indexed). Both come off "left for your family". A couple is not assumed to have done trust planning for the state amount.
 
 ### Inflation indexing
 
@@ -374,7 +377,12 @@ Each iteration executes in a deliberate, fixed order. The ordering is load-beari
 - **Payroll tax** (`lib/tax/payroll.ts`). The Social Security wage base, both halves on 92.35% for self-employment with half deducted, and the 0.9% extra Medicare tax.
 - **Pension after a death.** `pensionSurvivorShare` applies to the pension and annuities; unanswered means all of it continues.
 - The questions live in `components/PlanQuestions.tsx` and appear only when the answer would change something. **Probe:** `scripts/_audit_rules.mts`.
-- **Not modeled:** state income tax other than Illinois, estate tax, long-term care, home equity, after-tax IRA basis, a SIMPLE IRA's 25% rate in its first two years, the five-year clock on a new Roth after 59½, benefits on a former spouse's record, and tax-law changes.
+- **Home and care** (`lib/home.ts`, `lib/health.ts`). The home grows with inflation, counts in the estate, and can be sold in a chosen year. Care costs and marketplace premiums join that year's spending; care above 7.5% of AGI is deducted, and the insurance credit ends at 400% of the poverty line.
+- **IRA details.** After-tax money comes out pro rata; a SIMPLE IRA's penalty is 25% in its first two years; a new Roth's growth is taxed until five years have passed.
+- **Former or late spouse's record** (`formerBenefit`) for a single person.
+- **Law tests** (`settings.law`): shown on Forecast → What if?, and applied to the plan only if the user says so, with a banner on every page while on. **Probe:** `scripts/_audit_new_rules.mts`.
+- **Conversion window.** Until the user picks a plan, conversions are assumed to run through 75, or ten more years for anyone 70 or over (`withWindow` in `lib/defaults.ts`).
+- **Not modeled:** itemized deductions other than medical costs, property-tax credits, Medicaid, trusts and gifts, and laws not yet passed.
 
 ### RMDs
 
@@ -478,7 +486,7 @@ After spending is funded (and only if there's no shortfall), the conversion over
 
 > **Real fix worth noting.** `arbitrageCeiling` previously matched the future rate to a bracket by *equality* (`b.rate === futureEffRate`). Because `futureRate` is an effective rate, it almost never equals a statutory rate, so the lookup returned `Infinity` for nearly every household — silently disabling the ceiling. The current code iterates brackets and returns the floor of the first bracket whose statutory rate meets or exceeds the future rate, with `-1e-9` slack.
 
-`ordinaryBracketCeiling` and `arbitrageCeiling` return **nominal 2026** values; `planYear` scales them by `inflationFactor`. Conversion tax is the incremental `totalTax` over the no-conversion `finalEval` and (in IL) is federal-only since Illinois exempts conversions. IRMAA and NIIT notes reflect the conversion income.
+`ordinaryBracketCeiling` and `arbitrageCeiling` return **nominal 2026** values; `planYear` scales them by `inflationFactor`. Conversion tax is the incremental `totalTax` over the no-conversion `finalEval` and is federal-only in Illinois, which exempts conversions. IRMAA and NIIT notes reflect the conversion income.
 
 ### `recommendPlan` — grid search & ranking
 
@@ -655,11 +663,11 @@ Two cross-cutting behaviors apply to every step and are covered once here rather
 
 **`accounts` — portfolio by tax bucket.** Shows the total across all accounts (animated) and `AccountOverview`, which lays the holdings out *by tax treatment*. In `demo` mode it banners the sample `{moneyCompact(total)}` household and offers "🎲 New example"; in `own` mode it offers "Edit my accounts." If `needsOwnSetup`, this step instead shows an "Add my accounts" call to action linking to `/accounts` and the rest of the flow's body is suppressed.
 
-**`aboutyou` — birth year(s) + planned retirement year.** A plain-English identity step. Each person (you, plus an *optional* spouse/partner) gets a birth-year input, with the derived current age shown alongside; a toggle adds or drops the spouse by flipping `spouse.birthYear` to/from the `<= 1900` "no spouse" sentinel the rest of the app keys off (so a single household files single everywhere). A **planned-retirement-year** field (free entry plus quick-pick buttons at *now*, age 65/67/70, clamped to a sane window) writes `household.retirementYear`, showing how many years away it is and your age that year. These are all *exploratory* fields (`EXPLORATORY_KEYS` in `HouseholdProvider`), so editing them on the example layers onto the demo in place instead of forking into "your own numbers." `retirementYear` is captured to frame the plan; the year-by-year projection still begins at the present year (`startYear = new Date().getFullYear()` in `lib/projection.ts`) — wiring it through the engine is a planned follow-up.
+**`aboutyou` — birth years, retired or not, and state.** A plain-English identity step. Each person (you, plus an *optional* spouse/partner) gets a birth-year input, with the derived current age shown alongside; a toggle adds or drops the spouse by flipping `spouse.birthYear` to/from the `<= 1900` "no spouse" sentinel the rest of the app keys off (so a single household files single everywhere). "Are you retired?" asks for a year only when the answer is not yet, and writes `household.retirementYear`. These are all *exploratory* fields (`EXPLORATORY_KEYS` in `HouseholdProvider`), so editing them on the example layers onto the demo in place instead of forking into "your own numbers." `retirementYear` is captured to frame the plan; the year-by-year projection still begins at the present year (`startYear = new Date().getFullYear()` in `lib/projection.ts`) — wiring it through the engine is a planned follow-up.
 
 **`longevity` — plan-to age, optional sex, survivor model.** An optional per-person sex picker (Female/Male/Skip→blended) feeds ONLY the Gompertz longevity context on Forecast — never the tax math — and lives here so every input has a questionnaire home.  *(Skipped when `needsOwnSetup`.)* Picks `endAge` from {90, 95, 100, 105} (95 labeled "typical"). The horizon drives every downstream number. If there's a spouse, a `survivorModel` toggle (**on by default**) models the survivor filing as single (narrower brackets) and keeping the larger Social Security — the widow's penalty — with a `firstDeathAge` picker {80, 85, 88, 90, 92}.
 
-**`ssclaim` — claim age with the optimizer's suggestion.** *(Skipped when `needsOwnSetup`; only shown when `hasSS`, i.e. someone has a positive `socialSecurityAnnual`.)* A per-person `ClaimPicker` offers {62, FRA, 70} (FRA from `fullRetirementAge(birthYear)`), each button showing the `adjustedAnnualBenefit(...)` for that age. When `rec.claimAdvice.delayWho` exists, a Callout surfaces the optimizer's suggested pair (`adv.self / adv.spouse`); for `maxCapital` with `adv.lift > 1000` it quantifies the projected lifetime gain (`moneyCompact(adv.lift)` more than the current ages). It is explicitly framed as a suggestion — the user still sets what they prefer.
+**`ssclaim` — claim age with the optimizer's suggestion.** *(Skipped when `needsOwnSetup`; only shown when `hasSS`, i.e. someone has a positive `socialSecurityAnnual`.)* A per-person `ClaimPicker` offers every age from 62 to 70. Someone already collecting enters the check they get now and the age it started; it is turned back into the full-retirement benefit the engine uses. When `rec.claimAdvice.delayWho` exists, a Callout surfaces the optimizer's suggested pair (`adv.self / adv.spouse`); for `maxCapital` with `adv.lift > 1000` it quantifies the projected lifetime gain (`moneyCompact(adv.lift)` more than the current ages). It is explicitly framed as a suggestion — the user still sets what they prefer.
 
 **`otherincome` — pension + investment income.** The guided home for `pensionAnnual` and the four household investment-income fields (`brokerageDividendsAnnual` qualified, `ordinaryDividendsAnnual`, `taxableInterestAnnual`, `taxExemptInterestAnnual`), with 1099-oriented helper copy. When per-holding dividend data exists (`dividendBreakdown(...).hasData`), the dividend figures are computed from holdings and shown read-only with a link to /accounts. In demo mode the fields are read-only (the example's numbers). A desktop-only explainer covers why each type is asked separately (preferential vs ordinary rates; muni's IRMAA/SS-taxability role; Illinois' retirement-income exemption).
 
@@ -670,6 +678,8 @@ Two cross-cutting behaviors apply to every step and are covered once here rather
 **Most-money comparison (inside `goal`'s Advanced expander).** *(Only when `settings.goal === "maxCapital" && finalists.length >= 2`.)* Runs the top finalists through the *same* hundreds of simulated markets and ranks them by the chosen `mostMoneyMetric`: `winRate` ("Wins most often" — default, the planner's "most likely to leave you the most"), `median` ("Highest typical" — steadiest), or `mean` ("Highest average" — chases upside). The top-ranked plan becomes the active plan immediately (changing the metric writes `mostMoneyMetric` with `planCustomized: false` so it re-picks and auto-applies). While the worker runs (`!mmFresh`) it shows a "Running your plans through the markets…" placeholder; once fresh it renders each finalist with Wins% / Typical / Average and a "Recommended" pill on the winner.
 
 **`spend` — spending + inflation-growth toggle + tax/IRMAA preview.** The core spending screen. A slider over a `sweep` exposes a comfortable ceiling (green), a sustainable max (amber), and a recommended ~4%-pace "quick amount"; a marker rail places those ceilings and every IRMAA cliff (`impact.irmaaCliffs`, red) at the spend level where each bites. The headline readout shows annual after-tax spend; a live tax/IRMAA preview card (fed by the live slider MAGI, not the committed plan) shows the resulting marginal rate, Medicare (IRMAA) tier, and ending-savings value, including whether the IRMAA tier is `irmaaPinned` by other income. A **`spendingStrategy` toggle** chooses "Grow with inflation" (`constant` — the default, keeps real spending steady, showing the grown value at `endAge`) vs. "Stay flat" (`flatNominal`).
+
+**`homehealth` — home, insurance before 65, long-term care.** Each part is a yes/no first; unanswered parts are counted as nothing and listed as open decisions.
 
 **`markets` — return + inflation assumptions.** Sets the *middle* of every projection (the forecast then stress-tests hundreds of paths around it). Return after fees from {4% Cautious, 5% Moderate, 6% Optimistic}; inflation from {2%, 2.5%, 3%, 3.5%}.
 
@@ -716,6 +726,7 @@ Any underlined figure, and every "See the full math" button, opens a pop-up that
 - **Using it.** Wrap a view in `<MathScope household projection>` and a figure in `<M b={() => …}>`; `<MathBar>` is the row of buttons. When you add a number to a view, wrap it.
 - **RMDs by account.** Each account's RMD is its own prior Dec 31 balance ÷ its owner's divisor. Spouses are never combined. One person's IRAs can be added up and taken from any of them, likewise their 403(b)s; each 401(k), 457(b) or TSP pays its own (`rmdPool`).
 - **The year table** has the same switch, and a "Which accounts" group with each account's rollover and RMD. Amounts are edited under Together. An account inherited after a death is headed "Inherited from …".
+- **Side by side** (`components/SideBySide.tsx`, on Compare). Any two of: your plan, your plan without hand-set years, the recommendation, the other options, and other saved plans. It says the difference in a sentence, then shows tax, Medicare, conversions, RMDs and what's left, and any of six figures at each age (RMDs and conversions per spouse).
 - **Probe:** `scripts/_audit_breakdowns.mts` checks that every breakdown's lines add up, that accounts add up to people and people to the household, and that the to-do list, schedules and side-by-side tables match the forecast.
 
 ### The quarterly client report (`/report`)

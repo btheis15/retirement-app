@@ -9,6 +9,7 @@
  * splitting; colors print exactly. See the report rules in app/globals.css.
  */
 
+import { lawText } from "@/lib/law";
 import { ReactNode } from "react";
 import { Household, taxableOrderFor, taxableOrderPhrase } from "@/lib/accounts";
 import { PlannerSettings, taxPlanFor, taxSourceChosenFor } from "@/lib/defaults";
@@ -287,6 +288,7 @@ export function ClientReport({
   const schedules = (["converted", "rmd"] as const).map((f) => accountSchedule(f, d, household, "both")).filter((x) => x != null);
   let sec = 0;
   const nextSec = () => ++sec;
+  const allCollecting = d.people.filter((p) => p.chosenAnnual > 0.5).every((p) => p.started);
 
   return (
     <div className="report-doc">
@@ -320,7 +322,7 @@ export function ClientReport({
               value={successPct != null ? `${successPct}%` : "—"}
               sub={`money lasts to ${settings.endAge}`}
             />
-            <Stat label={`${year} tax`} value={moneyCompact(ctx.yearTaxTotal)} sub={`federal${d.isIL ? " + Illinois" : ""}`} />
+            <Stat label={`${year} tax`} value={moneyCompact(ctx.yearTaxTotal)} sub={d.taxScope} />
           </div>
           <div className="mt-10">
             <div className="text-[11px] font-semibold uppercase tracking-wide text-[#5b6b70]">Contents</div>
@@ -335,7 +337,7 @@ export function ClientReport({
           </div>
           <div className="mt-auto border-t border-[#dfe5e7] pt-3 text-[10px] leading-relaxed text-[#5b6b70]">
             Educational planning estimates, not tax, legal, or investment advice. Figures use {year} federal tax law
-            {d.isIL ? " and Illinois state tax" : ""}, your answers in the app, and the balances on file as of {prepared}. Projections
+            {d.taxScope === "federal" ? "" : ` and ${d.stateLabel} state tax`}, your answers in the app, and the balances on file as of {prepared}. Projections
             are estimates, not guarantees. Review with a qualified tax professional before acting.
           </div>
         </div>
@@ -655,7 +657,7 @@ export function ClientReport({
             [
               <span key="t" className="text-[#b3361f]">Less: income tax on this income</span>,
               <span key="v" className="text-[#b3361f]">− {money(tax.totalTax - planConv.conversionTax)}</span>,
-              planConv.conversionTax > 0.5 ? "The conversion's tax is separate — see below" : `federal${d.isIL ? " + Illinois" : ""}`,
+              planConv.conversionTax > 0.5 ? "The conversion's tax is separate — see below" : d.taxScope,
             ],
             ...(planConv.ficaTax > 0.5 ? [["Less: payroll tax on wages", `− ${money(planConv.ficaTax)}`, "Social Security & Medicare tax"]] : []),
           ]}
@@ -702,6 +704,8 @@ export function ClientReport({
             ["Expected return (after fees)", `${percent(settings.returnRate)} a year, before inflation`],
             ["Inflation", `${percent(settings.inflationRate)} a year`],
             ["Heirs' tax rate on inherited pre-tax", percent(settings.heirTaxRate, 0)],
+            ["Home", household.home ? `${money(household.home.value)}${household.home.saleYear ? `, sold in ${household.home.saleYear}` : ", kept"}` : "Not counted"],
+            ["Long-term care", household.self.care || (d.hasSpouse && household.spouse.care) ? "Included" : "Not included"],
           ]}
         />
       </Page>
@@ -847,7 +851,7 @@ export function ClientReport({
               : `Each year's conversion fills your ${percent(settings.bracketTarget, 0)} bracket, so it's taxed at no more than that rate now.`}{" "}
             The converted
             money then grows tax-free with no required withdrawals ever, and heirs inherit it tax-free.
-            {d.isIL ? " Illinois doesn't tax conversions at all, so you pay only the federal tax." : ""}
+            {d.stateFree ? ` ${d.stateLabel} doesn't tax conversions at all, so you pay only the federal tax.` : ""}
             {d.conv.lifetimeTaxDelta > 0
               ? ` Converting raises lifetime tax by about ${moneyCompact(d.conv.lifetimeTaxDelta)} on paper, but ${d.conv.estateGain > 0 ? "still leaves your family more after tax because the Roth compounds untaxed" : "buys lower late-life taxable income and flexibility"}.`
               : ` It also lowers lifetime tax by about ${moneyCompact(Math.abs(d.conv.lifetimeTaxDelta))}.`}
@@ -883,7 +887,7 @@ export function ClientReport({
                   r.withheld > 0.5 ? money(r.withheld) : "—",
                   money(r.toRoth),
                   percent(r.marginalRate, 0),
-                  shortTier(r.irmaaLabel),
+                  r.irmaaLabel ? shortTier(r.irmaaLabel) : "—",
                 ])}
               />
               <P className="mt-1 text-[11px] text-[#5b6b70]">
@@ -904,10 +908,10 @@ export function ClientReport({
 
       {/* ================= 8. SOCIAL SECURITY ================= */}
       <Page id="social-security">
-        <SectionHead n={nextSec()} title="Social Security" lede="Often the single biggest lever in a retirement plan: claiming later means a larger, inflation-protected check for life." />
+        <SectionHead n={nextSec()} title="Social Security" lede={allCollecting ? "What you collect now, for life. It rises with the cost of living each year." : "Often the single biggest lever in a retirement plan: claiming later means a larger, inflation-protected check for life."} />
         {d.people.some((p) => p.chosenAnnual > 0.5) ? (
           <>
-            <Table
+            {!allCollecting && <Table
               head={["Claim at", ...d.people.filter((p) => p.chosenAnnual > 0.5).map((p) => `${p.name} (per year)`)]}
               align={["l", ...d.people.filter((p) => p.chosenAnnual > 0.5).map(() => "r" as const)]}
               rows={d.people[0].byAge.map((_, i) =>
@@ -922,29 +926,29 @@ export function ClientReport({
                     }),
                 ],
               )}
-            />
-            <H3>Your plan</H3>
+            />}
+            {!allCollecting && <H3>Your plan</H3>}
             <ul className="ml-4 list-disc space-y-1 text-[12px] leading-relaxed text-[#26363b]">
               {d.people
                 .filter((p) => p.chosenAnnual > 0.5)
                 .map((p) => (
                   <li key={p.who}>
-                    <strong>{p.name}</strong> claims at {p.claimAge} — about {money(Math.round(p.chosenAnnual / 12))}/mo
+                    <strong>{p.name}</strong> {p.started ? "started" : "claims"} at {p.claimAge} — about {money(Math.round(p.chosenAnnual / 12))}/mo
                     {p.started ? " (already receiving)" : `, starting ${p.claimYear}`}.
                     {p.spousal > 0.5 ? ` Of that, ${money(Math.round(p.spousal / 12))}/mo is a spousal benefit, paid once both of you have claimed.` : ""}
-                    {p.breakeven62v70 ? ` Waiting until 70 instead of 62 pays off if ${p.name === "You" ? "you live" : "they live"} past about age ${Math.round(p.breakeven62v70)}.` : ""}
+                    {p.breakeven62v70 && !p.started ? ` Waiting until 70 instead of 62 pays off if ${p.name === "You" ? "you live" : "they live"} past about age ${Math.round(p.breakeven62v70)}.` : ""}
                   </li>
                 ))}
             </ul>
             {d.hasSpouse && (
               <Note>
-                <strong>The survivor angle:</strong> when one of you passes, the survivor keeps the <em>larger</em>{" "}of your two checks. Delaying the
-                higher earner&apos;s claim therefore raises the income that lasts as long as either of you lives — often the strongest reason to wait.
+                <strong>The survivor angle:</strong> when one of you passes, the survivor keeps the <em>larger</em>{" "}of your two checks.
+                {allCollecting ? "" : " Delaying the higher earner's claim therefore raises the income that lasts as long as either of you lives — often the strongest reason to wait."}
               </Note>
             )}
             <P className="text-[11px] text-[#5b6b70]">
-              Amounts are in today&apos;s dollars before cost-of-living adjustments; the projection grows them with inflation. The app&apos;s Social
-              Security step shows what a different claim age would be worth over your lifetime.
+              Amounts are in today&apos;s dollars before cost-of-living adjustments; the projection grows them with inflation.
+              {allCollecting ? "" : " The app's Social Security step shows what a different claim age would be worth over your lifetime."}
             </P>
           </>
         ) : (
@@ -967,7 +971,8 @@ export function ClientReport({
               ["Ordinary income tax", money(tax.ordinaryTax)],
               ["Capital-gains & qualified-dividend tax", money(tax.capitalGainsTax)],
               ...(tax.niit > 0 ? [["Net investment income tax (3.8%)", money(tax.niit)]] : []),
-              ...((planConv.early?.penalty ?? 0) + (planConv.conversionFunding?.penalty ?? 0) > 0.5 ? [["10% penalty on money taken before 59½", money((planConv.early?.penalty ?? 0) + (planConv.conversionFunding?.penalty ?? 0))]] : []),
+              ...((planConv.early?.penalty ?? 0) + (planConv.conversionFunding?.penalty ?? 0) > 0.5 ? [["Penalty on money taken before 59½", money((planConv.early?.penalty ?? 0) + (planConv.conversionFunding?.penalty ?? 0))]] : []),
+              ...((tax.aca?.credit ?? 0) > 0.5 ? [["Health-insurance credit", `− ${money(tax.aca!.credit)}`]] : []),
               ["Federal total", money(tax.federalTax)],
               [`${tax.state.stateName} tax`, money(tax.stateTax)],
             ]}
@@ -980,12 +985,7 @@ export function ClientReport({
               <Stat label="Capital-gains rate" value={percent(tax.capitalGainsRate, 0)} sub="on the next gain dollar" />
               <Stat label="True marginal cost" value={percent(tax.effectiveMarginalRate, 0)} sub="incl. SS taxation & phase-outs" />
             </div>
-            {d.isIL && (
-              <P className="mt-3 text-[11.5px]">
-                Illinois taxes only investment income (interest, dividends, gains) at 4.95%. IRA and 401(k) withdrawals, RMDs, Roth
-                conversions, pensions, and Social Security are all exempt.
-              </P>
-            )}
+            {d.stateNote && <P className="mt-3 text-[11.5px]">{d.stateNote}</P>}
           </div>
         </div>
         <H3>Paying the tax</H3>
@@ -1006,7 +1006,7 @@ export function ClientReport({
             <>
               Pay four estimated-tax installments of about <strong>{money(Math.round(ctx.yearTaxTotal / 4))}</strong>{" "}with Form 1040-ES
               (Apr 15, Jun 15, Sep 15, Jan 15)
-              {d.isIL ? ", plus Illinois installments (IL-1040-ES) if you'll owe the state more than $1,000" : ""}.
+              {d.taxScope === "federal" ? "" : `, plus any estimated payments ${d.stateLabel} asks for`}.
             </>
           )}{" "}
           No-penalty shortcut: if withholding plus estimates reach 100% of last year&apos;s total tax (110% if last year&apos;s income topped
@@ -1237,7 +1237,7 @@ export function ClientReport({
           <li>
             <strong>Tax law.</strong> {year}{" "}federal brackets, standard and age-65 deductions, the 2025–2028 senior deduction, long-term capital-gains
             stacking, taxation of Social Security, the 3.8% net investment income tax, and Medicare IRMAA tiers with the two-year lookback
-            {d.isIL ? ", plus Illinois' 4.95% flat tax with its retirement-income exemption" : ""}. Brackets and thresholds are indexed with inflation in
+            {d.taxScope === "federal" ? "" : `, plus ${d.stateLabel} income tax with its own rules for retirement income`}. Brackets and thresholds are indexed with inflation in
             future years.
           </li>
           <li>
@@ -1255,11 +1255,17 @@ export function ClientReport({
           </li>
           <li>
             <strong>After-tax estate</strong> discounts inherited pre-tax money at a {percent(settings.heirTaxRate, 0)}{" "}heir tax rate (the SECURE Act 10-year rule)
-            and taxable gains at 15%; Roth passes tax-free.
+            and counts brokerage accounts in full, because gains are forgiven at death. Roth passes tax-free. Federal and state estate tax
+            come off when the estate is large enough.
           </li>
           <li>
-            <strong>Not modeled:</strong>{" "}long-term-care costs, home equity, estate and gift tax, state income taxes other than Illinois,
-            after-tax money inside an IRA, benefits on a former spouse&apos;s record, and changes in tax law after {year}. Holdings are valued at the latest prices available when this report was prepared.
+            <strong>Home, insurance and care.</strong>{" "}
+            {household.home ? "Your home counts in what's left" : "A home isn't counted because none was entered"}; health insurance before 65 and long-term care
+            are {d.rows.some((r) => r.math.health.total > 0.5) ? "added on top of yearly spending in the years they apply" : "not in this plan"}.
+          </li>
+          <li>
+            <strong>Not modeled:</strong>{" "}itemized deductions other than medical costs, property-tax credits, Medicaid, trusts and
+            gifts, and changes in tax law after {year}{settings.law ? `, except this test: ${lawText(settings.law)}` : ""}. Holdings are valued at the latest prices available when this report was prepared.
           </li>
         </ul>
         <Note tone="warn">

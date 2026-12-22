@@ -7,6 +7,7 @@
  *   start − withdrawn + converted + saved + growth = end   (each account)
  */
 import { Account, AccountKind, bucketOf, Household, Person, spouseIsReal, TaxBucket } from "./accounts";
+import type { HomeSale } from "./home";
 import type { YearPlan } from "./optimizer";
 
 export type Who = "self" | "spouse";
@@ -49,6 +50,8 @@ export interface YearDetail {
   magiTwoYearsAgo: number | null;
   /** True for a year of the forecast, where growth is included. */
   grown: boolean;
+  /** The home sale that year, if one is planned. */
+  homeSale: HomeSale | null;
 }
 
 /** Watches the accounts while a year's money moves. */

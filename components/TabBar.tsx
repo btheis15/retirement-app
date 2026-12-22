@@ -94,6 +94,14 @@ export function TabBar() {
             );
           })}
         </ul>
+        <Link
+          href="/report"
+          aria-current={pathname.startsWith("/report") ? "page" : undefined}
+          className={`press mt-3 flex items-center gap-3 rounded-xl border-t border-border/60 px-3 py-2 text-[15px] ${pathname.startsWith("/report") ? "bg-primary/10 font-semibold text-primary" : "text-foreground/65 hover:bg-foreground/5"}`}
+        >
+          <span className="text-lg leading-none">📄</span>
+          Report (PDF)
+        </Link>
         <div className="mt-auto">
           <TextSize sidebar />
         </div>

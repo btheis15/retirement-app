@@ -5,6 +5,8 @@ import { compareBreakdown, oddsBreakdown } from "@/lib/breakdown";
 import { ReactNode, useMemo, useState, useSyncExternalStore, useEffect } from "react";
 import Link from "next/link";
 import { TAX_SOURCE_META } from "@/lib/conversionTaxText";
+import { LawBanner, LawWhatIf } from "@/components/LawWhatIf";
+import { taxScope } from "@/lib/tax/state";
 import { useStore } from "@/components/HouseholdProvider";
 import { fullBenefit } from "@/lib/socialSecurity";
 import { YearTable } from "@/components/YearTable";
@@ -237,6 +239,7 @@ export default function ProjectionPage() {
     <MathScope household={household} projection={chosen}>
     <div>
       <PageTitle title="Lifetime forecast" subtitle={`Your plan, carried forward to age ${settings.endAge}.`} />
+      <LawBanner className="mb-3" />
 
       <ViewTabs view={view} onChange={setView} />
 
@@ -244,12 +247,12 @@ export default function ProjectionPage() {
       <SectionTitle hint={STRATEGY_META[settings.strategy].label}>If you follow this plan</SectionTitle>
       <Card>
         <div className="grid grid-cols-3 gap-x-3 gap-y-4">
-          <Stat label="Lifetime tax" tone="tax" value={<M t="lifetimeTax"><AnimatedNumber value={lifetimeTaxDisp} format={moneyCompact} /></M>} />
+          <Stat label="Lifetime tax" tone="tax" value={<M t="lifetimeTax"><AnimatedNumber value={lifetimeTaxDisp} format={moneyCompact} /></M>} sub={real ? "in today's dollars" : `${moneyCompact(chosen.lifetimeTaxReal)} in today's dollars`} />
           <Stat
             label={`After-tax estate at ${settings.endAge}`}
             tone="gain"
             value={<M t="estate"><AnimatedNumber value={endingAfterTaxDisp} format={moneyCompact} /></M>}
-            sub={`${moneyCompact(endingGrossDisp)} before deferred tax`}
+            sub={real ? "in today's dollars" : `${moneyCompact(chosen.endingEstateAfterTaxReal)} in today's dollars`}
           />
           <Stat
             label="Plan confidence"
@@ -683,7 +686,7 @@ export default function ProjectionPage() {
       {/* ---------- Stress tests: sequence-of-returns "what ifs" (desktop-only) ---------- */}
       <SectionTitle>What if markets fall early?</SectionTitle>
       <Explainer>
-        A crash right as you retire does the most harm. Each of these runs your exact plan through one bad stretch.
+        A crash early in the plan does the most harm. Each of these runs your exact plan through one bad stretch.
       </Explainer>
       <div className="space-y-2">
         {stress.map((s) => (
@@ -702,11 +705,15 @@ export default function ProjectionPage() {
         ))}
       </div>
 
+      <LawWhatIf real={real} deflate={Math.pow(1 + infl, rows.length)} />
+
       {/* Strategy comparison */}
-      <SectionTitle>Smart vs. conventional</SectionTitle>
+      {(Math.abs(savings) > 1000 || Math.abs(estateGain) > 1000) && (
+        <>
+      <SectionTitle>Which money first?</SectionTitle>
       <Card>
         <p className="mb-3 text-[13px] text-foreground/70">
-          Estimated lifetime tax (federal + Illinois) — same spending &amp; assumptions, both without Roth conversions:
+          Estimated lifetime tax ({taxScope(household.state)}) — same spending &amp; assumptions, both without Roth conversions:
         </p>
         <CompareBars
           items={[
@@ -757,6 +764,8 @@ export default function ProjectionPage() {
           );
         })()}
       </Card>
+        </>
+      )}
 
       </DesktopOnly>
       {/* What-if spending explorer — demoted and collapsed. Your SAFE number is the
@@ -861,7 +870,7 @@ const VIEWS: { id: ForecastView; label: string }[] = [
 const VIEW_ABOUT: Record<ForecastView, string> = {
   overview: "Whether the money lasts, and how much you can safely spend.",
   years: "Every year's withdrawals, conversions, RMDs and tax. Change any year.",
-  whatif: "Living longer, one of you passing first, market crashes, and other assumptions.",
+  whatif: "Living longer, one of you passing first, market crashes, law changes, and other assumptions.",
 };
 
 /** The view named in the address (#years), so it can be linked to and survives a reload. */
@@ -1167,7 +1176,7 @@ function LongevityCard({
             <strong>independent</strong>{" "}(no &quot;broken-heart&quot; correlation, where one spouse&apos;s death raises
             the other&apos;s near-term risk). Real couples&apos; lifespans are mildly correlated, so this slightly
             overstates the odds at least one of you is alive at the oldest ages — and nudges the suggested plan-to age a
-            touch older, i.e. it errs on the conservative side.
+            touch higher, i.e. it errs on the conservative side.
           </p>
         )}
       </Info>

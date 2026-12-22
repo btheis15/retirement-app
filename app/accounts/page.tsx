@@ -5,10 +5,11 @@ import { M, MathBar, MathScope } from "@/components/MathPopup";
 import { projectLifetime } from "@/lib/projection";
 import { activeAssumptions } from "@/lib/planContext";
 import { PlansCard } from "@/components/PlanSwitcher";
-import { BeneficiaryQuestion, EarlyAccountQuestion } from "@/components/PlanQuestions";
+import { AccountHistoryQuestions, BeneficiaryQuestion, EarlyAccountQuestion } from "@/components/PlanQuestions";
 import { useStore } from "@/components/HouseholdProvider";
 import { Card, PageTitle, SectionTitle, Pill, Disclaimer, AdjustLink, Collapsible } from "@/components/ui";
 import { money, moneyCompact } from "@/lib/format";
+import { STATE_TAX } from "@/lib/tax/state";
 import {
   Account,
   AccountKind,
@@ -31,7 +32,7 @@ import { AdjustSheet, AdjustPrefill } from "@/components/AdjustSheet";
 import { YearField, ConfirmTapButton, useUndo, UndoSnackbar } from "@/components/inputs";
 import { parseTickerSharesList } from "@/lib/importHoldings";
 import { rmdStartAge } from "@/lib/tax/constants";
-import { fullBenefit, fullRetirementAge } from "@/lib/socialSecurity";
+import { fullBenefit, fullRetirementAge, ssBenefitFactor } from "@/lib/socialSecurity";
 import { searchTickers, getSeries, latestPrices, assetTypeLabel, SearchResult } from "@/lib/prices";
 import { PortfolioCard } from "@/components/PortfolioCard";
 import { DataVaultCard } from "@/components/DataVaultCard";
@@ -76,7 +77,6 @@ export default function AccountsPage() {
 
   const couple = spouseIsReal(household);
   const nameOf = (w: "self" | "spouse") => household[w].label || (w === "self" ? "You" : "Spouse");
-  const illinois = (household.state ?? "IL") === "IL";
 
   const buckets = sumBuckets(household.accounts);
   const thisYear = new Date().getFullYear();
@@ -221,9 +221,9 @@ export default function AccountsPage() {
             </Field>
             {/* SS claim age is a coached decision (compares breakeven, survivor angle) —
                 read-only here, with a single home in the walkthrough to change it. */}
-            <Field label="SS claim age" className="mt-2">
+            <Field label={thisYear - p.birthYear >= p.ssClaimAge ? "Age Social Security started" : "Age to claim Social Security"} className="mt-2">
               <div className="flex items-center justify-between gap-2">
-                <span className="text-base font-medium text-foreground/80">Claims at {p.ssClaimAge}</span>
+                <span className="text-base font-medium text-foreground/80">{p.ssClaimAge}</span>
                 <AdjustLink step="ssclaim" />
               </div>
             </Field>
@@ -231,25 +231,37 @@ export default function AccountsPage() {
               RMDs begin at age {rmdStartAge(p.birthYear)} for {p.label || (who === "self" ? "you" : "your spouse")}{" "}
               (SECURE 2.0, based on birth year).
             </p>
-            <Field label={`Social Security — full benefit (monthly, at age ${fmtAge(fullRetirementAge(p.birthYear))})`} className="mt-2">
-              <MoneyInput
-                value={Math.round(p.socialSecurityAnnual / 12)}
-                onChange={(v) => updateHousehold({ [who]: { ...p, socialSecurityAnnual: v * 12 } } as never)}
-              />
-              {p.socialSecurityAnnual / 12 > 5_500 && (
-                <p className="mt-1 rounded-lg bg-tax/10 px-2 py-1 text-[13px] leading-snug text-tax">
-                  That&apos;s above the largest possible Social Security check (~$5,200/mo in 2026) — double-check your
-                  statement. Enter the <strong>monthly</strong> amount, not yearly.
-                </p>
-              )}
-              <p className="mt-1 text-[11px] text-foreground/65">
-                Enter the monthly amount at your <strong>full retirement age</strong>{" "}(~{fmtAge(fullRetirementAge(p.birthYear))}) — SSA lists
-                this on your statement. We adjust it for the claim age above:{" "}
-                <strong>{money(fullBenefit(household, who).own)}</strong>/yr at age {p.ssClaimAge}.{" "}
-                {fullBenefit(household, who).spousal > 0.5 && <> The plan adds a spousal benefit of <strong>{money(fullBenefit(household, who).spousal)}</strong>/yr on the other spouse&apos;s record.{" "}</>}
-                Compare claim ages on the Plan tab.
-              </p>
-            </Field>
+            {(() => {
+              // Collecting already: ask for the check that arrives, and work back to
+              // the full benefit the rest of the app uses.
+              const collecting = thisYear - p.birthYear >= p.ssClaimAge;
+              const factor = collecting ? ssBenefitFactor(p.birthYear, p.ssClaimAge) : 1;
+              const b = fullBenefit(household, who);
+              return (
+                <Field label={collecting ? "Social Security: monthly check now, before Medicare is taken out" : `Social Security: full benefit (monthly, at age ${fmtAge(fullRetirementAge(p.birthYear))})`} className="mt-2">
+                  <MoneyInput
+                    value={Math.round((p.socialSecurityAnnual * factor) / 12)}
+                    onChange={(v) => updateHousehold({ [who]: { ...p, socialSecurityAnnual: (v * 12) / factor } } as never)}
+                  />
+                  {(p.socialSecurityAnnual * factor) / 12 > 5_500 && (
+                    <p className="mt-1 rounded-lg bg-tax/10 px-2 py-1 text-[13px] leading-snug text-tax">
+                      That&apos;s above the largest possible Social Security check (~$5,200/mo in 2026) — double-check your
+                      statement. Enter the <strong>monthly</strong> amount, not yearly.
+                    </p>
+                  )}
+                  <p className="mt-1 text-[11px] text-foreground/65">
+                    {collecting ? (
+                      <>That&apos;s <strong>{money(b.own)}</strong> a year.</>
+                    ) : (
+                      <>
+                        SSA lists this on your statement. Claiming at {p.ssClaimAge} makes it <strong>{money(b.own)}</strong> a year.
+                      </>
+                    )}
+                    {b.spousal > 0.5 && <> The plan adds a spousal benefit of <strong>{money(b.spousal)}</strong> a year on the other spouse&apos;s record.</>}
+                  </p>
+                </Field>
+              );
+            })()}
             {/* Work income is a coached decision (stop dates, the SS earnings test,
                 payroll tax) — read-only here, one home in the walkthrough. */}
             <Field label="Work income" className="mt-2">
@@ -266,7 +278,7 @@ export default function AccountsPage() {
                   {money(p.work.annualWages)}/yr{p.work.selfEmployed ? " (self-employed)" : ""} through{" "}
                   {p.work.lastWorkMonth && p.work.lastWorkMonth < 12 ? `month ${p.work.lastWorkMonth} of ` : ""}
                   {p.work.lastWorkYear ?? household.retirementYear ?? thisYear}. Covers spending first; taxed like a
-                  paycheck{illinois ? " (Illinois included)" : ""}.
+                  paycheck.
                 </p>
               )}
             </Field>
@@ -275,23 +287,21 @@ export default function AccountsPage() {
       })}
       </div>
 
-      <Card className="mb-3">
-        <Field label="Year you plan to start retirement">
-          <YearField
-            value={household.retirementYear ?? defaultRetirementYear(household.self.birthYear)}
-            min={thisYear - 5}
-            max={thisYear + 40}
-            labelFor={(y) => (y === thisYear ? `${y} — now` : `${y} — age ${y - household.self.birthYear}`)}
-            ariaLabel="Year you plan to start retirement"
-            onChange={(v) => updateHousehold({ retirementYear: v })}
-          />
-          <p className="mt-1 text-[11px] text-foreground/65">
-            You&apos;d be age {(household.retirementYear ?? defaultRetirementYear(household.self.birthYear)) - household.self.birthYear}{" "}that
-            year. If you&apos;re still working, your pay runs through this year unless you set an exact stop date in the
-            walkthrough&apos;s Income chapter. The year-by-year projection starts now — working years are years with a paycheck.
-          </p>
-        </Field>
-      </Card>
+      {(household.retirementYear ?? defaultRetirementYear(household.self.birthYear)) > thisYear && (
+        <Card className="mb-3">
+          <Field label="Year you plan to retire">
+            <YearField
+              value={household.retirementYear ?? defaultRetirementYear(household.self.birthYear)}
+              min={thisYear}
+              max={thisYear + 40}
+              labelFor={(y) => `${y} — age ${y - household.self.birthYear}`}
+              ariaLabel="Year you plan to retire"
+              onChange={(v) => updateHousehold({ retirementYear: v })}
+            />
+            <p className="mt-1 text-[11px] text-foreground/65">Your pay runs through this year unless you set an exact stop date in Setup.</p>
+          </Field>
+        </Card>
+      )}
 
       </Collapsible>
 
@@ -362,17 +372,8 @@ export default function AccountsPage() {
         <div className="mt-3 flex items-start gap-2 rounded-xl bg-gain/5 px-3 py-2 text-[12px] text-foreground/70">
           <span>📍</span>
           <span>
-            {illinois ? (
-              <>
-                <strong>State: Illinois.</strong>{" "}Illinois doesn&apos;t tax retirement income — your withdrawals, RMDs,
-                Roth conversions, pension, and Social Security are state-tax-free; only investment income is taxed at the
-                flat 4.95%. <span className="text-foreground/65">(More states coming.)</span>
-              </>
-            ) : (
-              <>
-                <strong>State: other.</strong>{" "}No state income tax is counted in this plan.
-              </>
-            )}
+            <strong>State: {STATE_TAX[household.state ?? "IL"].name}{household.state ? "" : " (assumed until you choose)"}.</strong>{" "}
+            {STATE_TAX[household.state ?? "IL"].note} <AdjustLink step="aboutyou" label="Change" />
           </span>
         </div>
       </Card>
@@ -629,6 +630,7 @@ function AccountEditor({
         )}
 
         <EarlyAccountQuestion account={draft} household={household} onChange={setDraft} />
+        <AccountHistoryQuestions account={draft} household={household} onChange={setDraft} />
 
         {hasHoldings && (
           <div className="mt-3 flex items-center justify-between rounded-xl bg-primary/5 px-3 py-2 text-[13px]">

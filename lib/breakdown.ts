@@ -7,8 +7,11 @@
 import { ACCOUNT_KIND_META, bucketOf, Household, spouseIsReal, taxableOrderFor, taxableOrderPhrase, TaxBucket } from "./accounts";
 import { money, percent } from "./format";
 import type { ProjectionResult } from "./projection";
-import { fullRetirementAge, spousalChecksInYear, spousalTopUp, SpousalTopUp, ssBenefitFactor, ssChecksInYear } from "./socialSecurity";
-import { EARLY_PENALTY_RATE, earlyShare, penaltyFree } from "./earlyWithdrawal";
+import { FormerBenefit, formerBenefit, formerInYear, fullRetirementAge, spousalChecksInYear, spousalTopUp, SpousalTopUp, ssBenefitFactor, ssChecksInYear } from "./socialSecurity";
+import { EARLY_PENALTY_RATE, earlyShare, penaltyFree, SIMPLE_PENALTY_RATE } from "./earlyWithdrawal";
+import { SELLING_COST } from "./home";
+import { ESTATE_RULES, FEDERAL_ESTATE_RATE } from "./tax/estate";
+import { hasIncomeTax, StateMath, STATE_TAX } from "./tax/state";
 import { payrollTax } from "./tax/payroll";
 import { FILING_CONSTANTS, rmdStartAge } from "./tax/constants";
 import { AccountYear, rmdPoolText, Who, YearDetail } from "./yearDetail";
@@ -174,6 +177,7 @@ function withdrawalsBreakdown(d: YearDetail, h: Household, view: View): Breakdow
     const acct = h.accounts.find((x) => x.id === a.id);
     if (early && a.bucket === "pretax" && early.pretaxBy[a.owner] > 0.5 && !penaltyFree(acct ?? a)) return "taxed as income, plus 10% before 59½";
     if (early && a.bucket === "roth" && early.rothBy[a.owner] > 0.5) return early.rothGrowthBy[a.owner] > 0.5 ? "growth is taxed, plus 10%, before 59½" : "10% on recent conversions";
+    if (early && a.bucket === "roth" && early.rothGrowthBy[a.owner] > 0.5) return "growth is taxed: this Roth is under five years old";
     return BUCKET_TAX[a.bucket];
   };
   const parts: Part[] = [
@@ -305,7 +309,7 @@ function bracketRows(bands: { rate: number; upTo: number }[], f: number, from: n
     const top = b.upTo * f;
     const slice = Math.max(0, Math.min(to, top) - Math.max(from, prev));
     if (slice > 0.005) {
-      rows.push([percent(b.rate, 0), Number.isFinite(top) ? `${money(prev)} – ${money(top)}` : `over ${money(prev)}`, slice, slice * b.rate]);
+      rows.push([percent(b.rate, Number.isInteger(Math.round(b.rate * 1e6) / 1e4) ? 0 : 1), Number.isFinite(top) ? `${money(prev)} – ${money(top)}` : `over ${money(prev)}`, slice, slice * b.rate]);
       tax += slice * b.rate;
     }
     prev = top;
@@ -322,8 +326,8 @@ function incomeBy(d: YearDetail) {
   const person = (w: Who) => {
     const ss = ssAll > 0.5 ? (p.tax.taxableSocialSecurity * p.fixed.socialSecurityBy[w]) / ssAll : 0;
     const se = payrollTax([{ wages: p.fixed.wagesBy[w], selfEmployed: d.people[w].work?.selfEmployed }], p.filingStatus, p.inflationFactor).seDeduction;
-    const x = { withdrawals: of(w, "withdrawn"), conversion: of(w, "converted"), ss, wages: p.fixed.wagesBy[w], rothGrowth: p.early?.rothGrowthBy[w] ?? 0, se };
-    return { ...x, total: x.withdrawals + x.conversion + x.ss + x.wages + x.rothGrowth - x.se };
+    const x = { withdrawals: of(w, "withdrawn"), conversion: of(w, "converted"), afterTax: p.split.afterTax[w], ss, wages: p.fixed.wagesBy[w], rothGrowth: p.early?.rothGrowthBy[w] ?? 0, se };
+    return { ...x, total: x.withdrawals + x.conversion - x.afterTax + x.ss + x.wages + x.rothGrowth - x.se };
   };
   const self = person("self");
   const spouse = person("spouse");
@@ -338,7 +342,7 @@ function taxOf(d: YearDetail, who: Who): Breakdown {
   const agi = d.plan.tax.agi;
   // The 10% for early withdrawals belongs to whoever took them; the rest is shared out by income.
   const early = d.plan.early;
-  const penaltyOf = (w: Who) => (early ? EARLY_PENALTY_RATE * (early.pretaxBy[w] + early.rothBy[w]) : 0);
+  const penaltyOf = (w: Who) => (early ? EARLY_PENALTY_RATE * (early.pretaxBy[w] + early.rothBy[w]) + (SIMPLE_PENALTY_RATE - EARLY_PENALTY_RATE) * early.simpleBy[w] : 0);
   const tax = d.plan.tax.totalTax - (early?.penalty ?? 0);
   const people = alive(d);
   const part = (x: number): Cell[] => [x, agi > 0.5 ? percent(x / agi) : "—", agi > 0.5 ? (tax * x) / agi : 0];
@@ -355,7 +359,8 @@ function taxOf(d: YearDetail, who: Who): Breakdown {
           { sign: "+", label: `Conversions from ${possessive(n)} accounts`, value: me.conversion },
           { sign: "+", label: `Taxable part of ${possessive(n)} Social Security`, value: me.ss },
           { sign: "+", label: `${possessive(n)} wages`, value: me.wages },
-          { sign: "+", label: "Roth growth taken before 59½", value: me.rothGrowth },
+          { sign: "−", label: AFTER_TAX, value: me.afterTax },
+          { sign: "+", label: ROTH_GROWTH, value: me.rothGrowth },
           { sign: "−", label: "Half of self-employment tax", value: me.se },
         ],
         result: { label: `${n}, in total`, value: me.total },
@@ -365,13 +370,13 @@ function taxOf(d: YearDetail, who: Who): Breakdown {
         table: { head: ["", "Income", "Share", "Tax"], rows, total: ["Total", agi, "", agi > 0.5 ? tax : 0] },
         note: some(by.shared) ? "Shared: pension, rental, dividends, interest and gains, which the plan doesn't keep by person." : undefined,
       },
-      ...(early
+      ...(early && early.penalty > 0.5
         ? [
             {
-              title: "Plus the 10% for money taken before 59½",
+              title: "Plus the penalty for money taken before 59½",
               lines: [
                 { label: `${possessive(n)} share from above`, value: agi > 0.5 ? (tax * me.total) / agi : 0 },
-                { sign: "+" as const, label: `10% of ${money(early.pretaxBy[who] + early.rothBy[who])} ${n} took early`, value: penaltyOf(who) },
+                { sign: "+" as const, label: `${early.simpleBy[who] > 0.5 ? "10% (25% from a new SIMPLE IRA)" : "10%"} of ${money(early.pretaxBy[who] + early.rothBy[who])} ${n} took early`, value: penaltyOf(who) },
               ],
               result: { label: `${n}, in total`, value: (agi > 0.5 ? (tax * me.total) / agi : 0) + penaltyOf(who) },
             },
@@ -380,6 +385,9 @@ function taxOf(d: YearDetail, who: Who): Breakdown {
     ],
   };
 }
+
+/** What a state's subtractions take off beyond zero. */
+const taxableGap = (m: StateMath, taxable: number) => taxable - m.start.value - sum(m.subtractions, (l) => l.value);
 
 function taxBreakdown(d: YearDetail, view: View): Breakdown {
   if (view !== "both") return taxOf(d, view);
@@ -409,7 +417,9 @@ function taxBreakdown(d: YearDetail, view: View): Breakdown {
         { sign: "+", label: "Dividends and fund distributions", value: i.qualifiedDividends + i.ordinaryDividends + i.capGainDistributions },
         { sign: "+", label: "Taxable interest", value: i.taxableInterest },
         { sign: "+", label: "Gains on investments sold", value: i.saleGains },
-        { sign: "+", label: "Roth growth taken before 59½", value: i.rothGrowth },
+        { sign: "+", label: "Gain on selling the home, above the federal exclusion", value: i.homeGain },
+        { sign: "−", label: AFTER_TAX, value: i.afterTaxIra },
+        { sign: "+", label: ROTH_GROWTH, value: i.rothGrowth },
         { sign: "−", label: "Half of self-employment tax", value: i.seDeduction },
       ],
       result: { label: "Adjusted gross income", value: t.agi },
@@ -434,62 +444,93 @@ function taxBreakdown(d: YearDetail, view: View): Breakdown {
             : `Over ${money(c.ssBase)}, so part is taxed (50% of each dollar over that, 85% over ${money(c.ssSecond)}): ${money(t.taxableSocialSecurity)} of ${money(i.socialSecurity)}.`,
     });
   }
-  const std = c.stdDeduction * f;
-  const extra = c.addlStd65 * f * p.num65Plus;
+  if (i.afterTaxIra > 0.5) {
+    const out = p.split.ira.self + p.split.ira.spouse;
+    parts.push({
+      title: "The after-tax part of the IRA money",
+      lines: [{ label: "Taken or converted from IRAs", value: out }, { sign: "×", label: "Share that was put in after tax", value: percent(i.afterTaxIra / out, 2), by: i.afterTaxIra / out }],
+      result: { label: "Not taxed again", value: i.afterTaxIra },
+      note: `The IRS spreads after-tax money evenly across all of one person's IRAs (Form 8606), so you can't take out just that part.${d.couple ? " It's figured separately for each spouse." : ""}`,
+    });
+  }
+  const medical = t.medicalDeduction;
+  const std = medical > 0 ? 0 : c.stdDeduction * f;
+  const extra = medical > 0 ? 0 : c.addlStd65 * f * p.num65Plus;
   parts.push({
     title: "2. Less deductions",
     lines: [
       { label: "Adjusted gross income", value: t.agi },
       { sign: "−", label: `Standard deduction (${p.filingStatus === "mfj" ? "married, filing jointly" : "single"})`, value: std },
       { sign: "−", label: `Extra for ${p.num65Plus === 2 ? "two people" : "being"} 65 or older`, value: extra },
-      { sign: "−", label: "Senior deduction (2025–2028)", value: Math.max(0, t.deductions - std - extra) },
+      { sign: "−", label: `Medical costs above 7.5% of income (${money(p.health.medical)} of care, less ${money(0.075 * t.agi)})`, value: medical },
+      { sign: "−", label: "Senior deduction (2025–2028)", value: Math.max(0, t.deductions - std - extra - medical) },
       { sign: "+", label: "Deductions you can't use", value: Math.max(0, t.deductions - t.agi) },
     ],
     result: { label: "Taxable income", value: t.taxableIncome },
-    note: `Deductions come to ${money(t.deductions)}.`,
+    note: `Deductions come to ${money(t.deductions)}.${medical > 0 ? " Itemizing the medical costs beats the standard deduction this year." : ""}`,
   });
-  const ord = bracketRows(c.ordinary, f, 0, t.ordinaryTaxableIncome);
+  const raised = (bands: { rate: number; upTo: number }[]) => (t.rateFactor === 1 ? bands : bands.map((b) => ({ ...b, rate: b.rate * t.rateFactor })));
+  if (t.rateFactor !== 1) parts.push({ text: `Your “What if?” test raises federal rates ${percent(t.rateFactor - 1, 0)} this year, so each rate below is today's × ${t.rateFactor.toFixed(2)}.` });
+  const ord = bracketRows(raised(c.ordinary), f, 0, t.ordinaryTaxableIncome);
   if (ord.rows.length)
     parts.push({
       title: "3. Federal tax, bracket by bracket",
       text: t.preferentialIncome > 0.5 ? `${money(t.preferentialIncome)} of taxable income is long-term gains and qualified dividends, taxed at their own rates below. The other ${money(t.ordinaryTaxableIncome)}:` : undefined,
       table: { head: ["Rate", "Bracket", "Your income in it", "Tax"], rows: ord.rows, total: ["Total", "", t.ordinaryTaxableIncome, t.ordinaryTax] },
     });
-  const pref = bracketRows(c.ltcg, f, t.ordinaryTaxableIncome, t.ordinaryTaxableIncome + t.preferentialIncome);
+  const pref = bracketRows(raised(c.ltcg), f, t.ordinaryTaxableIncome, t.ordinaryTaxableIncome + t.preferentialIncome);
   if (pref.rows.length)
     parts.push({
       title: "Gains and qualified dividends",
       text: "These sit on top of your other taxable income, which decides their rate.",
       table: { head: ["Rate", "Range", "Your amount in it", "Tax"], rows: pref.rows, total: ["Total", "", t.preferentialIncome, t.capitalGainsTax] },
     });
-  if (t.state.state !== "none") {
-    const invest = i.taxableInterest + i.qualifiedDividends + i.ordinaryDividends + i.capGainDistributions + i.saleGains;
-    const owed = t.state.tax > 0.005;
+  const st = t.state;
+  if (hasIncomeTax(st.state)) {
+    const m = st.explain();
     parts.push({
-      title: `4. ${t.state.stateName} tax`,
-      ...(owed
-        ? {
-            lines: [
-              { label: "Interest, dividends and gains", value: invest },
-              { sign: "+" as const, label: i.seDeduction > 0.5 ? "Wages, less half of self-employment tax" : "Wages", value: i.wages - i.seDeduction },
-              { sign: "+" as const, label: "Rental and other income", value: t.state.taxableIncome + t.state.exemption - invest - i.wages + i.seDeduction },
-              { sign: "−" as const, label: "Exemption", value: t.state.exemption },
-              { sign: "×" as const, label: "Flat rate", value: percent(t.state.rate, 2), by: t.state.rate },
-            ],
-            result: { label: `${t.state.stateName} tax`, value: t.stateTax },
-          }
-        : { text: `Nothing owed: the income ${t.state.stateName} taxes is under your ${money(t.state.exemption)} exemption.` }),
-      note: `${t.state.stateName} doesn't tax IRA/401(k) withdrawals, RMDs, conversions, pensions or Social Security.`,
+      title: `4. ${st.stateName} tax`,
+      text: st.note,
+      lines: [m.start, ...m.subtractions.map((l): Line => (l.value < 0 ? { sign: "−", label: l.label, value: -l.value } : { sign: "+", label: l.label, value: l.value })), ...(taxableGap(m, st.taxableIncome) > 0.5 ? [{ sign: "+", label: "Deductions you can't use", value: taxableGap(m, st.taxableIncome) } as Line] : [])],
+      result: { label: `Income ${st.stateName} taxes`, value: st.taxableIncome },
     });
-  }
-  if (p.early) {
+    if (st.taxableIncome > 0.5) {
+      const base = sum(m.brackets, (b) => b.tax);
+      parts.push({
+        table: { head: ["State rate", "Your income in it", "Tax"], rows: m.brackets.map((b) => [percent(b.rate, 2).replace(/\.?0+%$/, "%"), b.amount, b.tax]), total: ["Total", sum(m.brackets, (b) => b.amount), base] },
+        ...(m.after.length
+          ? {
+              lines: [{ label: "From the rates", value: base }, ...m.after.map((l): Line => (l.value < 0 ? { sign: "−", label: l.label, value: -l.value } : { sign: "+", label: l.label, value: l.value }))],
+              result: { label: `${st.stateName} tax`, value: t.stateTax },
+            }
+          : {}),
+      });
+    }
+  } else if (st.state !== "none") parts.push({ title: `4. ${st.stateName} tax: none`, text: st.note });
+  const aca = t.aca;
+  if (aca)
+    parts.push(
+      aca.credit > 0.5
+        ? {
+            title: "Health-insurance credit",
+            lines: [
+              { label: "Full price of marketplace insurance", value: p.health.marketplaceBy.self + p.health.marketplaceBy.spouse },
+              { sign: "−", label: `What your income says you can pay: ${percent(aca.share, 2)} of ${money(aca.income)}`, value: aca.share * aca.income },
+            ],
+            result: { label: "Credit that lowers the federal tax", value: aca.credit },
+            note: `The income here also counts untaxed Social Security and muni interest. Above ${money(aca.cutoff)} (four times the poverty guideline of ${money(aca.poverty)}) the whole credit is lost. Most people have it sent straight to the insurer each month.`,
+          }
+        : { title: "No health-insurance credit", text: aca.income > aca.cutoff ? `Income for the credit is ${money(aca.income)}, over the ${money(aca.cutoff)} cutoff (four times the poverty guideline), so marketplace insurance is at full price this year.` : `At ${money(aca.income)} of income, your expected share is already more than the insurance costs.` },
+    );
+  if (p.early && p.early.penalty > 0.5) {
     const e = p.early;
     parts.push({
-      title: "The 10% for money taken before 59½",
+      title: "The penalty for money taken before 59½",
       lines: [
         ...alive(d).filter((w) => e.pretaxBy[w] > 0.5).map((w): Line => ({ sign: "+", label: `${possessive(name(w))} IRA/401(k) withdrawals before 59½`, value: e.pretaxBy[w] })),
         ...alive(d).filter((w) => e.rothBy[w] > 0.5).map((w): Line => ({ sign: "+", label: `${possessive(name(w))} Roth growth and conversions under five years old`, value: e.rothBy[w] })),
         { sign: "×", label: "IRS penalty", value: "10%", by: EARLY_PENALTY_RATE },
+        ...(e.simpleBy.self + e.simpleBy.spouse > 0.5 ? [{ sign: "+", label: `15% more on ${money(e.simpleBy.self + e.simpleBy.spouse)} from a SIMPLE IRA in its first two years`, value: (SIMPLE_PENALTY_RATE - EARLY_PENALTY_RATE) * (e.simpleBy.self + e.simpleBy.spouse) } as Line] : []),
       ],
       result: { label: "Added to the federal tax", value: e.penalty },
       note: alive(d).some((w) => { const s = earlyShare(d.people[w], d.year); return s > 0 && s < 1; }) ? "In the year someone reaches 59½, withdrawals are taken as spread evenly, so only the months before it count." : "Roth conversions aren't penalized.",
@@ -501,8 +542,9 @@ function taxBreakdown(d: YearDetail, view: View): Breakdown {
       { label: "Federal income tax", value: t.ordinaryTax },
       { sign: "+", label: "Federal tax on gains and dividends", value: t.capitalGainsTax },
       { sign: "+", label: "3.8% tax on investment income", value: t.niit },
-      { sign: "+", label: "10% penalty on money taken before 59½", value: penalty },
-      { sign: "+", label: "State tax", value: t.stateTax },
+      { sign: "+", label: "Penalty on money taken before 59½", value: penalty },
+      { sign: "−", label: "Health-insurance credit", value: aca?.credit ?? 0 },
+      { sign: "+", label: t.state.localTax > 0.5 ? "State and local tax" : "State tax", value: t.stateTax },
     ],
     result: { label: `Total ${d.year} tax`, value: t.totalTax },
     note: `Federal ${money(t.federalTax)}, state ${money(t.stateTax)}. ${
@@ -562,11 +604,29 @@ function spendingOf(d: YearDetail, who: Who): Breakdown {
   };
 }
 
+/** What the year's spending is made of: everyday spending, plus insurance, care
+ *  and a next home when there are any. */
+function spendLines(d: YearDetail): Line[] {
+  const p = d.plan;
+  const name = nameIn(d.people);
+  const h = p.health;
+  const extra: Line[] = [
+    ...alive(d).flatMap((w): Line[] => [
+      { sign: "+", label: `${possessive(name(w))} health insurance before 65, full price`, value: h.marketplaceBy[w] },
+      { sign: "+", label: `${possessive(name(w))} long-term care`, value: h.careBy[w] },
+      { sign: "−", label: `Paid by ${possessive(name(w)).replace(/^Your$/, "your")} care insurance`, value: h.careInsuranceBy[w] },
+    ]),
+    { sign: "+", label: "Next home, beyond what the sale brings in", value: p.homeShort },
+  ];
+  return [{ label: extra.some((l) => some(l.value as number)) ? "Everyday spending" : "Your spending for the year", value: p.spendingTarget - h.total - p.homeShort }, ...extra];
+}
+
 function spendingBreakdown(d: YearDetail, view: View): Breakdown {
   if (view !== "both") return spendingOf(d, view);
   const p = d.plan;
   const name = nameIn(d.people);
   const invest = p.income.qualifiedDividends + p.income.ordinaryDividends + p.income.capGainDistributions + p.income.taxableInterest + p.income.taxExemptInterest;
+  const aca = p.tax.aca && p.tax.aca.credit > 0.5;
   const spendTax = p.tax.totalTax - p.conversionTax;
   const left = p.netCash - p.spendingTarget;
   const premium = p.tax.irmaa.householdAnnual;
@@ -603,7 +663,7 @@ function spendingBreakdown(d: YearDetail, view: View): Breakdown {
       title: "Less tax",
       lines: [
         { label: "Money in, before tax", value: own + drawn },
-        { sign: "−", label: p.conversionTax > 0.5 ? "Income tax (the conversion's is paid separately)" : p.early ? "Income tax, with the 10% for money taken before 59½" : "Income tax", value: spendTax },
+        { sign: "−", label: p.conversionTax > 0.5 ? "Income tax (the conversion's is paid separately)" : (p.early?.penalty ?? 0) > 0.5 ? "Income tax, with the penalty for money taken before 59½" : aca ? "Income tax, less the health-insurance credit" : "Income tax", value: spendTax },
         { sign: "−", label: "Payroll tax on wages", value: p.ficaTax },
       ],
       result: { label: "Cash in hand after tax", value: p.netCash },
@@ -612,11 +672,11 @@ function spendingBreakdown(d: YearDetail, view: View): Breakdown {
   ];
   parts.push(
     left < -1
-      ? { title: "Short of the target", lines: [{ label: "Spending you asked for", value: p.spendingTarget }, { sign: "−", label: "Cash in hand", value: p.netCash }], result: { label: "Not covered", value: -left } }
+      ? { title: "Short of the target", lines: [...spendLines(d), { sign: "−", label: "Cash in hand", value: p.netCash }], result: { label: "Not covered", value: -left } }
       : {
           title: "What it covers",
           lines: [
-            { label: "Your spending for the year", value: p.spendingTarget },
+            ...spendLines(d),
             { sign: "+", label: "Left over", value: left },
           ],
           result: { label: "Cash in hand after tax", value: p.netCash },
@@ -628,6 +688,32 @@ function spendingBreakdown(d: YearDetail, view: View): Breakdown {
 }
 
 // ─── Social Security ─────────────────────────────────────────────────────────
+
+const AFTER_TAX = "The after-tax part of IRA money (already taxed once)";
+const ROTH_GROWTH = "Roth growth taken too early to be tax-free";
+
+/** How a benefit on a former or late spouse's record is figured. */
+function formerPart(b: FormerBenefit, inYear: number, year: number): Part {
+  const started = year >= b.startYear;
+  const at = Number.isInteger(b.startAge) ? `${b.startAge}` : b.startAge.toFixed(1);
+  const cut: Line = { sign: "×", label: b.factor < 1 ? `For starting it at ${at}` : "No cut: started at full retirement age or later", value: percent(b.factor, 1), by: b.factor };
+  const when = started ? `${money(inYear)} of it arrives in ${year}.` : `It starts in ${b.startYear}.`;
+  return b.kind === "divorced"
+    ? {
+        title: "On your former spouse's record",
+        text: "After a marriage of 10 years or more, Social Security tops you up to half of your former spouse's full-retirement amount. It doesn't lower theirs, and they aren't told. It stops if you remarry.",
+        lines: [{ label: "Half of their full-retirement amount", value: b.base }, { sign: "−", label: "Your own benefit", value: b.own }, cut],
+        result: { label: "Added to your own check, a full year", value: b.annual },
+        note: when,
+      }
+    : {
+        title: "Survivor benefit on your late spouse's record",
+        text: "You're paid the larger of the two checks, never both. A survivor's check can start at 60, separately from your own.",
+        lines: [{ label: "Their full-retirement amount", value: b.base }, cut],
+        result: { label: "Survivor benefit, a full year", value: b.whole },
+        note: `${b.own > 0.5 ? `Your own benefit is ${money(b.own)}. ` : ""}${when}`,
+      };
+}
 
 /** How a spousal benefit is figured. `checks` is how many arrive this year (0 = not started). */
 function spousalPart(t: SpousalTopUp, checks: number, name: (w: Who) => string, own: number, held = 0, got?: number): Part {
@@ -659,6 +745,8 @@ function ssBreakdown(d: YearDetail, view: View): Breakdown {
       result: { label: `Received in ${d.year}`, value: d.plan.fixed.socialSecurity },
     });
   const topUp = d.plan.filingStatus === "single" ? null : spousalTopUp(d.people);
+  const cutBy = d.plan.ssFactor;
+  if (cutBy !== 1) parts.push({ text: `Your “What if?” test pays ${percent(cutBy, 0)} of every check from this year on.` });
   for (const w of people) {
     const s = d.people[w];
     const n = name(w);
@@ -666,6 +754,12 @@ function ssBreakdown(d: YearDetail, view: View): Breakdown {
     const got = d.plan.fixed.socialSecurityBy[w];
     const top = topUp?.who === w ? topUp : null;
     const topChecks = top ? spousalChecksInYear(d.people, top, d.year) : 0;
+    const former = w === "self" && !d.couple ? formerBenefit(d.people) : null;
+    const fromFormer = former ? formerInYear(d.people, d.year) : 0;
+    if (former && (s.socialSecurityAnnual <= 0.5 || a < s.ssClaimAge)) {
+      parts.push({ ...formerPart(former, fromFormer, d.year), ...(got > 0.5 ? {} : {}) });
+      if (s.socialSecurityAnnual <= 0.5) continue;
+    }
     if (s.socialSecurityAnnual <= 0.5) {
       if (!top) parts.push({ title: `${n}: none entered` });
       else {
@@ -702,12 +796,15 @@ function ssBreakdown(d: YearDetail, view: View): Breakdown {
         { sign: "×", label: factor === 1 ? "Claimed at full retirement age" : `For claiming at ${claim}`, value: percent(factor, 1), by: factor },
         ...(checks < 12 ? [{ sign: "×", label: `${checks} of 12 checks arrive the year it starts`, value: `${checks}/12`, by: checks / 12 } as Line] : []),
         ...(topChecks > 0 ? [{ sign: "+", label: "Spousal benefit (figured below)", value: (top!.annual * topChecks) / 12 } as Line] : []),
+        ...(fromFormer > 0.5 ? [{ sign: "+", label: former!.kind === "died" ? "More on your late spouse's record (figured below)" : "Your former spouse's record (figured below)", value: fromFormer } as Line] : []),
+        ...(cutBy !== 1 ? [{ sign: "×", label: "Cut in your “What if?” test", value: percent(cutBy, 0), by: cutBy } as Line] : []),
         ...(held > 0.5 ? [{ sign: "−", label: "Held back because of wages (paid back later)", value: held } as Line] : []),
       ],
       result: { label: `Received in ${d.year}`, value: got },
       note: `${checks === 12 ? `${money(got / 12)} a month. ` : ""}${d.grown ? "Raised each year for inflation." : ""}`.trim() || undefined,
     });
     if (top) parts.push(spousalPart(top, topChecks, name, yearly));
+    if (former) parts.push(formerPart(former, fromFormer, d.year));
   }
   return { title: `${d.year} Social Security`, value: sum(people, (w) => d.plan.fixed.socialSecurityBy[w]), parts };
 }
@@ -745,7 +842,7 @@ function medicareAll(d: YearDetail): Breakdown {
         n === 0
           ? "Nobody is on Medicare yet (it starts at 65), so there is no surcharge."
           : `Medicare charges higher premiums above certain incomes (IRMAA). ${d.year}'s premium goes by ${d.year - 2}'s income. ${
-              known ? "" : `We don't have ${d.year - 2}'s, so this uses ${d.year}'s${p.conversion > 0.5 ? " without the conversion" : ""} as a stand-in.`
+              known ? "" : `We don't have ${d.year - 2}'s, so this uses ${d.year}'s${p.conversion > 0.5 || p.income.homeGain > 0.5 ? ` without ${[p.conversion > 0.5 ? "the conversion" : "", p.income.homeGain > 0.5 ? "the home sale" : ""].filter(Boolean).join(" or ")}` : ""} as a stand-in.`
             }`.trim(),
     },
   ];
@@ -807,6 +904,27 @@ function accountsBreakdown(d: YearDetail, view: View): Breakdown {
         total: ["Total", sum(used, (a) => a.start), ...cols.map((c) => sum(used, c.f)), sum(used, (a) => a.end)],
       },
     });
+  const kinds = ([["pretax", "Pre-tax, still to be taxed"], ["taxable", "Cash and brokerage"], ["roth", "Roth, tax-free"]] as const)
+    .map(([b, label]) => ({ label, value: sum(used.filter((a) => a.bucket === b), (a) => a.end) }))
+    .filter((x) => some(x.value));
+  if (kinds.length > 1) parts.push({ title: "What's left, by how it's taxed", lines: kinds, result: { label: "Total at the end", value: sum(kinds, (x) => x.value) } });
+  if (d.homeSale && view === "both") {
+    const s = d.homeSale;
+    parts.push({
+      title: "Selling the home",
+      lines: [
+        { label: "Sale price", value: s.price },
+        { sign: "−", label: `Selling costs (${percent(SELLING_COST, 0)})`, value: s.costs },
+        { sign: "−", label: "Loan paid off", value: s.owed },
+        { sign: "−", label: "Next home", value: s.nextHome },
+      ],
+      result: { label: s.toSavings < 0 ? "Needed from savings" : "Added to your savings", value: s.toSavings },
+      note:
+        s.basis == null
+          ? "No tax on the gain is counted, because what you paid for the home isn't entered."
+          : `Gain: ${money(s.price - s.costs)} less the ${money(s.basis)} you paid is ${money(s.gain)}. The first ${money(s.exclusion)} isn't taxed${s.taxableGain > 0.5 ? `, so ${money(s.taxableGain)} is taxed as a long-term gain` : ", so none of it is"}.`,
+    });
+  }
   parts.push({
     text: `Read across: start, plus or minus each column, is the end.${cols.some((c) => c.head === "Converted") ? " A cash or brokerage account shows a minus under Converted when it pays the conversion's tax." : ""}${
       d.grown ? " Cash earns only its interest; everything else grows at your assumed return." : " Growth isn't included for a single year's plan; the forecast adds it."
@@ -1032,16 +1150,41 @@ export function lifeBreakdown(topic: LifeTopic, proj: ProjectionResult, h: House
   }
   // estate
   const e = proj.endingBuckets;
+  const et = proj.endingEstateTax;
+  const free = proj.endingAfterTaxIra;
+  const short = proj.endingEstateAfterTax - (e.pretax - (e.pretax - free) * heirTaxRate + e.roth + e.taxable + proj.endingHome - et.total);
+  const rule = ESTATE_RULES[h.state ?? "IL"];
+  const stateName = STATE_TAX[h.state ?? "IL"].name;
+  const kind = et.stateKind === "inheritance" ? "inheritance tax" : "estate tax";
   const parts: Part[] = [
     {
       title: `At the end of ${last?.year ?? ""}`,
       lines: [
         { label: "Pre-tax accounts", value: e.pretax },
-        { sign: "−", label: `Income tax your heirs would owe on them (${percent(heirTaxRate, 0)})`, value: e.pretax * heirTaxRate },
+        { sign: "−", label: `Income tax your heirs would owe on ${free > 0.5 ? `them, except ${money(free)} of after-tax money` : "them"} (${percent(heirTaxRate, 0)})`, value: (e.pretax - free) * heirTaxRate },
         { sign: "+", label: "Roth (tax-free to heirs)", value: e.roth },
         { sign: "+", label: "Cash and brokerage (gains are forgiven at death)", value: e.taxable },
+        { sign: "+", label: "Your home, less anything owed on it", value: proj.endingHome },
+        { sign: "−", label: `${stateName} ${kind}`, value: et.state },
+        { sign: "−", label: "Federal estate tax", value: et.federal },
+        { sign: "+", label: "Taxes beyond what's left", value: short },
       ],
       result: { label: "Left after tax", value: proj.endingEstateAfterTax },
+    },
+    {
+      title: et.total > 0.5 ? "The estate tax" : "Estate tax: none",
+      lines: [
+        { label: "All accounts, before heirs' income tax", value: proj.endingEstate },
+        { sign: "+", label: "Home", value: proj.endingHome },
+      ],
+      result: { label: "The estate", value: et.estate },
+      note: [
+        rule
+          ? `${rule.note} The ${stateName} amount used here is ${money(et.stateExemption)}${rule.indexed ? ", raised for inflation" : ""}: ${et.state > 0.5 ? `${money(et.state)} is due.` : "nothing is due."}`
+          : `${stateName === "No state" ? "No state" : stateName} estate tax${stateName === "No state" ? " is counted" : ": there isn't one"}.`,
+        `Federal estate tax starts above ${money(et.federalExemption)}${couple ? " for a couple" : ""} by then${et.federal > 0.5 ? `: ${percent(FEDERAL_ESTATE_RATE, 0)} of ${money(et.federal / FEDERAL_ESTATE_RATE)}, after the state's tax, is ${money(et.federal)}.` : ", so none is due."}`,
+        couple ? "Assumes everything passes to the surviving spouse first, with no tax." : "",
+      ].filter(Boolean).join(" "),
     },
     {
       title: "In today's dollars",
@@ -1105,9 +1248,11 @@ export function compareBreakdown(title: string, items: { label: string; proj: Pr
           head,
           rows: [
             line("Pre-tax", (p) => end(p).pretax),
-            line(`Less heirs' tax on it (${percent(heirTaxRate, 0)})`, (p) => -end(p).pretax * heirTaxRate),
+            line(`Less heirs' tax on it (${percent(heirTaxRate, 0)})`, (p) => -(end(p).pretax - p.endingAfterTaxIra) * heirTaxRate),
             line("Roth", (p) => end(p).roth),
             line("Cash and brokerage", (p) => end(p).taxable),
+            ...(items.some((x) => x.proj.endingHome > 0.5) ? [line("Home", (p) => p.endingHome)] : []),
+            ...(items.some((x) => x.proj.endingEstateTax.total > 0.5) ? [line("Less estate tax", (p) => -Math.min(p.endingEstateTax.total, p.endingEstateAfterTax + p.endingEstateTax.total))] : []),
           ],
           total: line("Left after tax", (p) => p.endingEstateAfterTax),
         },

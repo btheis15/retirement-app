@@ -13,7 +13,11 @@
 import { Account, Household, bucketOf, splitTaxableDraw, taxableOrderFor, TaxableOrder, SurplusTo, SURPLUS_TO_UNCHOSEN, spouseIsReal } from "./accounts";
 import { planYear, StrategyId, BracketTarget, YearPlan, ConversionTaxSource, ConversionTaxPick, ConversionFunding, ConversionParam, RmdDetail, pretaxTakes } from "./optimizer";
 import { adjustedAnnualBenefit, fullRetirementAge, earningsTestEndYear, arfAdjustedClaimAge, ssBenefitFactor, survivorBase, survivorBenefitFactor, SURVIVOR_MIN_AGE } from "./socialSecurity";
-import { useUpRothLayers } from "./earlyWithdrawal";
+import { afterTaxLeft, useUpAfterTax, useUpRothLayers } from "./earlyWithdrawal";
+import { HomeSale, owedIn, saleOf } from "./home";
+import { LawChange, lawIn } from "./law";
+import { estateTax, EstateTax } from "./tax/estate";
+import type { HealthYear } from "./health";
 import { dividendBreakdown, bucketGrowthFactor } from "./dividends";
 import { recordAccounts, YearDetail } from "./yearDetail";
 
@@ -73,6 +77,8 @@ export interface ProjectionAssumptions {
    *  don't cover spending (so withdrawals rise to cover their yearly tax). "spend" →
    *  they're taken as cash that funds spending (the prior behavior). */
   dividendMode?: "reinvest" | "spend";
+  /** "What if the law changes" (unset = today's law throughout). */
+  law?: LawChange | null;
   /** How each conversion's tax is paid: from savings then brokerage ("outside",
    *  default), savings only ("cash"), or withheld from the conversion. */
   conversionTaxSource?: ConversionTaxSource;
@@ -127,6 +133,10 @@ export interface YearMath {
   agi: number;
   deductions: number;
   taxableIncome: number;
+  /** Marketplace insurance and long-term care (inside the spending target). */
+  health: HealthYear;
+  /** The home sale that year, if one is planned. */
+  homeSale: HomeSale | null;
   federalTax: number;
   stateTax: number;
   ficaTax: number;
@@ -223,6 +233,12 @@ export interface ProjectionResult {
    *  gains by 15%. A fair apples-to-apples comparison between strategies, since
    *  a pre-tax dollar still owes income tax when withdrawn. */
   endingEstateAfterTax: number;
+  /** The home at the end, less anything owed on it. */
+  endingHome: number;
+  /** After-tax money still inside the pre-tax accounts at the end. */
+  endingAfterTaxIra: number;
+  /** Estate (or inheritance) tax on what's left. */
+  endingEstateTax: EstateTax;
   endingBuckets: { pretax: number; roth: number; taxable: number; taxableGain: number };
   /** Final cumulative price level — divide an ending NOMINAL dollar figure by
    *  this to state it in today's dollars (the deflator behind the *Real fields). */
@@ -327,7 +343,7 @@ function creditRoth(accounts: Account[], amount: number, owner: "self" | "spouse
     target.balance += amount;
     target.rothConversions = [...(target.rothConversions ?? []), layer];
   }
-  else accounts.push({ id: `roth-converted-${owner}`, label: "Roth IRA (converted)", kind: "roth_ira", owner, balance: amount, rothConversions: [layer] });
+  else accounts.push({ id: `roth-converted-${owner}`, label: "Roth IRA (converted)", kind: "roth_ira", owner, balance: amount, rothConversions: [layer], rothSince: year });
 }
 
 /**
@@ -341,7 +357,9 @@ function creditRoth(accounts: Account[], amount: number, owner: "self" | "spouse
  *  owner, the rest in the order the user chose for that year). */
 function drawPretax(h: Household, year: number, amount: number, rmd: { owner: "self" | "spouse"; amount: number }[] = [], forConversion = false) {
   const byOwner = { self: 0, spouse: 0 };
-  for (const { account, take } of pretaxTakes(h, h.accounts, amount, rmd, year, forConversion)) {
+  const takes = pretaxTakes(h, h.accounts, amount, rmd, year, forConversion);
+  useUpAfterTax(h, takes);
+  for (const { account, take } of takes) {
     const t = Math.min(account.balance, take);
     account.balance -= t;
     byOwner[(account.owner ?? "self") === "spouse" ? "spouse" : "self"] += t;
@@ -590,6 +608,11 @@ export function projectLifetime(household: Household, assumptions: ProjectionRes
   let priceLevel = 1;
   const bucketNow = (b: "pretax" | "roth" | "taxable") => h.accounts.reduce((s, a) => (bucketOf(a.kind) === b ? s + a.balance : s), 0);
 
+  // The home isn't an account: it grows on its own and can be sold once.
+  const home = household.home;
+  let homeValue = Math.max(0, home?.value ?? 0);
+  let homeSold = false;
+
   for (let year = startYear; year <= startYear + 60; year++) {
     const selfAge = year - h.self.birthYear;
     const spouseAge = year - h.spouse.birthYear;
@@ -674,7 +697,8 @@ export function projectLifetime(household: Household, assumptions: ProjectionRes
       // Rental and other income carries on. The pension and annuities pay the
       // survivor the share the user gave (all of it until they say).
       const keep = Math.min(1, Math.max(0, household.pensionSurvivorShare ?? 1));
-      h.pensionAnnual *= keep;
+      // A pension that is the survivor's own carries on whole.
+      if (household.pensionOwner !== survivorWho) h.pensionAnnual *= keep;
       h.otherIncome = h.otherIncome?.map((x) => (x.kind === "annuity" ? { ...x, annual: x.annual * keep } : x));
       h[olderWho] = { ...h[olderWho], socialSecurityAnnual: 0, work: undefined };
       for (const a of h.accounts) if (a.owner === olderWho) a.owner = survivorWho;
@@ -697,7 +721,13 @@ export function projectLifetime(household: Household, assumptions: ProjectionRes
     }
 
     const conversionParam = conversionParamFor(convert, year, selfAge, futureRate, bracketTarget);
+    // The full home-sale exclusion lasts two years after a spouse dies.
+    const homeStatus = filingStatus === "mfj" || (isSurvivorYear && year - survivorYear < 2) ? "mfj" : "single";
+    const homeSale = home && !homeSold && home.saleYear === year ? saleOf(home, homeValue, owedIn(home, year, startYear), inflationFactor, homeStatus) : null;
     const plan: YearPlan = planYear(h, {
+      homeGain: homeSale?.taxableGain,
+      homeShort: homeSale ? Math.max(0, -homeSale.toSavings) : undefined,
+      law: lawIn(assumptions.law, year),
       strategy,
       bracketTarget,
       year,
@@ -761,10 +791,20 @@ export function projectLifetime(household: Household, assumptions: ProjectionRes
       if (useDivModel && brokBeforePremium > 0) shareFraction *= brokBalNow() / brokBeforePremium;
     }
 
+    const premiumPaid = reinvestAmt > 0 ? 0 : beforePremium - totalNow();
+    // Money from selling the home goes where leftover money goes.
+    if (homeSale) {
+      const before = useDivModel ? brokBalNow() : 0;
+      reinvestSurplus(h.accounts, Math.max(0, homeSale.toSavings), h.surplusTo ?? SURPLUS_TO_UNCHOSEN);
+      if (useDivModel && before > 0) shareFraction *= brokBalNow() / before;
+      homeValue = homeSale.nextHome;
+      homeSold = true;
+    }
+
     // Cut depth = actual real spend vs. the intended real spend (refSpend already
     // includes the survivor step-down), so constant-real reads 0 cut and only
     // guardrail-driven trims below plan count.
-    if (refSpend > 0) minSpendRatio = Math.min(minSpendRatio, plan.spendingTarget / inflationFactor / refSpend);
+    if (refSpend > 0) minSpendRatio = Math.min(minSpendRatio, (plan.spendingTarget - plan.health.total - plan.homeShort) / inflationFactor / refSpend);
     lifetimeTax += plan.tax.totalTax;
     lifetimeIrmaa += plan.tax.irmaa.householdAnnual;
     // Deflate to today's dollars by this year's price level (same index used for
@@ -875,6 +915,8 @@ export function projectLifetime(household: Household, assumptions: ProjectionRes
         interest: plan.income.taxableInterest + plan.income.taxExemptInterest,
         investmentIncomeSpent: assumptions.dividendMode === "spend",
         saleGains: plan.income.saleGains,
+        health: plan.health,
+        homeSale,
         agi: plan.tax.agi,
         deductions: plan.tax.deductions,
         taxableIncome: plan.tax.taxableIncome,
@@ -886,7 +928,7 @@ export function projectLifetime(household: Household, assumptions: ProjectionRes
         conversionTaxPaid: plan.conversionFunding
           ? plan.conversionFunding.fromCash + plan.conversionFunding.brokerageSale + plan.conversionFunding.withheld
           : 0,
-        premiumFromSavings: reinvestAmt > 0 ? 0 : beforePremium - beforeGrowth,
+        premiumFromSavings: premiumPaid,
         growth: endTotal - beforeGrowth,
         endBuckets: {
           pretax: bucketNow("pretax"),
@@ -905,6 +947,7 @@ export function projectLifetime(household: Household, assumptions: ProjectionRes
             state: h.state,
             dividendsSpent: assumptions.dividendMode === "spend",
             magiTwoYearsAgo: priorMagi,
+            homeSale,
             grown: true,
           }
         : undefined,
@@ -929,6 +972,8 @@ export function projectLifetime(household: Household, assumptions: ProjectionRes
     // Social Security COLA (tracks realized inflation, like the indexed brackets).
     h.self = { ...h.self, socialSecurityAnnual: h.self.socialSecurityAnnual * (1 + yearInfl) };
     h.spouse = { ...h.spouse, socialSecurityAnnual: h.spouse.socialSecurityAnnual * (1 + yearInfl) };
+    if (h.self.former) h.self.former = { ...h.self.former, annual: h.self.former.annual * (1 + yearInfl) };
+    homeValue *= 1 + yearInfl; // the home keeps pace with prices
     priceLevel *= 1 + yearInfl; // advance to next year's start
   }
 
@@ -953,7 +998,16 @@ export function projectLifetime(household: Household, assumptions: ProjectionRes
   // paid as a real cash outflow from savings each year (see the loop above), so the
   // remaining balances already reflect them. lifetimeIrmaa is kept only as a
   // reported cost line. Floor at 0: a depleted plan leaves a $0 estate.
-  const endingEstateAfterTax = Math.max(0, endPretax * (1 - liquidationRate) + endRoth + endTaxable);
+  const endYear = (rows[rows.length - 1]?.year ?? startYear) + 1;
+  const endingHome = Math.max(0, homeValue - (home && !homeSold ? owedIn(home, endYear, startYear) : 0));
+  const endingAfterTaxIra = Math.min(endPretax, afterTaxLeft(h.accounts));
+  // Estate tax goes by everything owned, at the last death. A couple's survivor
+  // also has the first spouse's unused federal amount.
+  const endingEstateTax = estateTax(endingEstate + endingHome, household.state, priceLevel, !isSingle);
+  const endingEstateAfterTax = Math.max(
+    0,
+    endPretax - (endPretax - endingAfterTaxIra) * liquidationRate + endRoth + endTaxable + endingHome - endingEstateTax.total,
+  );
 
   // Today's-dollars versions: the ending estate sits at the final modeled year, so
   // deflate it by that many years of inflation.
@@ -979,6 +1033,9 @@ export function projectLifetime(household: Household, assumptions: ProjectionRes
     endingEstateReal,
     endingEstateAfterTax,
     endingEstateAfterTaxReal,
+    endingHome,
+    endingAfterTaxIra,
+    endingEstateTax,
     endingBuckets: { pretax: endPretax, roth: endRoth, taxable: endTaxable, taxableGain: endTaxableGain },
     endDeflator,
     yearsModeled: rows.length,
@@ -998,7 +1055,7 @@ type ProjectionResultInput = ProjectionAssumptions;
 
 /** The same account-by-account record for a year planned on its own (this year's
  *  plan, before any growth). */
-export function yearDetailOf(household: Household, plan: YearPlan, opts: { dividendsSpent: boolean }): YearDetail {
+export function yearDetailOf(household: Household, plan: YearPlan, opts: { dividendsSpent: boolean; homeSale?: HomeSale | null }): YearDetail {
   const h = cloneHousehold(household);
   const record = recordAccounts(h);
   const order = taxableOrderFor(h, plan.year);
@@ -1012,6 +1069,7 @@ export function yearDetailOf(household: Household, plan: YearPlan, opts: { divid
   const premium = plan.tax.irmaa.householdAnnual;
   if (left > premium) reinvestSurplus(h.accounts, left - premium, h.surplusTo ?? SURPLUS_TO_UNCHOSEN);
   else drawFromBucket(h.accounts, "taxable", premium - Math.max(0, left), order);
+  if (opts.homeSale) reinvestSurplus(h.accounts, Math.max(0, opts.homeSale.toSavings), h.surplusTo ?? SURPLUS_TO_UNCHOSEN);
   record.mark("saved");
   return {
     year: plan.year,
@@ -1024,5 +1082,6 @@ export function yearDetailOf(household: Household, plan: YearPlan, opts: { divid
     dividendsSpent: opts.dividendsSpent,
     magiTwoYearsAgo: household.priorMagi?.twoYearsAgo || null,
     grown: false,
+    homeSale: opts.homeSale ?? null,
   };
 }

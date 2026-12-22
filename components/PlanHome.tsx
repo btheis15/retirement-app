@@ -27,6 +27,7 @@ import { YearPace } from "@/lib/pace";
 import { MonteCarloResult } from "@/lib/monteCarlo";
 import { Household, otherIncomeForYear, wageForYear } from "@/lib/accounts";
 import { PlannerSettings } from "@/lib/defaults";
+import { STATE_TAX } from "@/lib/tax/state";
 import { GOAL_META } from "@/lib/goals";
 import { rmdStartAge } from "@/lib/tax/constants";
 import { Quarter, ReviewSnapshot } from "@/lib/quarterly";
@@ -464,6 +465,7 @@ export function buildAnswers(household: Household, settings: PlannerSettings, ye
   const total = household.accounts.reduce((s, a) => s + a.balance, 0);
   const rows: AnswerRow[] = [
     { label: "Household", value: `${people} · born ${household.self.birthYear}${hasSpouse ? ` / ${household.spouse.birthYear}` : ""}`, step: "aboutyou" },
+    { label: "State", value: household.state === "none" ? "state tax left out" : `${STATE_TAX[household.state ?? "IL"].name}${household.state ? "" : " (assumed)"}`, step: "aboutyou" },
     { label: "Savings", value: `${moneyCompact(total)} across ${household.accounts.length} account${household.accounts.length === 1 ? "" : "s"}`, step: "accounts" },
     {
       label: "Plan to age",
@@ -477,7 +479,7 @@ export function buildAnswers(household: Household, settings: PlannerSettings, ye
   rows.push({
     label: "Social Security",
     value: hasSS
-      ? `claim at ${household.self.ssClaimAge}${hasSpouse && household.spouse.socialSecurityAnnual > 0 ? ` / ${household.spouse.ssClaimAge}` : ""}`
+      ? `${[household.self, ...(hasSpouse ? [household.spouse] : [])].every((p) => year >= p.birthYear + p.ssClaimAge) ? "started" : "claim"} at ${household.self.ssClaimAge}${hasSpouse && household.spouse.socialSecurityAnnual > 0 ? ` / ${household.spouse.ssClaimAge}` : ""}`
       : "none entered",
     step: "ssclaim",
   });
@@ -500,7 +502,15 @@ export function buildAnswers(household: Household, settings: PlannerSettings, ye
     step: "markets",
   });
   rows.push({ label: "Spending", value: `${moneyCompact(household.annualSpending)}/yr · ${growth}`, step: "spend" });
-  rows.push({ label: "Roth conversions", value: settings.useConversions ? "on" : "off", step: "rollconfirm" });
+  const care = household.self.care || (hasSpouse && household.spouse.care);
+  rows.push({
+    label: "Home and care",
+    value: `${household.home?.value ? `home ${moneyCompact(household.home.value)}${household.home.saleYear ? `, sold ${household.home.saleYear}` : ""}` : "no home counted"} · ${care ? "care planned" : "no care planned"}`,
+    step: "homehealth",
+  });
+  rows.push({ label: "Roth conversions", value: settings.useConversions ? `on, through age ${settings.convertUntilAge}` : "off", step: "rollconfirm" });
+  const pay = settings.taxPayment?.[String(year)];
+  rows.push({ label: "Paying the tax", value: pay === "withhold" ? "withheld" : pay === "estimates" ? "quarterly payments" : "not chosen yet", step: "taxpay" });
   return rows;
 }
 
