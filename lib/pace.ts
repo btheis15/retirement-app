@@ -13,7 +13,7 @@
 
 import { YearPlan } from "./optimizer";
 import { Household, monthsWorkedInYear } from "./accounts";
-import { adjustedAnnualBenefit, ssChecksInYear, ssFirstCheckMonth } from "./socialSecurity";
+import { ssInYear, ssPlanFor } from "./socialSecurity";
 
 export interface PaceItem {
   /** Short label, e.g. "Withdraw from savings". */
@@ -179,8 +179,7 @@ export function buildYearPace(
   const spouseReal = household.spouse.birthYear > 1900;
   const people = (["self", "spouse"] as const).filter((w) => w === "self" || spouseReal);
   const grossOf = (who: "self" | "spouse") => {
-    const p = household[who];
-    return (adjustedAnnualBenefit(p.socialSecurityAnnual, p.birthYear, p.ssClaimAge) * ssChecksInYear(p, year)) / 12;
+    return ssInYear(household, who, year).amount;
   };
   const grossAll = people.reduce((t, w) => t + grossOf(w), 0);
   // The engine's payable total already nets any earnings-test holdback.
@@ -188,10 +187,10 @@ export function buildYearPace(
   const ss: SsUpcoming[] = people
     .map((who) => {
       const p = household[who];
-      const checks = ssChecksInYear(p, year);
-      if (p.socialSecurityAnnual <= 0 || checks <= 0) return null;
-      const startsThisYear = p.birthYear + p.ssClaimAge === year && Number.isInteger(p.ssClaimAge);
-      const firstMonth = startsThisYear ? ssFirstCheckMonth(p) : 1;
+      const { checks } = ssInYear(household, who, year);
+      if (checks <= 0) return null;
+      const startsThisYear = ssPlanFor(household, who).startYear === year && checks < 12;
+      const firstMonth = 13 - checks;
       const monthlyCheck = (grossOf(who) / checks) * payRatio;
       const from = Math.max(asOfMonth, firstMonth);
       const checksLeft = Math.max(0, 13 - from);

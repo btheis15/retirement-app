@@ -15,7 +15,7 @@
 import { Household } from "./accounts";
 import { BracketTarget, StrategyId, ConversionTaxSource, ConversionTaxPick } from "./optimizer";
 import { projectLifetime, ProjectionResult, BaseAssumptions } from "./projection";
-import { fullRetirementAge } from "./socialSecurity";
+import { fullRetirementAge, fullBenefit } from "./socialSecurity";
 import { GoalId } from "./defaults";
 import { money, percent } from "./format";
 
@@ -338,9 +338,11 @@ export function recommendPlan(
       const age = new Date().getFullYear() - birthYear;
       return age >= current ? [current] : uniqNums([62, Math.round(fullRetirementAge(birthYear)), 70, current].filter((a) => a >= Math.max(62, age) && a <= 70));
     };
-    const selfAges = household.self.socialSecurityAnnual > 0 ? claimAges(household.self.birthYear, household.self.ssClaimAge) : [household.self.ssClaimAge];
+    // A benefit of their own, or a spousal one on the other's record.
+    const gets = (w: "self" | "spouse") => household[w].socialSecurityAnnual > 0 || fullBenefit(household, w).spousal > 0;
+    const selfAges = gets("self") ? claimAges(household.self.birthYear, household.self.ssClaimAge) : [household.self.ssClaimAge];
     const spouseAges =
-      !isSingle && household.spouse.socialSecurityAnnual > 0
+      !isSingle && gets("spouse")
         ? claimAges(household.spouse.birthYear, household.spouse.ssClaimAge)
         : [household.spouse.ssClaimAge];
 

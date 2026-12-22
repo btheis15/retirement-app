@@ -144,7 +144,7 @@ export function DataVaultCard() {
     <>
       <SectionTitle>Your data &amp; privacy</SectionTitle>
       <Explainer>
-        Everything you enter lives only on this device — never uploaded, and I can&apos;t see it. Save an
+        Everything you enter lives only on this device — never uploaded, so nobody else can see it. Save an
         encrypted backup file you control (to move between devices or keep safe), or load one. A file holds the one plan on
         screen (<strong>{planName}</strong>), so save each plan you want to keep. A loaded file never replaces a plan that
         already has accounts.

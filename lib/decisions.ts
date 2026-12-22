@@ -73,6 +73,12 @@ export function decisionList(household: Household, settings: PlannerSettings, ye
       spouseReal ? `${name("self")} at ${household.self.ssClaimAge}, ${name("spouse")} at ${household.spouse.ssClaimAge}` : `At ${household.self.ssClaimAge}`,
       "ssclaim",
     );
+  if (spouseReal && settings.survivorModel && (household.pensionAnnual > 0 || (household.otherIncome ?? []).some((s) => s.kind === "annuity" && s.annual > 0)))
+    add("pensionSurvivor", "How much of the pension a survivor keeps", household.pensionSurvivorShare != null, `${Math.round((household.pensionSurvivorShare ?? 1) * 100)}%`, "otherincome");
+  const gap = Math.abs(household.self.birthYear - household.spouse.birthYear);
+  const first = household.self.birthYear < household.spouse.birthYear ? "self" : "spouse";
+  if (spouseReal && gap > 10 && household.accounts.some((a) => a.owner === first && bucketOf(a.kind) === "pretax" && a.balance > 0))
+    add("beneficiary", `Whether ${name(first === "self" ? "spouse" : "self")} is the only beneficiary of ${name(first)}'s accounts`, household[first].spouseOnlyBeneficiary != null, household[first].spouseOnlyBeneficiary ? "Yes (smaller RMDs)" : "No (standard RMDs)", "accounts");
   if (invIncome > 200)
     add("dividendMode", "Dividends & interest: reinvest or spend", isDecided(settings, "dividendMode"), settings.dividendMode === "spend" ? "Spend them" : "Reinvest them", "dividends");
   add("goal", "Your goal for this money", isDecided(settings, "goal"), GOAL_META[settings.goal].short, "goal");

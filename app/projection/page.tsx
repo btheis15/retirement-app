@@ -2,11 +2,11 @@
 
 import { M, MathBar, MathScope } from "@/components/MathPopup";
 import { compareBreakdown, oddsBreakdown } from "@/lib/breakdown";
-import { ReactNode, useMemo, useState, useEffect } from "react";
+import { ReactNode, useMemo, useState, useSyncExternalStore, useEffect } from "react";
 import Link from "next/link";
 import { TAX_SOURCE_META } from "@/lib/conversionTaxText";
 import { useStore } from "@/components/HouseholdProvider";
-import { adjustedAnnualBenefit } from "@/lib/socialSecurity";
+import { fullBenefit } from "@/lib/socialSecurity";
 import { YearTable } from "@/components/YearTable";
 import { Card, PageTitle, SectionTitle, Stat, Pill, Disclaimer, Callout, Explainer, Info, PageSkeleton, DesktopOnly, Collapsible, AdjustLink } from "@/components/ui";
 import { StackedArea, Bars, CompareBars, AnimatedNumber, FanChart, useChartWidth } from "@/components/charts";
@@ -116,6 +116,12 @@ export default function ProjectionPage() {
   // reconciler (HouseholdProvider); nothing here writes it.
   const rm = useMemo(() => returnModel(household.accounts), [JSON.stringify(household.accounts)]);
 
+  const view = useSyncExternalStore(onAddress, viewInAddress, (): ForecastView => "overview");
+  const setView = (v: ForecastView) => {
+    window.history.replaceState(null, "", v === "overview" ? window.location.pathname : `#${v}`);
+    window.dispatchEvent(new HashChangeEvent("hashchange"));
+  };
+
   if (!ready) return <PageSkeleton />;
 
   const { chosen, smart, conventional, milestones, conv } = result;
@@ -136,8 +142,8 @@ export default function ProjectionPage() {
   // cut, not $0. Uses the CLAIM-AGE-ADJUSTED benefits — the checks actually
   // arriving once both have claimed — so this matches every other SS figure shown.
   const guaranteedAnnual =
-    adjustedAnnualBenefit(household.self.socialSecurityAnnual, household.self.birthYear, household.self.ssClaimAge) +
-    (spouseIsReal(household) ? adjustedAnnualBenefit(household.spouse.socialSecurityAnnual, household.spouse.birthYear, household.spouse.ssClaimAge) : 0) +
+    fullBenefit(household, "self").total +
+    (spouseIsReal(household) ? fullBenefit(household, "spouse").total : 0) +
     household.pensionAnnual;
   const guaranteedMonthly = guaranteedAnnual / 12;
 
@@ -230,13 +236,15 @@ export default function ProjectionPage() {
   return (
     <MathScope household={household} projection={chosen}>
     <div>
-      <PageTitle title="Lifetime forecast" subtitle="Will your money last, and how much can you safely spend?" />
+      <PageTitle title="Lifetime forecast" subtitle={`Your plan, carried forward to age ${settings.endAge}.`} />
+
+      <ViewTabs view={view} onChange={setView} />
 
       {/* Headline — the ANSWER comes first, before any assumption controls. */}
       <SectionTitle hint={STRATEGY_META[settings.strategy].label}>If you follow this plan</SectionTitle>
       <Card>
-        <div className="grid grid-cols-3 gap-y-4">
-          <Stat label="Lifetime tax (fed + IL)" tone="tax" value={<M t="lifetimeTax"><AnimatedNumber value={lifetimeTaxDisp} format={moneyCompact} /></M>} />
+        <div className="grid grid-cols-3 gap-x-3 gap-y-4">
+          <Stat label="Lifetime tax" tone="tax" value={<M t="lifetimeTax"><AnimatedNumber value={lifetimeTaxDisp} format={moneyCompact} /></M>} />
           <Stat
             label={`After-tax estate at ${settings.endAge}`}
             tone="gain"
@@ -255,23 +263,24 @@ export default function ProjectionPage() {
             <Pill tone="tax">⚠️ At the flat return, assets run short before age {settings.endAge}</Pill>
           </div>
         )}
-        <Info q="What does “after-tax estate” mean?" className="mt-3">
+        {view === "overview" && <Info q="What does “after-tax estate” mean?" className="mt-3">
           <p>
             Your <strong>estate</strong> is what&apos;s left at your plan-to age of {settings.endAge}. The headline
             number is <strong>after-tax</strong> — what heirs actually keep after the income tax owed on inherited
             pre-tax accounts. The smaller print, <strong>&ldquo;before deferred tax,&rdquo;</strong> is the raw balance{" "}
             <em>before</em> an heir would owe that income tax on the pre-tax (traditional IRA/401k) portion.
           </p>
-        </Info>
+        </Info>}
       </Card>
 
+      {view === "overview" && (
+        <>
       {/* ---------- Monte-Carlo: probability the money lasts ---------- */}
-      <SectionTitle hint={`${MC_RUNS.toLocaleString()} simulations`}>Will your money last? (market-risk check)</SectionTitle>
+      <SectionTitle hint={`${MC_RUNS.toLocaleString()} simulations`}>Will your money last?</SectionTitle>
       <Explainer>
-        The forecast above uses one steady return. Real markets bounce around — here we re-run your plan {MC_RUNS.toLocaleString()} times.
-        Each year, stocks/bonds/cash are drawn <strong>together</strong> from their correlated, <strong>fat-tailed</strong>{" "}
-        distributions (~{percent(rm.volatility, 0)} volatility), so crashes and down-years for both stocks and bonds can
-        happen — the way professional engines model it.
+        The numbers above use one steady return. Real markets bounce around, so this re-runs your plan {MC_RUNS.toLocaleString()} times.
+        Some runs have crashes, some have booms, and the years come in a different order each time. The result is how often
+        the money lasts.
       </Explainer>
       <Card>
         {mc ? (
@@ -386,7 +395,7 @@ export default function ProjectionPage() {
                 ? "The two agree closely — a reassuring sign your result isn't an artifact of the model's shape."
                 : boot.successPct < mc.successPct
                   ? "History is a bit harsher — real sequences (stagflation, clustered crashes) stress the plan more than the smooth model."
-                  : "History is a touch kinder here than the fat-tailed model."}
+                  : "History is a touch kinder here than the main model."}
             </p>
           )}
         </div>
@@ -394,7 +403,7 @@ export default function ProjectionPage() {
         {/* Regime-switching — the actuarial-standard model with volatility clustering. */}
         <div className="mt-3 rounded-xl border border-border p-3">
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <span className="text-[13px] font-semibold">Cross-check with regime-switching (actuarial standard)</span>
+            <span className="text-[13px] font-semibold">Cross-check with bad years that cluster</span>
             <button
               onClick={runRegime}
               disabled={regimeLoading || !mc}
@@ -468,13 +477,298 @@ export default function ProjectionPage() {
         </DesktopOnly>
       </Card>
 
+      {/* Balances over time */}
+      <SectionTitle>Account balances over time</SectionTitle>
+      <Card>
+        <StackedArea rows={areaRows} series={series} yLabel={(n) => moneyCompact(n)} />
+        <div className="mt-2 flex flex-wrap gap-x-3 gap-y-1 text-[11px]">
+          <Key color={HEX.deferred} label="Pre-tax" />
+          <Key color={HEX.taxable} label="Taxable" />
+          <Key color={HEX.roth} label="Roth" />
+        </div>
+        <p className="mt-2 text-[12px] text-foreground/65">
+          Watch the pre-tax (amber) band: the smart plan shrinks it early so forced RMDs stay small,
+          while Roth (violet) is preserved for last.
+        </p>
+      </Card>
+
+        </>
+      )}
+
+      {view === "years" && (
+        <>
       {/* ---------- Every year's math, editable, right under the answer. ---------- */}
       <SectionTitle hint="change any year here">Year by year</SectionTitle>
       <YearTable household={household} projection={chosen} />
 
+      <DesktopOnly
+        mobileNote={
+          <p className="mt-4 rounded-xl bg-foreground/[0.04] px-3 py-2 text-[13px] leading-relaxed text-foreground/70">
+            On a larger screen, this view also charts your required withdrawals and the effect of Roth conversions, and lists the dates that matter.
+          </p>
+        }
+      >
+      {/* RMD ramp */}
+      <SectionTitle>Required minimum distributions</SectionTitle>
+      {firstRmd ? (
+        <Callout
+          tone="info"
+          icon="📌"
+          title={rmdWho.map((x) => (rmdWho.length === 1 && !spouseIsReal(household) ? (x.started ? "You're already taking RMDs" : `RMDs begin in ${x.year} (age ${x.age})`) : `${x.name}: ${x.started ? "already taking RMDs" : `RMDs begin in ${x.year} (age ${x.age})`}`)).join(" · ")}
+        >
+          {rmdWho.map((x) => (
+            <span key={x.w} className="block">
+              {rmdWho.length > 1 || spouseIsReal(household) ? `${x.name}'s` : "Your"} {x.started ? `${x.year} RMD` : "first RMD"} is about{" "}
+              <strong><M t="rmd" year={x.year} who={x.w}>{money(x.first)}</M></strong>
+              {x.peak > x.first + 1 && <>, and the largest is about <strong><M t="rmd" year={x.peakYear} who={x.w}>{money(x.peak)}</M></strong> in {x.peakYear}</>}.
+            </span>
+          ))}
+          <span className="mt-1.5 block">
+            Each account has its own RMD, figured from its own balance and its owner&apos;s age, and one spouse&apos;s RMD can never come out of the
+            other&apos;s accounts. RMDs are taxed as ordinary income whether you need the cash or not. <strong>The plan always takes at least the RMD.</strong>
+          </span>
+          <MathBar topics={["rmd", "rmdYears"]} label="By account:" className="mt-2" />
+        </Callout>
+      ) : (
+        <Callout tone="good" icon="🌱" title="No RMDs within this horizon">
+          Required withdrawals start at age 73–75 (by birth year). The years before then are your cheapest
+          window to draw down pre-tax money voluntarily, before it&apos;s forced out and taxed.
+        </Callout>
+      )}
+      <Card>
+        {rmdBars.some((b) => b.value > 0) ? (
+          <Bars data={rmdBars} color={HEX.deferred} />
+        ) : (
+          <p className="text-sm text-foreground/70">
+            No RMDs within this horizon — they start at age 73–75 depending on birth year.
+          </p>
+        )}
+      </Card>
+
+      <Info q="Why do RMDs keep growing? What's the &quot;IRS divisor&quot;?" sources={[SOURCES.rmd, SOURCES.rmdAge]}>
+        <p className="mb-1.5">
+          Each year&apos;s RMD = your <strong>prior year-end pre-tax balance ÷ an IRS divisor</strong>. The divisor
+          comes from the IRS Uniform Lifetime Table and is roughly how many more years the IRS expects the money
+          to last, so it doubles as a built-in spend-down schedule.
+        </p>
+        <p className="mb-1.5">
+          As you age, that divisor <strong>shrinks</strong> — you divide by a smaller number, so you must pull a
+          bigger slice each year. At age 75 the divisor is 24.6 (about <strong>4%</strong>{" "}of the balance); by 85
+          it&apos;s 16.0 (<strong>~6.25%</strong>); by 90 it&apos;s 12.2 (<strong>~8.2%</strong>). And because the
+          balance itself keeps growing with investment returns, the dollar amount climbs on two fronts at once —
+          that&apos;s why the bars ramp up.
+        </p>
+        <p>
+          This is the &quot;RMD tax bomb&quot;: a big pre-tax balance left untouched forces ever-larger withdrawals,
+          all taxed as ordinary income, which can push you into higher brackets and IRMAA tiers. Drawing pre-tax
+          down earlier (or converting to Roth) in your low-tax years shrinks it. Roth IRAs have no RMDs at all.
+        </p>
+      </Info>
+
+      {/* Roth conversion / rollover plan — READ-ONLY impact view. The editable
+          toggle lives on the Plan tab (one setting drives both pages). */}
+      <SectionTitle>Roth conversions — the lifetime impact</SectionTitle>
+      <Explainer>
+        Your forecast with and without rolling pre-tax money to Roth in your low-tax years. To
+        change conversions, use the table above or the Setup tab.
+      </Explainer>
+      {!conv ? (
+        <Card>
+          <div className="flex items-center justify-between gap-3">
+            <p className="text-[13px] text-foreground/70">
+              Conversions barely matter for you: little of your money is pre-tax, or the plan would convert only a small
+              amount, so there&apos;s no meaningful RMD &quot;tax bomb&quot; to defuse.
+            </p>
+            <AdjustLink step="rollconfirm" />
+          </div>
+        </Card>
+      ) : (
+      <Card>
+        <div className="flex items-center justify-between gap-3">
+          <div>
+            <div className="font-semibold">Conversion plan {settings.useConversions ? "on" : "off"}</div>
+            <p className="text-[12px] text-foreground/65">
+              {settings.useConversions
+                ? <>Rolls about <M t="conversionYears">{moneyCompact(conv.avgAnnualConversion)}/yr</M> through {conv.windowEndYear} (<M t="conversionYears">{moneyCompact(conv.totalConverted)}</M> total).</>
+                : `No Roth conversions in the current plan. Turned on, it would roll about ${moneyCompact(conv.avgAnnualConversion)}/yr (${moneyCompact(conv.totalConverted)} total).`}
+            </p>
+            {settings.useConversions && (
+              <p className="mt-1 text-[12px] text-foreground/65">
+                Tax on {new Date().getFullYear()}&apos;s conversion: {TAX_SOURCE_META[taxPlanFor(settings).source].phrase}
+                {taxSourceChosenFor(settings) ? ` (your choice for ${new Date().getFullYear()})` : ` (not chosen for ${new Date().getFullYear()} yet, so assumed)`}.{" "}
+                {settings.conversionTaxSource === taxPlanFor(settings).source
+                  ? "The forecast assumes the same way in later years"
+                  : `The forecast assumes ${TAX_SOURCE_META[settings.conversionTaxSource].phrase} in later years`}
+                ; you choose again each year.{" "}
+                <Link href="/?step=convtax" className="font-semibold text-primary underline-offset-2 hover:underline">
+                  Change →
+                </Link>
+              </p>
+            )}
+          </div>
+          <AdjustLink step="rollconfirm" />
+        </div>
+        <p className="mb-2 mt-4 text-[13px] text-foreground/70">Worst-year RMD — the forced &quot;tax bomb&quot;:</p>
+        <CompareBars
+          items={[
+            { label: "No conversions", value: conv.peakRmdBaseline, color: conv.peakRmdBaseline > conv.peakRmdWithConversions ? HEX.tax : HEX.gain },
+            { label: "With conversions", value: conv.peakRmdWithConversions, color: conv.peakRmdWithConversions < conv.peakRmdBaseline ? HEX.gain : HEX.tax },
+          ]}
+          format={(n) => money(n)}
+          math={convMath}
+        />
+        <div className="mt-5 grid grid-cols-3 gap-2">
+          <MiniBox label="Rolled to Roth" value={<M b={convMath}>{moneyCompact(conv.totalConverted)}</M>} tone="roth" />
+          <MiniBox
+            label="After-tax wealth"
+            value={<M b={convMath}>{(conv.estateGain >= 0 ? "+" : "−") + moneyCompact(Math.abs(conv.estateGain))}</M>}
+            tone={conv.estateGain >= 0 ? "gain" : "tax"}
+          />
+          <MiniBox
+            label="Lifetime tax"
+            value={<M b={convMath}>{(conv.lifetimeTaxDelta >= 0 ? "+" : "−") + moneyCompact(Math.abs(conv.lifetimeTaxDelta))}</M>}
+            tone={conv.lifetimeTaxDelta <= 0 ? "gain" : "tax"}
+          />
+        </div>
+        <p className="mt-3 text-[12px] text-foreground/65">
+          {conv.tradeoff.text}
+          {conv.tradeoff.why && <> <strong className="font-semibold text-foreground/80">Why:</strong> {conv.tradeoff.why}</>}
+        </p>
+      </Card>
+      )}
+
+      {/* Decisions timeline */}
+      <SectionTitle hint={`${milestones.length} events`}>Key decisions & milestones</SectionTitle>
+      <div className="space-y-2 lg:grid lg:grid-cols-2 lg:gap-3 lg:space-y-0">
+        {milestones.map((m, i) => (
+          <Card as="div" key={i} className={`border-l-4 ${toneBorder(m.tone)}`}>
+            <div className="flex items-center justify-between">
+              <span className="flex items-center gap-2 font-semibold">
+                <span>{m.icon}</span> {m.title}
+              </span>
+              <span className="tabular text-[12px] text-foreground/65">{m.year} · age {m.age}</span>
+            </div>
+            <p className="mt-1 text-[13px] text-foreground/70">{m.detail}</p>
+          </Card>
+        ))}
+      </div>
+
+      </DesktopOnly>
+        </>
+      )}
+
+      {view === "whatif" && (
+        <>
       {/* ---------- How long to plan for — an input to the answer above, so it
            follows it. ---------- */}
       <LongevityCard household={household} settings={settings} updateSettings={updateSettings} real={real} />
+
+      <SurvivorCard
+        rows={rows}
+        survivorYear={chosen.survivorYear}
+        defAt={defAt}
+        real={real}
+        isCouple={!!household.spouse && household.spouse.birthYear > 1900}
+        survivorModel={settings.survivorModel}
+        spendingFactor={settings.survivorSpendingFactor ?? SURVIVOR_SPENDING_FACTOR}
+      />
+
+      <DesktopOnly
+        mobileNote={
+          <p className="mt-4 rounded-xl bg-foreground/[0.04] px-3 py-2 text-[13px] leading-relaxed text-foreground/70">
+            On a larger screen, this view also shows market crash tests and compares withdrawal orders.
+          </p>
+        }
+      >
+      {/* ---------- Stress tests: sequence-of-returns "what ifs" (desktop-only) ---------- */}
+      <SectionTitle>What if markets fall early?</SectionTitle>
+      <Explainer>
+        A crash right as you retire does the most harm. Each of these runs your exact plan through one bad stretch.
+      </Explainer>
+      <div className="space-y-2">
+        {stress.map((s) => (
+          <Card as="div" key={s.scenario.id} className={`border-l-4 ${s.depleted ? "border-l-tax" : "border-l-gain"}`}>
+            <div className="flex items-center justify-between gap-2">
+              <span className="font-semibold">{s.scenario.name}</span>
+              <span className={`tabular text-[12px] font-semibold ${s.depleted ? "text-tax" : "text-gain"}`}>
+                {s.depleted ? `runs short at age ${s.depletionAge}` : `lasts · ${moneyCompact(real ? s.endingEstateAfterTax / Math.pow(1 + infl, rows.length) : s.endingEstateAfterTax)} left`}
+              </span>
+            </div>
+            <p className="mt-1 text-[12px] leading-snug text-foreground/65">{s.scenario.description}</p>
+            <p className="mt-1 text-[11px] text-foreground/65">
+              Low point: {moneyCompact(real ? s.minBalance / Math.pow(1 + infl, Math.max(0, s.minBalanceAge - rows[0].selfAge)) : s.minBalance)} around age {s.minBalanceAge}.
+            </p>
+          </Card>
+        ))}
+      </div>
+
+      {/* Strategy comparison */}
+      <SectionTitle>Smart vs. conventional</SectionTitle>
+      <Card>
+        <p className="mb-3 text-[13px] text-foreground/70">
+          Estimated lifetime tax (federal + Illinois) — same spending &amp; assumptions, both without Roth conversions:
+        </p>
+        <CompareBars
+          items={[
+            { label: "Pre-tax first (bracket-fill)", value: real ? smart.lifetimeTaxReal : smart.lifetimeTax, color: savings >= 0 ? HEX.gain : HEX.tax },
+            { label: "Brokerage-first (conventional)", value: real ? conventional.lifetimeTaxReal : conventional.lifetimeTax, color: savings >= 0 ? HEX.tax : HEX.gain },
+          ]}
+          format={(n) => money(n)}
+          math={orderMath}
+        />
+        <p className="mb-2 mt-5 text-[13px] text-foreground/70">After-tax estate left at age {settings.endAge}:</p>
+        <CompareBars
+          items={[
+            { label: "Pre-tax first (bracket-fill)", value: real ? smart.endingEstateAfterTaxReal : smart.endingEstateAfterTax, color: estateGain >= 0 ? HEX.gain : HEX.taxable },
+            { label: "Brokerage-first (conventional)", value: real ? conventional.endingEstateAfterTaxReal : conventional.endingEstateAfterTax, color: estateGain >= 0 ? HEX.taxable : HEX.gain },
+          ]}
+          format={(n) => money(n)}
+          math={orderMath}
+        />
+        {(() => {
+          // Say who wins on each measure, from the numbers above, and which one
+          // the plan actually uses — never a one-sided "smart wins".
+          const SM = "Pre-tax first";
+          const CV = "Brokerage-first";
+          const taxWin = savings > 1000 ? SM : savings < -1000 ? CV : null;
+          const wealthWin = estateGain > 1000 ? SM : estateGain < -1000 ? CV : null;
+          const uses =
+            settings.strategy === "smart" ? SM : settings.strategy === "conventional" ? CV : "a proportional draw (some from each account)";
+          if (!taxWin && !wealthWin)
+            return (
+              <p className="mt-3 rounded-xl bg-foreground/5 p-3 text-[13px] text-foreground/65">
+                At these assumptions the two orders are close: pre-tax first front-loads tax to shrink future RMDs, while
+                brokerage-first keeps more invested but faces larger taxable RMDs later. Your plan uses {uses}.
+              </p>
+            );
+          const taxTxt = taxWin ? `${taxWin} pays about ${money(Math.abs(savings))} less lifetime tax` : "Lifetime tax is about the same";
+          const wealthTxt = !wealthWin
+            ? "the money left is about the same"
+            : `${wealthWin === taxWin ? "also leaves" : `${wealthWin} leaves`} about ${money(Math.abs(estateGain))} more after tax`;
+          const join = !taxWin || !wealthWin || wealthWin === taxWin ? " and " : ", but ";
+          const keep = wealthWin && taxWin && wealthWin !== taxWin ? " What you keep is the better measure." : "";
+          return (
+            <p className="mt-3 rounded-xl bg-gain/10 p-3 text-[13px] text-foreground/75">
+              {taxTxt}
+              {join}
+              {wealthTxt}.{keep} Your plan uses {uses}
+              {settings.useConversions ? ", with Roth conversions on top" : ""}; the Compare tab weighs every combination.
+            </p>
+          );
+        })()}
+      </Card>
+
+      </DesktopOnly>
+      {/* What-if spending explorer — demoted and collapsed. Your SAFE number is the
+          range above; this slider is purely exploratory ("could I spend more?"). */}
+      <Collapsible
+        title="Explore other spending levels"
+        summary="A what-if slider — not your safe number (that's on Overview)"
+        defaultOpenDesktop={false}
+        className="mt-2"
+      >
+        <SpendingPowerCard />
+      </Collapsible>
 
       {/* ---------- Adjust the assumptions — every knob behind the forecast in ONE
            collapsed panel, after the answer (not before it). ---------- */}
@@ -542,306 +836,58 @@ export default function ProjectionPage() {
           </div>
 
           <p className="border-t border-border/50 pt-2 text-[11px] leading-snug text-foreground/65">
-            Fine-tuning like the heir&apos;s tax rate and the longevity model lives in the walkthrough&apos;s Advanced
-            section, so every assumption has one home.
+            The heir&apos;s tax rate and other fine-tuning are under Advanced in the Setup tab.
           </p>
         </div>
       </Collapsible>
 
-      {/* ---------- Stress tests: sequence-of-returns "what ifs" (desktop-only) ---------- */}
-      <DesktopOnly>
-      <SectionTitle hint="sequence-of-returns">Stress tests — what if it goes wrong early?</SectionTitle>
-      <Explainer>
-        Monte Carlo asks &ldquo;how often does it work?&rdquo; These ask the opposite: what if a crash or a lost decade hits
-        right as you retire — the worst possible timing? Each runs your exact plan through a fixed bad sequence.
-      </Explainer>
-      <div className="space-y-2">
-        {stress.map((s) => (
-          <Card as="div" key={s.scenario.id} className={`border-l-4 ${s.depleted ? "border-l-tax" : "border-l-gain"}`}>
-            <div className="flex items-center justify-between gap-2">
-              <span className="font-semibold">{s.scenario.name}</span>
-              <span className={`tabular text-[12px] font-semibold ${s.depleted ? "text-tax" : "text-gain"}`}>
-                {s.depleted ? `runs short at age ${s.depletionAge}` : `survives · ${moneyCompact(real ? s.endingEstateAfterTax / Math.pow(1 + infl, rows.length) : s.endingEstateAfterTax)} left`}
-              </span>
-            </div>
-            <p className="mt-1 text-[12px] leading-snug text-foreground/65">{s.scenario.description}</p>
-            <p className="mt-1 text-[11px] text-foreground/65">
-              Low point: {moneyCompact(real ? s.minBalance / Math.pow(1 + infl, Math.max(0, s.minBalanceAge - rows[0].selfAge)) : s.minBalance)} around age {s.minBalanceAge}.
-            </p>
-          </Card>
-        ))}
-      </div>
-      </DesktopOnly>
-
-      {chosen.survivorYear > 0 && (
-        <Callout tone="warn" icon="🕊️" title={`Survivor years modeled from ${chosen.survivorYear}`} className="mt-2">
-          From {chosen.survivorYear} the forecast assumes one spouse has passed and the survivor files <strong>single</strong>{" "}
-          — tax brackets and the standard deduction roughly halve, so the same RMDs are taxed harder (the &quot;widow&apos;s
-          penalty&quot;). It&apos;s built into every number here, and it&apos;s a major reason converting to Roth during your
-          joint years pays off.
-        </Callout>
+        </>
       )}
-
-      <SurvivorCard
-        rows={rows}
-        survivorYear={chosen.survivorYear}
-        defAt={defAt}
-        real={real}
-        isCouple={!!household.spouse && household.spouse.birthYear > 1900}
-        survivorModel={settings.survivorModel}
-        spendingFactor={settings.survivorSpendingFactor ?? SURVIVOR_SPENDING_FACTOR}
-      />
-
-      {/* What-if spending explorer — demoted and collapsed. Your SAFE number is the
-          range above; this slider is purely exploratory ("could I spend more?"). */}
-      <Collapsible
-        title="Explore other spending levels"
-        summary="A what-if slider — not your safe number (that's the range above)"
-        defaultOpenDesktop={false}
-        className="mt-2"
-      >
-        <SpendingPowerCard />
-      </Collapsible>
-
-      {/* ---------- Deep analytics — desktop-only. On a phone the Forecast stays
-           focused on "will it last / how much can I spend"; the full charts, the
-           rollover comparison and milestones live on the
-           larger screen where there's room to study them. ---------- */}
-      <DesktopOnly
-        mobileNote={
-          <Card className="mt-2">
-            <p className="text-[13px] leading-relaxed text-foreground/65">
-              📊 The full detail — balances over time, your RMD schedule, the conversion comparison, smart-vs-conventional,
-              and key milestones — is on the <strong>desktop version</strong>, where there&apos;s room
-              to lay it out. Open this on a laptop to dig in. Roth conversions are turned on and tuned in the{" "}
-              <strong>walkthrough</strong>.
-            </p>
-          </Card>
-        }
-      >
-      {/* Balances over time */}
-      <SectionTitle>Account balances over time</SectionTitle>
-      <Card>
-        <StackedArea rows={areaRows} series={series} yLabel={(n) => moneyCompact(n)} />
-        <div className="mt-2 flex flex-wrap gap-x-3 gap-y-1 text-[11px]">
-          <Key color={HEX.deferred} label="Pre-tax" />
-          <Key color={HEX.taxable} label="Taxable" />
-          <Key color={HEX.roth} label="Roth" />
-        </div>
-        <p className="mt-2 text-[12px] text-foreground/65">
-          Watch the pre-tax (amber) band: the smart plan shrinks it early so forced RMDs stay small,
-          while Roth (violet) is preserved for last.
-        </p>
-      </Card>
-
-      {/* RMD ramp */}
-      <SectionTitle>Required minimum distributions</SectionTitle>
-      {firstRmd ? (
-        <Callout
-          tone="info"
-          icon="📌"
-          title={rmdWho.map((x) => (rmdWho.length === 1 && !spouseIsReal(household) ? (x.started ? "You're already taking RMDs" : `RMDs begin in ${x.year} (age ${x.age})`) : `${x.name}: ${x.started ? "already taking RMDs" : `RMDs begin in ${x.year} (age ${x.age})`}`)).join(" · ")}
-        >
-          {rmdWho.map((x) => (
-            <span key={x.w} className="block">
-              {rmdWho.length > 1 || spouseIsReal(household) ? `${x.name}'s` : "Your"} {x.started ? `${x.year} RMD` : "first RMD"} is about{" "}
-              <strong><M t="rmd" year={x.year} who={x.w}>{money(x.first)}</M></strong>
-              {x.peak > x.first + 1 && <>, and the largest is about <strong><M t="rmd" year={x.peakYear} who={x.w}>{money(x.peak)}</M></strong> in {x.peakYear}</>}.
-            </span>
-          ))}
-          <span className="mt-1.5 block">
-            Each account has its own RMD, figured from its own balance and its owner&apos;s age, and one spouse&apos;s RMD can never come out of the
-            other&apos;s accounts. RMDs are taxed as ordinary income whether you need the cash or not. <strong>The plan always takes at least the RMD.</strong>
-          </span>
-          <MathBar topics={["rmd", "rmdYears"]} label="By account:" className="mt-2" />
-        </Callout>
-      ) : (
-        <Callout tone="good" icon="🌱" title="No RMDs within this horizon">
-          Required withdrawals start at age 73–75 (by birth year). The years before then are your cheapest
-          window to draw down pre-tax money voluntarily, before it&apos;s forced out and taxed.
-        </Callout>
-      )}
-      <Card>
-        {rmdBars.some((b) => b.value > 0) ? (
-          <Bars data={rmdBars} color={HEX.deferred} />
-        ) : (
-          <p className="text-sm text-foreground/70">
-            No RMDs within this horizon — they start at age 73–75 depending on birth year.
-          </p>
-        )}
-      </Card>
-
-      <Info q="Why do RMDs keep growing? What's the &quot;IRS divisor&quot;?" sources={[SOURCES.rmd, SOURCES.rmdAge]}>
-        <p className="mb-1.5">
-          Each year&apos;s RMD = your <strong>prior year-end pre-tax balance ÷ an IRS divisor</strong>. The divisor
-          comes from the IRS Uniform Lifetime Table and is roughly how many more years the IRS expects the money
-          to last, so it doubles as a built-in spend-down schedule.
-        </p>
-        <p className="mb-1.5">
-          As you age, that divisor <strong>shrinks</strong> — you divide by a smaller number, so you must pull a
-          bigger slice each year. At age 75 the divisor is 24.6 (about <strong>4%</strong>{" "}of the balance); by 85
-          it&apos;s 16.0 (<strong>~6.25%</strong>); by 90 it&apos;s 12.2 (<strong>~8.2%</strong>). And because the
-          balance itself keeps growing with investment returns, the dollar amount climbs on two fronts at once —
-          that&apos;s why the bars ramp up.
-        </p>
-        <p>
-          This is the &quot;RMD tax bomb&quot;: a big pre-tax balance left untouched forces ever-larger withdrawals,
-          all taxed as ordinary income, which can push you into higher brackets and IRMAA tiers. Drawing pre-tax
-          down earlier (or converting to Roth) in your low-tax years shrinks it. Roth IRAs have no RMDs at all.
-        </p>
-      </Info>
-
-      {/* Roth conversion / rollover plan — READ-ONLY impact view. The editable
-          toggle lives on the Plan tab (one setting drives both pages). */}
-      <SectionTitle>Roth conversions — the lifetime impact</SectionTitle>
-      <Explainer>
-        Your forecast with and without rolling pre-tax money to Roth in your low-tax years. This view is read-only —
-        turn the plan on/off and tune it in the walkthrough; it flows through every chart and the table here.
-      </Explainer>
-      {!conv ? (
-        <Card>
-          <div className="flex items-center justify-between gap-3">
-            <p className="text-[13px] text-foreground/70">
-              Conversions barely matter for you: little of your money is pre-tax, or the plan would convert only a small
-              amount, so there&apos;s no meaningful RMD &quot;tax bomb&quot; to defuse.
-            </p>
-            <AdjustLink step="rollconfirm" />
-          </div>
-        </Card>
-      ) : (
-      <Card>
-        <div className="flex items-center justify-between gap-3">
-          <div>
-            <div className="font-semibold">Conversion plan {settings.useConversions ? "on" : "off"}</div>
-            <p className="text-[12px] text-foreground/65">
-              {settings.useConversions
-                ? <>Rolls about <M t="conversionYears">{moneyCompact(conv.avgAnnualConversion)}/yr</M> through {conv.windowEndYear} (<M t="conversionYears">{moneyCompact(conv.totalConverted)}</M> total).</>
-                : `No Roth conversions in the current plan. Turned on, it would roll about ${moneyCompact(conv.avgAnnualConversion)}/yr (${moneyCompact(conv.totalConverted)} total).`}
-            </p>
-            {settings.useConversions && (
-              <p className="mt-1 text-[12px] text-foreground/65">
-                Tax on {new Date().getFullYear()}&apos;s conversion: {TAX_SOURCE_META[taxPlanFor(settings).source].phrase}
-                {taxSourceChosenFor(settings) ? ` (your choice for ${new Date().getFullYear()})` : ` (not chosen for ${new Date().getFullYear()} yet, so assumed)`}.{" "}
-                {settings.conversionTaxSource === taxPlanFor(settings).source
-                  ? "The forecast assumes the same way in later years"
-                  : `The forecast assumes ${TAX_SOURCE_META[settings.conversionTaxSource].phrase} in later years`}
-                ; you choose again each year.{" "}
-                <Link href="/?step=convtax" className="font-semibold text-primary underline-offset-2 hover:underline">
-                  Change →
-                </Link>
-              </p>
-            )}
-          </div>
-          <AdjustLink step="rollconfirm" />
-        </div>
-        <p className="mb-2 mt-4 text-[13px] text-foreground/70">Worst-year RMD — the forced &quot;tax bomb&quot;:</p>
-        <CompareBars
-          items={[
-            { label: "No conversions", value: conv.peakRmdBaseline, color: conv.peakRmdBaseline > conv.peakRmdWithConversions ? HEX.tax : HEX.gain },
-            { label: "With conversions", value: conv.peakRmdWithConversions, color: conv.peakRmdWithConversions < conv.peakRmdBaseline ? HEX.gain : HEX.tax },
-          ]}
-          format={(n) => money(n)}
-          math={convMath}
-        />
-        <div className="mt-5 grid grid-cols-3 gap-2">
-          <MiniBox label="Rolled to Roth" value={<M b={convMath}>{moneyCompact(conv.totalConverted)}</M>} tone="roth" />
-          <MiniBox
-            label="After-tax wealth"
-            value={<M b={convMath}>{(conv.estateGain >= 0 ? "+" : "−") + moneyCompact(Math.abs(conv.estateGain))}</M>}
-            tone={conv.estateGain >= 0 ? "gain" : "tax"}
-          />
-          <MiniBox
-            label="Lifetime tax"
-            value={<M b={convMath}>{(conv.lifetimeTaxDelta >= 0 ? "+" : "−") + moneyCompact(Math.abs(conv.lifetimeTaxDelta))}</M>}
-            tone={conv.lifetimeTaxDelta <= 0 ? "gain" : "tax"}
-          />
-        </div>
-        <p className="mt-3 text-[12px] text-foreground/65">
-          {conv.tradeoff.text}
-          {conv.tradeoff.why && <> <strong className="font-semibold text-foreground/80">Why:</strong> {conv.tradeoff.why}</>}
-        </p>
-      </Card>
-      )}
-
-      {/* Strategy comparison */}
-      <SectionTitle>Smart vs. conventional</SectionTitle>
-      <Card>
-        <p className="mb-3 text-[13px] text-foreground/70">
-          Estimated lifetime tax (federal + Illinois) — same spending &amp; assumptions, both without Roth conversions:
-        </p>
-        <CompareBars
-          items={[
-            { label: "Pre-tax first (bracket-fill)", value: real ? smart.lifetimeTaxReal : smart.lifetimeTax, color: savings >= 0 ? HEX.gain : HEX.tax },
-            { label: "Brokerage-first (conventional)", value: real ? conventional.lifetimeTaxReal : conventional.lifetimeTax, color: savings >= 0 ? HEX.tax : HEX.gain },
-          ]}
-          format={(n) => money(n)}
-          math={orderMath}
-        />
-        <p className="mb-2 mt-5 text-[13px] text-foreground/70">After-tax estate left at age {settings.endAge}:</p>
-        <CompareBars
-          items={[
-            { label: "Pre-tax first (bracket-fill)", value: real ? smart.endingEstateAfterTaxReal : smart.endingEstateAfterTax, color: estateGain >= 0 ? HEX.gain : HEX.taxable },
-            { label: "Brokerage-first (conventional)", value: real ? conventional.endingEstateAfterTaxReal : conventional.endingEstateAfterTax, color: estateGain >= 0 ? HEX.taxable : HEX.gain },
-          ]}
-          format={(n) => money(n)}
-          math={orderMath}
-        />
-        {(() => {
-          // Say who wins on each measure, from the numbers above, and which one
-          // the plan actually uses — never a one-sided "smart wins".
-          const SM = "Pre-tax first";
-          const CV = "Brokerage-first";
-          const taxWin = savings > 1000 ? SM : savings < -1000 ? CV : null;
-          const wealthWin = estateGain > 1000 ? SM : estateGain < -1000 ? CV : null;
-          const uses =
-            settings.strategy === "smart" ? SM : settings.strategy === "conventional" ? CV : "a proportional draw (some from each account)";
-          if (!taxWin && !wealthWin)
-            return (
-              <p className="mt-3 rounded-xl bg-foreground/5 p-3 text-[13px] text-foreground/65">
-                At these assumptions the two orders are close: pre-tax first front-loads tax to shrink future RMDs, while
-                brokerage-first keeps more invested but faces larger taxable RMDs later. Your plan uses {uses}.
-              </p>
-            );
-          const taxTxt = taxWin ? `${taxWin} pays about ${money(Math.abs(savings))} less lifetime tax` : "Lifetime tax is about the same";
-          const wealthTxt = !wealthWin
-            ? "the money left is about the same"
-            : `${wealthWin === taxWin ? "also leaves" : `${wealthWin} leaves`} about ${money(Math.abs(estateGain))} more after tax`;
-          const join = !taxWin || !wealthWin || wealthWin === taxWin ? " and " : ", but ";
-          const keep = wealthWin && taxWin && wealthWin !== taxWin ? " What you keep is the better measure." : "";
-          return (
-            <p className="mt-3 rounded-xl bg-gain/10 p-3 text-[13px] text-foreground/75">
-              {taxTxt}
-              {join}
-              {wealthTxt}.{keep} Your plan uses {uses}
-              {settings.useConversions ? ", with Roth conversions on top" : ""}; the Compare tab weighs every combination.
-            </p>
-          );
-        })()}
-      </Card>
-
-      {/* Decisions timeline */}
-      <SectionTitle hint={`${milestones.length} events`}>Key decisions & milestones</SectionTitle>
-      <div className="space-y-2 lg:grid lg:grid-cols-2 lg:gap-3 lg:space-y-0">
-        {milestones.map((m, i) => (
-          <Card as="div" key={i} className={`border-l-4 ${toneBorder(m.tone)}`}>
-            <div className="flex items-center justify-between">
-              <span className="flex items-center gap-2 font-semibold">
-                <span>{m.icon}</span> {m.title}
-              </span>
-              <span className="tabular text-[12px] text-foreground/65">{m.year} · age {m.age}</span>
-            </div>
-            <p className="mt-1 text-[13px] text-foreground/70">{m.detail}</p>
-          </Card>
-        ))}
-      </div>
-
-      </DesktopOnly>
 
       <div className="mt-6">
         <Disclaimer />
       </div>
     </div>
     </MathScope>
+  );
+}
+
+type ForecastView = "overview" | "years" | "whatif";
+const VIEWS: { id: ForecastView; label: string }[] = [
+  { id: "overview", label: "Overview" },
+  { id: "years", label: "Year by year" },
+  { id: "whatif", label: "What if?" },
+];
+const VIEW_ABOUT: Record<ForecastView, string> = {
+  overview: "Whether the money lasts, and how much you can safely spend.",
+  years: "Every year's withdrawals, conversions, RMDs and tax. Change any year.",
+  whatif: "Living longer, one of you passing first, market crashes, and other assumptions.",
+};
+
+/** The view named in the address (#years), so it can be linked to and survives a reload. */
+const viewInAddress = (): ForecastView => VIEWS.find((v) => `#${v.id}` === window.location.hash)?.id ?? "overview";
+const onAddress = (f: () => void) => {
+  window.addEventListener("hashchange", f);
+  return () => window.removeEventListener("hashchange", f);
+};
+
+function ViewTabs({ view, onChange }: { view: ForecastView; onChange: (v: ForecastView) => void }) {
+  return (
+    <div className="mb-1 mt-3">
+      <div role="group" aria-label="Which part of the forecast" className="flex rounded-xl bg-foreground/[0.06] p-1 lg:inline-flex">
+        {VIEWS.map((v) => (
+          <button
+            key={v.id}
+            onClick={() => onChange(v.id)}
+            aria-pressed={view === v.id}
+            className={`press flex-1 whitespace-nowrap rounded-lg px-3 py-2 text-[14px] font-semibold lg:px-5 lg:py-1.5 ${view === v.id ? "bg-card text-primary shadow-sm" : "text-foreground/70"}`}
+          >
+            {v.label}
+          </button>
+        ))}
+      </div>
+      <p className="mt-1.5 text-[13px] text-foreground/65">{VIEW_ABOUT[view]}</p>
+    </div>
   );
 }
 
@@ -1021,11 +1067,10 @@ function LongevityCard({
 
   return (
     <Card className="mt-3">
-      <SectionTitle hint="Gompertz survival model">How long should you plan for?</SectionTitle>
+      <div className="-mt-4"><SectionTitle>How long should you plan for?</SectionTitle></div>
       <p className="mt-1 text-[13px] leading-snug text-foreground/70">
-        Picking a horizon is a longevity bet. Rather than guess, this models your odds of being alive at each age
-        from the official SSA life tables — and for a couple, the odds that <em>at least one</em> of you is, since the
-        money has to last until then.
+        These are the odds of being alive at each age, from the official Social Security life tables. For a couple, what
+        matters is the odds that <em>at least one</em> of you is, since the money has to last until then.
       </p>
 
       {/* Sex is answered on the walkthrough's plan-horizon step (its single home);
@@ -1099,7 +1144,7 @@ function LongevityCard({
 
       {endShortOfPlan && (
         <div className="mt-3 flex items-center justify-between gap-3 rounded-xl border border-roth/40 bg-roth/10 px-4 py-2.5">
-          <span className="text-[13px] font-semibold text-roth">Consider planning to age {snapTo} — covers the longevity tail</span>
+          <span className="text-[13px] font-semibold text-roth">Consider planning to age {snapTo} </span>
           <AdjustLink step="longevity" label="Adjust" />
         </div>
       )}

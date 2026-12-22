@@ -80,6 +80,15 @@ export interface Account {
    * what gets taxed (pro-rata) on a sale. Ignored for IRA/401k buckets.
    */
   costBasis?: number;
+  /** Pre-tax accounts, owner under 59½: the user says the 10% early-withdrawal
+   *  penalty doesn't apply (left that job at 55 or later, disability, a 72(t)
+   *  payment schedule). Unset → the penalty is counted. */
+  noEarlyPenalty?: boolean;
+  /** Roth, owner under 59½: what the owner has put in (contributions), which
+   *  comes out free at any age. Unset → counted as 0, the cautious side. */
+  rothPutIn?: number;
+  /** Roth: converted amounts the forecast has moved in, by year. */
+  rothConversions?: { year: number; amount: number }[];
   /** Optional line-item holdings (shares × price). When present, `balance` and
    *  `costBasis` are kept in sync with the sum of the holdings. */
   holdings?: Holding[];
@@ -137,9 +146,7 @@ export interface WorkIncome {
    *  can never go stale when the calendar rolls. */
   thisYearWages?: number;
   /** True → self-employment: the full 15.3% SE tax is modeled instead of the
-   *  7.65% employee share of FICA. (Simplified: no SS wage-base cap, no 92.35%
-   *  net-earnings factor, no half-SE-tax deduction — slightly overstates the
-   *  bite, i.e. errs conservative.) */
+   *  7.65% employee share of FICA (see lib/tax/payroll.ts). */
   selfEmployed?: boolean;
 }
 
@@ -157,6 +164,13 @@ export interface Person {
    *  someone who knows it. Applies only while `year` is still their claim year
    *  (birthYear + ssClaimAge), so it can't go stale if the claim age changes. */
   ssFirstCheck?: { year: number; month: number };
+  /** The claim age before the earnings test's later adjustment raised it. Set by
+   *  the forecast only; a spouse's own benefit dates from the real filing. */
+  ssFiledAge?: number;
+  /** Is the spouse the ONLY beneficiary of this person's retirement accounts?
+   *  Matters when the spouse is more than 10 years younger: RMDs then use the
+   *  IRS joint-life table, which is smaller. Unset → the standard table. */
+  spouseOnlyBeneficiary?: boolean;
   /** Earned income while (still) working. Unset → not working. */
   work?: WorkIncome;
 }
@@ -172,9 +186,8 @@ export type OtherIncomeKind = "rental" | "annuity" | "other";
  *   - annuity : ordinary income treated like the pension — Illinois-exempt
  *               retirement income, not NIIT;
  *   - other   : federal ordinary income and Illinois-taxable, not NIIT.
- *  Streams pass to a survivor unchanged — a stated simplification (real
- *  annuities/pensions often step down; this errs toward overstating survivor
- *  income). */
+ *  Rental and other income passes to a survivor unchanged; annuities follow
+ *  Household.pensionSurvivorShare, like the pension. */
 export interface OtherIncomeStream {
   id: string;
   kind: OtherIncomeKind;
@@ -282,6 +295,9 @@ export interface Household {
   surplusTo?: SurplusTo;
   /** Combined annual pension / annuity income (fully taxable ordinary). */
   pensionAnnual: number;
+  /** The share (0–1) of the pension and annuities that keeps paying after the
+   *  first death. Unset → all of it, as an assumption the user is asked about. */
+  pensionSurvivorShare?: number;
   /** Desired annual after-tax spending (today's dollars). */
   annualSpending: number;
   /** Annual QUALIFIED dividends thrown off by the brokerage (preferential rate). */

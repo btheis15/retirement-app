@@ -21,7 +21,7 @@ import { detectOpportunities, Opportunity } from "./opportunities";
 import { runStressTests, StressResult } from "./stressTest";
 import { buildActionPlan, PlanYear } from "./actionPlan";
 import { returnModel, ReturnModel } from "./returns";
-import { adjustedAnnualBenefit, breakevenAge, fullRetirementAge, CLAIM_MIN, CLAIM_MAX } from "./socialSecurity";
+import { fullBenefit, ssPlanFor, breakevenAge, fullRetirementAge, CLAIM_MIN, CLAIM_MAX } from "./socialSecurity";
 import { rmdStartAge } from "./tax/constants";
 import { GOAL_META } from "./goals";
 import { AgendaContext, AgendaItem, nextQuarter, Quarter, quarterAgenda, quarterOf } from "./quarterly";
@@ -37,6 +37,8 @@ export interface ReportPerson {
   pia: number;
   /** Annual benefit at the chosen claim age. */
   chosenAnnual: number;
+  /** The part of it that is a spousal benefit on the other's record. */
+  spousal: number;
   claimYear: number;
   started: boolean;
   /** Annual benefit at each whole claim age 62–70. */
@@ -117,7 +119,8 @@ export function buildReport(household: Household, settings: PlannerSettings, now
     .map((who) => {
       const p = household[who];
       const byAge: { age: number; annual: number }[] = [];
-      for (let a = CLAIM_MIN; a <= CLAIM_MAX; a++) byAge.push({ age: a, annual: adjustedAnnualBenefit(p.socialSecurityAnnual, p.birthYear, a) });
+      for (let a = CLAIM_MIN; a <= CLAIM_MAX; a++) byAge.push({ age: a, annual: fullBenefit({ ...household, [who]: { ...p, ssClaimAge: a } }, who).total });
+      const ss = ssPlanFor(household, who);
       return {
         who,
         name: nameOf(who),
@@ -126,9 +129,10 @@ export function buildReport(household: Household, settings: PlannerSettings, now
         fra: fullRetirementAge(p.birthYear),
         claimAge: p.ssClaimAge,
         pia: p.socialSecurityAnnual,
-        chosenAnnual: adjustedAnnualBenefit(p.socialSecurityAnnual, p.birthYear, p.ssClaimAge),
-        claimYear: p.birthYear + p.ssClaimAge,
-        started: ageInYear(p.birthYear, year) >= p.ssClaimAge,
+        chosenAnnual: ss.total,
+        spousal: ss.spousal,
+        claimYear: ss.startYear,
+        started: year >= ss.startYear,
         byAge,
         breakeven62v70: p.socialSecurityAnnual > 0 ? breakevenAge(p.socialSecurityAnnual, p.birthYear, 62, 70) : null,
         rmdStartAge: rmdStartAge(p.birthYear),

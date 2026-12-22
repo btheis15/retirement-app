@@ -10,6 +10,7 @@
  * ⚠️ Educational estimates only — not tax advice.
  */
 
+import { ssPlanFor } from "./socialSecurity";
 import type { AccountYear } from "./yearDetail";
 import { Household, spouseIsReal, taxableOrderFor, taxableOrderPhrase } from "./accounts";
 import { ProjectionResult, ProjectionRow } from "./projection";
@@ -47,9 +48,9 @@ function eventsForYear(household: Household, row: ProjectionRow): string[] {
   const events: string[] = [];
   for (const who of livingPeople(household, row)) {
     const p = household[who];
-    if (p.socialSecurityAnnual > 0 && p.birthYear + p.ssClaimAge === row.year) {
-      events.push(`${p.label} starts Social Security`);
-    }
+    const ss = ssPlanFor(household, who);
+    if (ss.any && ss.startYear === row.year) events.push(`${p.label} starts Social Security`);
+    if (ss.spousalLater === row.year && !row.math.deceased) events.push(`${p.label}'s spousal benefit starts`);
     if (p.birthYear + rmdStartAge(p.birthYear) === row.year && row.rmdByOwner.some((d) => d.owner === who)) {
       events.push(`${p.label}'s RMDs begin`);
     }

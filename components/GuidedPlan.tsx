@@ -12,6 +12,7 @@
 import { useCallback, useMemo, useState, useEffect, useRef, useDeferredValue, useTransition, ReactNode } from "react";
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
+import { BeneficiaryQuestion, EarlyMoneyQuestions, PensionSurvivorQuestion } from "./PlanQuestions";
 import { useStore } from "@/components/HouseholdProvider";
 import { Card, Pill, Info, Callout, DesktopOnly, Collapsible } from "@/components/ui";
 import { SOURCES } from "@/lib/sources";
@@ -44,7 +45,7 @@ import { ReturnMethodInfo } from "@/components/ReturnMethodInfo";
 import { YearField } from "@/components/inputs";
 import { NO_CONVERSION_EDITS, NO_YEAR_EDITS, setConversionYears } from "@/lib/yearEdits";
 import { conversionPickFor, convertFromSettings, decide, isDecided, GoalId, survivorFromSettings, SPEND_MAX, taxFutureSame, taxSourceChosenFor, taxPlanFor, taxPlanParams, ConversionTaxPlan, taxPaymentFor, TaxPaymentMethod, progressFor, SURVIVOR_SPENDING_FACTOR } from "@/lib/defaults";
-import { adjustedAnnualBenefit, fullRetirementAge, earningsTestWithholding, ssChecksInYear, ssFirstCheckMonth } from "@/lib/socialSecurity";
+import { adjustedAnnualBenefit, fullRetirementAge, earningsTestWithholding, ssChecksInYear, ssFirstCheckMonth, fullBenefit } from "@/lib/socialSecurity";
 import { useMarketPulse } from "@/components/MarketCheck";
 import { rmdStartAge } from "@/lib/tax/constants";
 import { bucketOf, ACCOUNT_KIND_META, TaxBucket, Household, Account, AccountKind, PretaxOrder, pretaxOrderFor, pretaxOrderChosen, TaxableOrder, taxableOrderFor, taxableOrderChosen, taxableOrderPhrase, splitTaxableDraw, SurplusTo, SURPLUS_TO_UNCHOSEN, defaultRetirementYear, wageForYear, monthsWorkedInYear, otherIncomeForYear, spouseIsReal, WorkIncome, OtherIncomeStream } from "@/lib/accounts";
@@ -554,6 +555,26 @@ function WorkCard({ who, household, updateHousehold, year }: { who: "self" | "sp
   );
 }
 
+/** The spousal benefit this person gets on the other's record, if any. */
+function SpousalNote({ who, household }: { who: "self" | "spouse"; household: Household }) {
+  const t = fullBenefit(household, who).topUp;
+  if (!t) return null;
+  const n = household[who].label || (who === "self" ? "You" : "Your spouse");
+  const w = household[t.worker].label || (t.worker === "self" ? "you" : "your spouse");
+  return (
+    <div className="mt-2 rounded-xl bg-ss/5 px-2.5 py-2 text-[12px] leading-snug text-foreground/75">
+      {t.own > 0.5 ? "Includes" : "This is"} a <strong>spousal benefit</strong> of about <strong>{money(Math.round(t.annual / 12))} a month</strong>{" "}
+      on {w === "you" ? "your" : `${w}'s`} record, which starts {t.startYear < new Date().getFullYear() ? "once both have claimed" : `in ${t.startYear}, once both have claimed`}.
+      <Info q="How is that figured?" sources={[SOURCES.ssSpousal]}>
+        Social Security tops {n === "You" ? "you" : n} up to half of the other spouse&apos;s full-retirement amount:{" "}
+        {money(Math.round(t.half / 12))} a month{t.own > 0.5 ? <>, less {money(Math.round(t.own / 12))} of their own = {money(Math.round(t.full / 12))}</> : null}.
+        {t.factor < 1 ? <> Starting at {t.startAge}, before full retirement age, cuts it to {Math.round(t.factor * 1000) / 10}% of that.</> : <> It doesn&apos;t grow by waiting past full retirement age.</>}{" "}
+        Enter only each person&apos;s own benefit above. The plan adds this part.
+      </Info>
+    </div>
+  );
+}
+
 /** Social Security claim-age + benefit-amount card for the "when to claim" step. */
 function ClaimPicker({ who, household, updateHousehold, onDecide }: { who: "self" | "spouse"; household: Household; updateHousehold: (p: Partial<Household>) => void; onDecide?: () => void }) {
   const p = household[who];
@@ -611,11 +632,12 @@ function ClaimPicker({ who, household, updateHousehold, onDecide }: { who: "self
               <div className={`text-[13px] font-bold ${on ? "text-primary" : ""}`}>
                 {a}{a === fra ? " ★" : ""}
               </div>
-              <div className="text-[10px] text-foreground/65">{moneyCompact(adjustedAnnualBenefit(p.socialSecurityAnnual, p.birthYear, a))}/yr</div>
+              <div className="text-[10px] text-foreground/65">{moneyCompact(fullBenefit({ ...household, [who]: { ...p, ssClaimAge: a } }, who).total)}/yr</div>
             </button>
           );
         })}
       </div>
+      <SpousalNote who={who} household={household} />
       {p.socialSecurityAnnual > 0 &&
         (() => {
           // The claim year only pays from the first check on (see ssChecksInYear).
@@ -1149,8 +1171,8 @@ export function GuidedPlan({ onSeeDetails }: { onSeeDetails: () => void }) {
   const ssSelfClaimed = plan.selfAge >= household.self.ssClaimAge;
   const spouseHere = spouseIsReal(household);
   const ssSpouseClaimed = !spouseHere || plan.spouseAge >= household.spouse.ssClaimAge;
-  const futureSelfSS = adjustedAnnualBenefit(household.self.socialSecurityAnnual, household.self.birthYear, household.self.ssClaimAge);
-  const futureSpouseSS = spouseHere ? adjustedAnnualBenefit(household.spouse.socialSecurityAnnual, household.spouse.birthYear, household.spouse.ssClaimAge) : 0;
+  const futureSelfSS = fullBenefit(household, "self").total;
+  const futureSpouseSS = spouseHere ? fullBenefit(household, "spouse").total : 0;
   const pendingSS = (ssSelfClaimed ? 0 : futureSelfSS) + (ssSpouseClaimed ? 0 : futureSpouseSS);
   const nextClaimAge = Math.min(
     ssSelfClaimed ? Infinity : household.self.ssClaimAge,
@@ -1459,6 +1481,12 @@ export function GuidedPlan({ onSeeDetails }: { onSeeDetails: () => void }) {
             <Link href="/accounts" className="press mt-4 block rounded-xl border border-border py-2.5 text-center text-[13px] font-semibold text-primary">
               Edit my accounts
             </Link>
+          )}
+          {mode === "own" && (
+            <>
+              <BeneficiaryQuestion household={household} onChange={updateHousehold} />
+              <EarlyMoneyQuestions household={household} onAccount={upsertAccount} />
+            </>
           )}
         </div>
       );
@@ -1892,6 +1920,7 @@ export function GuidedPlan({ onSeeDetails }: { onSeeDetails: () => void }) {
               onCommit={(v) => updateHousehold({ pensionAnnual: v })}
               readOnly={isDemoIncome}
             />
+            {!isDemoIncome && settings.survivorModel && <PensionSurvivorQuestion household={household} onChange={updateHousehold} />}
             <StreamsEditor
               streams={household.otherIncome ?? []}
               onChange={(next) => updateHousehold({ otherIncome: next })}
@@ -4170,7 +4199,7 @@ export function GuidedPlan({ onSeeDetails }: { onSeeDetails: () => void }) {
           const h = withOrder(household, o, false);
           const first = pretaxTakes(h, household.accounts, plan.withdrawals.pretax, plan.rmdDetails, year);
           const after = household.accounts.map((a) => ({ ...a, balance: a.balance - (first.find((t) => t.account.id === a.id)?.take ?? 0) }));
-          const conv = plan.conversion > 0.5 ? pretaxTakes(h, after, plan.conversion, [], year) : [];
+          const conv = plan.conversion > 0.5 ? pretaxTakes(h, after, plan.conversion, [], year, true) : [];
           const by = { self: 0, spouse: 0 };
           for (const t of [...first, ...conv]) by[t.account.owner === "spouse" ? "spouse" : "self"] += t.take;
           return by;
@@ -4777,6 +4806,7 @@ export function GuidedPlan({ onSeeDetails }: { onSeeDetails: () => void }) {
               )}
               <Row label="…Sold or withdrawn from your accounts" value={<M t="withdrawals">{money(totalDraw)}</M>} sub />
               <div className="my-1 border-t border-border/60" />
+              {plan.early && <Row label={`…10% IRS penalty for money taken before 59½ (in the tax below)`} value={<M t="withdrawals">{money(plan.early.penalty)}</M>} sub />}
               <Row label="Less income tax on it" value={<>− <M t="tax">{money(plan.tax.totalTax - plan.conversionTax)}</M></>} />
               <Row label="Yours to spend" value={<M t="spending">{money(Math.min(plan.netCash, spending))}</M>} bold />
               {plan.netCash - spending > 0.5 && <Row label="Left over, saved for you" value={<M t="spending">{money(plan.netCash - spending)}</M>} />}

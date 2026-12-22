@@ -21,6 +21,7 @@ import { activeAssumptions, yearPlanFor } from "../lib/planContext.ts";
 import { DEFAULT_SETTINGS, type PlannerSettings } from "../lib/defaults.ts";
 import { ACCOUNT_KIND_META, type Household, spouseIsReal } from "../lib/accounts.ts";
 import { rmdStartAge, uniformLifetimeFactor } from "../lib/tax/constants.ts";
+import { jointLifeFactor } from "../lib/tax/jointLife.ts";
 import { syncHouseholdDividends } from "../lib/dividends.ts";
 import { accountSchedule, breakdownErrors, compareBreakdown, lifeBreakdown, oddsBreakdown, savingsBreakdown, YEAR_TOPICS, yearBreakdown, type LifeTopic, type View } from "../lib/breakdown.ts";
 import { rmdPoolText } from "../lib/yearDetail.ts";
@@ -60,6 +61,10 @@ const houses: [string, Household][] = [
   ["wife-first", many(Y - 66, Y - 73)],
   ["pre-RMD", many(Y - 63, Y - 60)],
   ["under-59", many(Y - 57, Y - 55, { annualSpending: 90000 })],
+  ["under-59-roth", many(Y - 56, Y - 54, { annualSpending: 160000, accounts: [{ id: "i", label: "IRA", kind: "traditional_ira", owner: "self", balance: 300000 }, { id: "k", label: "Old 401k", kind: "traditional_401k", owner: "spouse", balance: 200000, noEarlyPenalty: true }, { id: "r1", label: "Roth", kind: "roth_ira", owner: "self", balance: 900000, rothPutIn: 100000 }, { id: "r2", label: "Ann Roth", kind: "roth_ira", owner: "spouse", balance: 400000 }] } as Partial<Household>)],
+  ["much-younger", many(Y - 76, Y - 57, { self: { label: "Tom", birthYear: Y - 76, socialSecurityAnnual: 38000, ssClaimAge: 70, spouseOnlyBeneficiary: true }, spouse: { label: "Ann", birthYear: Y - 57, socialSecurityAnnual: 0, ssClaimAge: 62 } } as Partial<Household>)],
+  ["no-record-spouse", many(Y - 66, Y - 61, { self: { label: "Tom", birthYear: Y - 66, socialSecurityAnnual: 40000, ssClaimAge: 70 }, spouse: { label: "Ann", birthYear: Y - 61, birthMonth: 9, socialSecurityAnnual: 6000, ssClaimAge: 63 }, pensionSurvivorShare: 0.5 } as Partial<Household>)],
+  ["self-employed", many(Y - 63, Y - 62, { self: { label: "Tom", birthYear: Y - 63, socialSecurityAnnual: 40000, ssClaimAge: 62, work: { annualWages: 210000, lastWorkYear: Y + 3, selfEmployed: true } }, spouse: { label: "Ann", birthYear: Y - 62, socialSecurityAnnual: 0, ssClaimAge: 62, work: { annualWages: 90000, lastWorkYear: Y + 1 } } } as Partial<Household>)],
   ["runs-short", many(Y - 70, Y - 68, { annualSpending: 420000 })],
   ["single", many(Y - 74, 1900)],
   ["working", many(Y - 64, Y - 63, { self: { label: "Tom", birthYear: Y - 64, socialSecurityAnnual: 38000, ssClaimAge: 63, work: { annualWages: 90000, lastWorkYear: Y + 2 } }, otherIncome: [{ id: "x", kind: "rental", annual: 14000 }, { id: "y", kind: "annuity", annual: 6000 }] } as Partial<Household>)],
@@ -105,7 +110,7 @@ for (const [hn, h] of houses)
         ends.set(a.id, a.end);
         const who = d.people[a.owner];
         const age = r.year - who.birthYear;
-        const want = ACCOUNT_KIND_META[a.kind].hasRmd && age >= rmdStartAge(who.birthYear) ? a.start / uniformLifetimeFactor(age) : 0;
+        const want = ACCOUNT_KIND_META[a.kind].hasRmd && age >= rmdStartAge(who.birthYear) ? a.start / (who.spouseOnlyBeneficiary && !d.deceased ? jointLifeFactor(age, r.year - d.people[a.owner === "self" ? "spouse" : "self"].birthYear) : uniformLifetimeFactor(age)) : 0;
         ok(`${t} ${a.label} RMD`, near(a.rmd, want, 0.5), `${a.rmd} vs ${want}`);
         ok(`${t} ${a.label} takes at least its RMD`, a.withdrawn >= a.rmd - 1, `${a.withdrawn} < ${a.rmd}`);
         if (d.deceased) ok(`${t} ${a.label} belongs to the survivor`, a.owner !== d.deceased);

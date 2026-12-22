@@ -88,8 +88,9 @@ export function SurvivorCard({
         </p>
         <Info q="Why do these numbers change?">
           <p>
-            <strong>Social Security:</strong>{" "}the survivor keeps the larger of the two checks. The smaller one stops, so the
-            household&apos;s Social Security drops.
+            <strong>Social Security:</strong>{" "}the survivor keeps the larger of the two checks. The smaller one stops, and so
+            does any spousal benefit, so the household&apos;s Social Security drops. If the person who passed had claimed
+            early, the check that carries on is limited to what they were getting, or 82.5% of their full amount if that&apos;s more.
           </p>
           <p className="mt-2">
             <strong>Spending:</strong> one person spends less than two. The plan assumes {percent(spendingFactor, 0)} of the joint

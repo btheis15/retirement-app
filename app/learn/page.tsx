@@ -265,6 +265,33 @@ const TOPICS: Topic[] = [
     sources: [SOURCES.rothConversion, SOURCES.rmd, SOURCES.brackets2026],
   },
   {
+    icon: "👥",
+    title: "The spousal benefit: up to half of the other's Social Security",
+    body: [
+      "Someone married to a higher earner can be topped up to half of that person's full-retirement benefit, even with no work record of their own. It starts once both have claimed. Taken before full retirement age it's cut: starting at 62, with a full retirement age of 67, pays 32.5% of the worker's amount instead of 50%. Waiting past full retirement age doesn't raise it.",
+      "Enter only each person's own benefit from their Social Security statement. The app adds the spousal part, shows it on the claim-age step, and includes it in every year of the forecast. It ends if either spouse passes away; the survivor's check takes its place. Benefits on a former spouse's record aren't included.",
+    ],
+    sources: [SOURCES.ssSpousal],
+  },
+  {
+    icon: "⏳",
+    title: "Taking retirement money before 59½",
+    body: [
+      "Before 59½ the IRS adds 10% to most withdrawals from an IRA or workplace plan, on top of the income tax. The app adds it to the year's tax and uses penalty-free money first. It doesn't apply to a government 457(b), to a workplace plan if you left that job in or after the year you turned 55, or to a few other exceptions such as disability. You say which accounts are exempt.",
+      "Roth money comes out in a set order: what you put in first (free), then converted amounts, oldest first (10% if under five years old), then growth (taxed, plus 10%). Moving money from an IRA to a Roth isn't penalized, but having tax withheld from it is, on the part withheld.",
+    ],
+    sources: [SOURCES.earlyWithdrawal],
+  },
+  {
+    icon: "📐",
+    title: "Smaller RMDs with a much younger spouse",
+    body: [
+      "RMDs normally use one IRS table for everyone. If your spouse is more than 10 years younger and is the only beneficiary of the account, the IRS uses a joint table with a larger divisor, so less has to come out. At 75 with a 60-year-old spouse, $100,000 means about $3,534 instead of $4,065.",
+      "The app asks about the beneficiary when the age gap is that wide, and uses the standard table until you answer.",
+    ],
+    sources: [SOURCES.rmd],
+  },
+  {
     icon: "🕊️",
     title: "The widow(er)'s penalty (why survivors pay more)",
     body: [
@@ -347,7 +374,7 @@ const TOPICS: Topic[] = [
       "To project decades realistically, the tool moves things forward in nominal dollars and keeps them consistent: your spending rises with inflation, Social Security gets a matching cost-of-living adjustment, and the federal tax brackets, standard deduction, and Medicare (IRMAA) tiers are inflation-indexed each year — so your income and the brackets rise together instead of you silently drifting into higher brackets ('bracket creep'). A few thresholds are deliberately frozen because the law freezes them: the Social Security taxability thresholds ($32k/$44k) and the 3.8% NIIT threshold ($250k) aren't indexed, so over time more income crosses them — exactly as in real life.",
       "It also models the annual 'tax drag' on a taxable brokerage: as that account grows, it throws off proportionally more taxable dividends each year, which is a real cost that tax-free Roth (and tax-deferred pre-tax) accounts avoid — a key reason conversions help.",
       "It DOES model the 'widow's penalty' if you choose to: when one spouse passes (you choose who, and at what age), the survivor files Single, with roughly half the brackets and deductions and keeping only the larger of the two Social Security checks. That's exactly why converting while both spouses are alive, in the wide joint brackets, is so valuable. It also reflects the 2-year Medicare (IRMAA) lookback — a conversion or RMD spike raises your premiums two years later, not the same year — and it applies the step-up in basis at death, so a taxable brokerage left to heirs passes income-tax-free.",
-      "Market risk is handled in two layers: the year-by-year plan uses one steady (geometric/compound) return for clarity, and the separate Monte-Carlo confidence check runs 1,000 randomized-return simulations to show sequence-of-returns risk and the range of outcomes (see the methodology topic below for exactly how). A few things are deliberate simplifications — treat them as judgment calls: state tax is Illinois only; pre-65 ACA premium subsidies aren't modeled; any after-tax (nondeductible) IRA basis is ignored, so every conversion is treated as fully taxable (the IRS pro-rata rule); and inherited pre-tax is valued as drained over an heir's 10-year window at an assumed heir bracket (24% by default, adjustable on the Forecast tab). You can switch the whole forecast to today's dollars, choose Guyton-Klinger dynamic spending, and run stress tests there too. Everything here is an educational estimate — confirm with a tax professional before acting.",
+      "Market risk is handled in two layers: the year-by-year plan uses one steady (geometric/compound) return for clarity, and the separate Monte-Carlo confidence check runs 1,000 randomized-return simulations to show sequence-of-returns risk and the range of outcomes (see the methodology topic below for exactly how). A few things are deliberate simplifications — treat them as judgment calls: state income tax is Illinois only; estate taxes, long-term care costs and the value of your home aren't included; pre-65 ACA premium subsidies aren't modeled; any after-tax (nondeductible) IRA basis is ignored, so every conversion is treated as fully taxable (the IRS pro-rata rule); and inherited pre-tax is valued as drained over an heir's 10-year window at an assumed heir bracket (24% by default, adjustable on the Forecast tab). You can switch the whole forecast to today's dollars, choose Guyton-Klinger dynamic spending, and run stress tests there too. Everything here is an educational estimate — confirm with a tax professional before acting.",
     ],
     sources: [SOURCES.brackets2026, SOURCES.ssSurvivor, SOURCES.rothConversion],
   },

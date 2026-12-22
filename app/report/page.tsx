@@ -143,7 +143,7 @@ export default function ReportPage() {
       <style>{`@page { size: letter; margin: 0.55in 0.6in 0.6in; @bottom-left { content: "${footerText}"; font-size: 8pt; color: #5b6b70; } @bottom-right { content: "Page " counter(page) " of " counter(pages); font-size: 8pt; color: #5b6b70; } }`}</style>
 
       {/* Toolbar — screen only */}
-      <div className="no-print sticky top-0 z-30 -mx-4 mb-4 border-b border-border/70 bg-background/90 px-4 py-3 backdrop-blur lg:-mx-8 lg:px-8">
+      <div className="no-print sticky top-0 z-30 -mx-4 lg:mx-0 mb-4 border-b border-border/70 bg-background/90 px-4 py-3 backdrop-blur lg:-mx-8 lg:px-8">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div className="min-w-0">
             <Link href="/plan" className="text-[13px] font-semibold text-primary">

@@ -130,7 +130,7 @@ The single source of truth for user data, exposed as `useStore()`. The user can 
 
 - **What can be set.** Any year's Roth conversion (`settings.conversionPicks`) and total pre-tax withdrawal (`settings.pretaxPicks`), one year at a time or a range at once. Amounts are stored in that year's own dollars. `conversionOthers` says what the years not set do: follow the plan, or convert nothing.
 - **One write path.** Every edit goes through `lib/yearEdits.ts` into settings, and `lib/planContext.ts` turns settings into the assumptions every page runs, so an edit in one view shows up in all of them. The walkthrough's conversion slider writes the same setting for this year.
-- **Limits.** A withdrawal below the year's RMD is raised to it, and nothing can exceed what's in the accounts. Whatever isn't spent or paid in tax is saved. The 10% early-withdrawal penalty on voluntary IRA withdrawals before 59½ is not modeled (it is for conversion tax withheld).
+- **Limits.** A withdrawal below the year's RMD is raised to it, and nothing can exceed what's in the accounts. Whatever isn't spent or paid in tax is saved. Withdrawals before 59½ add the 10% penalty (see "Rules that apply to some households").
 
 ### Each spouse's own money
 
@@ -157,7 +157,7 @@ The app is a small set of pages plus the proxy API. A persistent `TabBar` (deskt
 | `/plan` | `app/plan/page.tsx` | **Plan** — the home base, action-first: what to do this year (named accounts, deadlines), what's coming up, why, your answers, then the detail collapsed. See "The Plan tab" below. |
 | `/report` | `app/report/page.tsx` | **Quarterly review (PDF)** — the advisor-style client report, previewed on screen and saved as a PDF via the browser's print dialog. See "The quarterly client report" below. |
 | `/accounts` | `app/accounts/page.tsx` | **Accounts** — enter accounts/holdings; ticker search and live price/dividend valuation. |
-| `/projection` | `app/projection/page.tsx` | **Forecast** — the year-by-year lifetime projection and confidence (Monte-Carlo) view. |
+| `/projection` | `app/projection/page.tsx` | **Forecast** — three views, linkable as `#years` and `#whatif`: Overview (does the money last), Year by year (the editable table, RMDs, conversions, dates), and What if? (living longer, survivor, crashes, assumptions). |
 | `/scenarios` | `app/scenarios/page.tsx` | **Compare** — scenario lab: head-to-head plan comparisons, crossover analysis, CSV export. |
 | `/learn` | `app/learn/page.tsx` | **Learn** — plain-English explanations of the methodology. |
 
@@ -365,6 +365,17 @@ Each iteration executes in a deliberate, fixed order. The ordering is load-beari
 12. **Record the row and check for shortfall.** `endTotal` is summed, the `ProjectionRow` is pushed, and `depleted` flips true on the first year with `plan.shortfall > 1`.
 13. **Advance spending, COLA, and the price level for next year.** Using this year's realized return/inflation (`yearReturn`, `yearInfl`): spending grows per the spending strategy (below), both spouses' Social Security gets the inflation COLA, and `priceLevel *= 1 + yearInfl` advances the index to next year's start.
 
+### Rules that apply to some households
+
+- **Spousal benefit** (`spousalTopUp`, `fullBenefit`, `ssPlanFor` in `lib/socialSecurity.ts`). The lower earner is topped up to half of the other's full-retirement amount, once both have claimed, cut 25/36 of 1% a month for the first 36 months before full retirement age and 5/12 of 1% beyond. It stops at the first death. Every place that shows a benefit uses `fullBenefit`/`ssPlanFor`, not `adjustedAnnualBenefit`.
+- **Survivor's check** (`survivorBase`). The deceased's check; their full amount if they died before claiming (plus delayed credits already earned); or, if they claimed early, the full amount capped at the larger of their check and 82.5% of it.
+- **Joint-life RMD table** (`lib/tax/jointLife.ts`). Used when the spouse is more than 10 years younger and `spouseOnlyBeneficiary` is true. Unanswered means the standard table.
+- **Before 59½** (`lib/earlyWithdrawal.ts`). 10% on pre-tax withdrawals (not conversions), except a government 457(b) or an account marked `noEarlyPenalty`; Roth comes out as contributions, then conversions (10% under five years), then growth (taxed, plus 10%). The penalty is in `tax.federalTax` and `tax.totalTax`; its parts are in `YearPlan.early`. The withdrawal order uses penalty-free money first.
+- **Payroll tax** (`lib/tax/payroll.ts`). The Social Security wage base, both halves on 92.35% for self-employment with half deducted, and the 0.9% extra Medicare tax.
+- **Pension after a death.** `pensionSurvivorShare` applies to the pension and annuities; unanswered means all of it continues.
+- The questions live in `components/PlanQuestions.tsx` and appear only when the answer would change something. **Probe:** `scripts/_audit_rules.mts`.
+- **Not modeled:** state income tax other than Illinois, estate tax, long-term care, home equity, after-tax IRA basis, a SIMPLE IRA's 25% rate in its first two years, the five-year clock on a new Roth after 59½, benefits on a former spouse's record, and tax-law changes.
+
 ### RMDs
 
 RMDs are computed in `computeRmd(household, year)` (optimizer.ts) and surfaced as `plan.rmd` / the `ProjectionRow.rmd` field. They apply to **pre-tax accounts only** (Roth has no lifetime RMD for the owner) and are computed **per owner**:
@@ -391,7 +402,7 @@ When `assumptions.survivor = { firstDeathAge, spendingFactor }` is set and the h
 
 The transition is applied **once**, the first year `year >= firstDeathYear`:
 
-- The survivor keeps the **larger** of the two Social Security checks (`keptBenefit = max(self, spouse)` via `adjustedAnnualBenefit`), assigned with a neutral FRA claim age; the deceased's benefit goes to 0.
+- The survivor keeps the **larger** of their own check and the survivor's check (`survivorBase`), assigned with a neutral FRA claim age; the deceased's benefit goes to 0.
 - The survivor **inherits the pre-tax** (spousal rollover): every account owned by `olderWho` is reassigned to `survivorWho`, so RMDs thereafter run on the **survivor's** age and start age.
 - Spending drops to `annualSpending *= spendingFactor`, and the guardrail reference spend `refSpend` is recentered to the same lower base.
 

@@ -34,6 +34,8 @@ export const SOURCES = {
   ssClaimEarly: { label: "SSA — Early retirement benefit reduction (claiming before FRA)", url: "https://www.ssa.gov/benefits/retirement/planner/agereduction.html" },
   ssDelayed: { label: "SSA — Delayed retirement credits (waiting past FRA to age 70)", url: "https://www.ssa.gov/benefits/retirement/planner/delayret.html" },
   ssSurvivor: { label: "SSA — Survivors benefits (survivor keeps the larger benefit)", url: "https://www.ssa.gov/benefits/survivors/" },
+  ssSpousal: { label: "SSA — Benefits for your spouse", url: "https://www.ssa.gov/benefits/retirement/planner/applying7.html" },
+  earlyWithdrawal: { label: "IRS — Exceptions to the 10% tax on early distributions", url: "https://www.irs.gov/retirement-plans/plan-participant-employee/retirement-topics-exceptions-to-tax-on-early-distributions" },
   ssEarningsTest: {
     label: "SSA — Receiving benefits while working (the retirement earnings test)",
     url: "https://www.ssa.gov/benefits/retirement/planner/whileworking.html",

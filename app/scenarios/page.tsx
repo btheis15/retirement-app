@@ -126,24 +126,11 @@ export default function ScenariosPage() {
       />
 
       {/* ───── Your goal (from Start) + active vs recommended ───── */}
-      <SectionTitle>Your goal — chosen on Start</SectionTitle>
-      <Explainer>This is what you told us to optimize for. It has one home — the walkthrough&apos;s goal step — so it can&apos;t drift out of sync.</Explainer>
+      <SectionTitle>Your goal</SectionTitle>
       <div className="flex items-center justify-between gap-3">
-        <div className="grid flex-1 grid-cols-3 gap-2">
-          {(Object.keys(GOAL_META) as GoalId[]).map((g) => (
-            <div
-              key={g}
-              className={`rounded-xl border p-2.5 text-center ${
-                settings.goal === g ? "border-primary bg-primary/10 text-primary" : "border-border text-foreground/65"
-              }`}
-            >
-              <div className="text-lg leading-none">{GOAL_META[g].icon}</div>
-              <div className="mt-1 text-[12px] font-semibold leading-tight">
-                {settings.goal === g ? "✓ " : ""}
-                {GOAL_META[g].short}
-              </div>
-            </div>
-          ))}
+        <div className="flex min-w-0 items-center gap-2 text-[15px] font-semibold">
+          <span aria-hidden className="text-lg leading-none">{goalMeta.icon}</span>
+          <span>{goalMeta.short}</span>
         </div>
         <AdjustLink step="goal" />
       </div>
@@ -200,14 +187,13 @@ export default function ScenariosPage() {
       </Callout>
       {!pending && (
         <p className="mt-2 text-[12px] leading-relaxed text-foreground/65">
-          Chosen at your actual spending ({moneyCompact(household.annualSpending)}/yr), the same plan Start and the Plan tab
-          show. Every card below uses those same numbers.
+          Chosen at your actual spending ({moneyCompact(household.annualSpending)}/yr), the same as on the Plan tab.
         </p>
       )}
 
       {/* ───── Assumed return ───── */}
       <SectionTitle hint={`spending ${moneyCompact(household.annualSpending)}/yr · to age ${settings.endAge}`}>Assumed yearly return</SectionTitle>
-      <Explainer>Built from your holdings ({percent(rm.equityPct, 0)} stocks · {percent(rm.bondPct, 0)} bonds · {percent(rm.cashPct, 0)} cash), not arbitrary numbers. The head-to-head below stress-tests across 1,000 varied markets.</Explainer>
+      <Explainer>Built from your holdings ({percent(rm.equityPct, 0)} stocks · {percent(rm.bondPct, 0)} bonds · {percent(rm.cashPct, 0)} cash).</Explainer>
       <ReturnMethodInfo rm={rm} />
 
       {/* ───── Bottom line ───── */}
@@ -253,7 +239,7 @@ export default function ScenariosPage() {
 
       {/* ───── The options, with Use this plan ───── */}
       <SectionTitle>Your options, side by side</SectionTitle>
-      <Explainer>A tight, advisor-style set — your recommended plan plus the meaningful alternatives. &quot;Use this plan&quot; makes it the active plan across the whole app.{edited ? <> It also clears {yearEditsPhrase(settings)}, so you get exactly the card&apos;s numbers.</> : null}</Explainer>
+      <Explainer>Your plan, the one recommended for your goal, and the main alternatives. &quot;Use this plan&quot; switches the whole app to it.{edited ? <> It also clears {yearEditsPhrase(settings)}, so you get exactly the card&apos;s numbers.</> : null}</Explainer>
       <div className="space-y-2 lg:grid lg:grid-cols-2 lg:gap-3 lg:space-y-0">
         {ranked.map((p) => {
           const isActive = p.id === "yours" || cardIsYours(p.config);
@@ -343,7 +329,7 @@ export default function ScenariosPage() {
       </DesktopOnly>
 
       <Link
-        href="/projection"
+        href="/projection#years"
         className="press mt-5 block rounded-xl border border-primary/30 bg-primary/5 px-4 py-3 text-center text-sm font-semibold text-primary"
       >
         See the year-by-year forecast for the active plan →

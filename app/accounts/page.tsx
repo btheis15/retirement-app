@@ -5,8 +5,9 @@ import { M, MathBar, MathScope } from "@/components/MathPopup";
 import { projectLifetime } from "@/lib/projection";
 import { activeAssumptions } from "@/lib/planContext";
 import { PlansCard } from "@/components/PlanSwitcher";
+import { BeneficiaryQuestion, EarlyAccountQuestion } from "@/components/PlanQuestions";
 import { useStore } from "@/components/HouseholdProvider";
-import { Card, PageTitle, SectionTitle, Pill, Disclaimer, AdjustLink } from "@/components/ui";
+import { Card, PageTitle, SectionTitle, Pill, Disclaimer, AdjustLink, Collapsible } from "@/components/ui";
 import { money, moneyCompact } from "@/lib/format";
 import {
   Account,
@@ -30,7 +31,7 @@ import { AdjustSheet, AdjustPrefill } from "@/components/AdjustSheet";
 import { YearField, ConfirmTapButton, useUndo, UndoSnackbar } from "@/components/inputs";
 import { parseTickerSharesList } from "@/lib/importHoldings";
 import { rmdStartAge } from "@/lib/tax/constants";
-import { adjustedAnnualBenefit, fullRetirementAge } from "@/lib/socialSecurity";
+import { fullBenefit, fullRetirementAge } from "@/lib/socialSecurity";
 import { searchTickers, getSeries, latestPrices, assetTypeLabel, SearchResult } from "@/lib/prices";
 import { PortfolioCard } from "@/components/PortfolioCard";
 import { DataVaultCard } from "@/components/DataVaultCard";
@@ -85,7 +86,7 @@ export default function AccountsPage() {
   return (
     <MathScope household={household} projection={proj}>
     <div>
-      <PageTitle title="Your accounts" subtitle="All inputs stay on your device — nothing is uploaded." />
+      <PageTitle title="Your accounts" subtitle="What you have, and whose it is. Everything stays on this device." />
 
       {mode === "demo" && (
         <Card className="border-accent/30 bg-accent/5">
@@ -114,11 +115,63 @@ export default function AccountsPage() {
         </Card>
       )}
 
-      <PlansCard />
-
       {/* Live portfolio value (shows once you have holdings with tickers) */}
       <PortfolioCard />
 
+      {/* Accounts */}
+      <SectionTitle hint={money(buckets.total)}>Accounts</SectionTitle>
+      {couple && household.accounts.length > 0 && (
+        <p className="-mt-1 mb-2 text-[12px] leading-relaxed text-foreground/65">
+          Each account belongs to one person, and its RMDs run on that person&apos;s age.{" "}
+          {(["self", "spouse"] as const).map((w, i) => {
+            const own = sumBuckets(household.accounts.filter((a) => a.owner === w));
+            return (
+              <span key={w}>
+                {i > 0 && " · "}
+                <strong>{nameOf(w)}</strong>: <M t="savings" who={w}>{moneyCompact(own.total)}</M> ({moneyCompact(own.pretax)} pre-tax, RMDs from age{" "}
+                {rmdStartAge(household[w].birthYear)})
+              </span>
+            );
+          })}
+        </p>
+      )}
+      {household.accounts.length > 0 && <MathBar topics={["savings", "rmdYears", "conversionYears", "accounts"]} label="What each account owes and does:" className="mb-2" />}
+      <div className="space-y-2">
+        {household.accounts.map((a) => (
+          <AccountRow
+            key={a.id}
+            account={a}
+            ownerName={couple ? nameOf(a.owner) : undefined}
+            onEdit={() => setEditing(a)}
+            onRemove={() => removeAccount(a.id)}
+            onUpdateCsv={() => setImporting(a.id)}
+            onAdjust={() => setAdjusting({ kind: "withdraw", accountId: a.id })}
+          />
+        ))}
+      </div>
+
+      <button
+        onClick={() =>
+          setEditing({ id: `a${Date.now()}`, label: "", kind: "traditional_ira", owner: "self", balance: 0 })
+        }
+        className="press mt-3 w-full rounded-2xl border-2 border-dashed border-border py-3 text-sm font-medium text-primary"
+      >
+        + Add an account
+      </button>
+
+      <button
+        onClick={() => setImporting("__new__")}
+        className="press mt-2 w-full rounded-2xl border-2 border-dashed border-border py-3 text-sm font-medium text-primary"
+      >
+        ⬇️ Import from your brokerage (CSV)
+      </button>
+      <p className="mt-1 text-center text-[11px] text-foreground/65">
+        Every broker lets you download a positions file — import it instead of typing holdings in.
+      </p>
+
+      <BeneficiaryQuestion household={household} onChange={updateHousehold} />
+
+      <Collapsible title="People and Social Security" summary={couple ? `${nameOf("self")} and ${nameOf("spouse")}, filing jointly` : `${nameOf("self")}, filing single`} defaultOpenDesktop={household.accounts.length === 0} className="mt-5">
       {/* People */}
       <div className="flex items-end justify-between gap-2">
         <SectionTitle>{couple ? "Household (filing jointly)" : "Household (filing single)"}</SectionTitle>
@@ -192,7 +245,8 @@ export default function AccountsPage() {
               <p className="mt-1 text-[11px] text-foreground/65">
                 Enter the monthly amount at your <strong>full retirement age</strong>{" "}(~{fmtAge(fullRetirementAge(p.birthYear))}) — SSA lists
                 this on your statement. We adjust it for the claim age above:{" "}
-                <strong>{money(adjustedAnnualBenefit(p.socialSecurityAnnual, p.birthYear, p.ssClaimAge))}</strong>/yr at age {p.ssClaimAge}.
+                <strong>{money(fullBenefit(household, who).own)}</strong>/yr at age {p.ssClaimAge}.{" "}
+                {fullBenefit(household, who).spousal > 0.5 && <> The plan adds a spousal benefit of <strong>{money(fullBenefit(household, who).spousal)}</strong>/yr on the other spouse&apos;s record.{" "}</>}
                 Compare claim ages on the Plan tab.
               </p>
             </Field>
@@ -239,8 +293,10 @@ export default function AccountsPage() {
         </Field>
       </Card>
 
+      </Collapsible>
+
+      <Collapsible title="Income and spending" summary={`${money(household.annualSpending)} a year to spend; pension, dividends and interest`} defaultOpenDesktop={false} className="mt-3">
       {/* Income & spending */}
-      <SectionTitle>Income & spending</SectionTitle>
       <Card>
         {/* Spending is a coached decision (weighed against comfortable/sustainable
             ceilings and IRMAA cliffs) — read-only here, with a single home to change it. */}
@@ -321,56 +377,9 @@ export default function AccountsPage() {
         </div>
       </Card>
 
-      {/* Accounts */}
-      <SectionTitle hint={money(buckets.total)}>Accounts</SectionTitle>
-      {couple && household.accounts.length > 0 && (
-        <p className="-mt-1 mb-2 text-[12px] leading-relaxed text-foreground/65">
-          Each account belongs to one person, and its RMDs run on that person&apos;s age.{" "}
-          {(["self", "spouse"] as const).map((w, i) => {
-            const own = sumBuckets(household.accounts.filter((a) => a.owner === w));
-            return (
-              <span key={w}>
-                {i > 0 && " · "}
-                <strong>{nameOf(w)}</strong>: <M t="savings" who={w}>{moneyCompact(own.total)}</M> ({moneyCompact(own.pretax)} pre-tax, RMDs from age{" "}
-                {rmdStartAge(household[w].birthYear)})
-              </span>
-            );
-          })}
-        </p>
-      )}
-      {household.accounts.length > 0 && <MathBar topics={["savings", "rmdYears", "conversionYears", "accounts"]} label="What each account owes and does:" className="mb-2" />}
-      <div className="space-y-2">
-        {household.accounts.map((a) => (
-          <AccountRow
-            key={a.id}
-            account={a}
-            ownerName={couple ? nameOf(a.owner) : undefined}
-            onEdit={() => setEditing(a)}
-            onRemove={() => removeAccount(a.id)}
-            onUpdateCsv={() => setImporting(a.id)}
-            onAdjust={() => setAdjusting({ kind: "withdraw", accountId: a.id })}
-          />
-        ))}
-      </div>
+      </Collapsible>
 
-      <button
-        onClick={() =>
-          setEditing({ id: `a${Date.now()}`, label: "", kind: "traditional_ira", owner: "self", balance: 0 })
-        }
-        className="press mt-3 w-full rounded-2xl border-2 border-dashed border-border py-3 text-sm font-medium text-primary"
-      >
-        + Add an account
-      </button>
-
-      <button
-        onClick={() => setImporting("__new__")}
-        className="press mt-2 w-full rounded-2xl border-2 border-dashed border-border py-3 text-sm font-medium text-primary"
-      >
-        ⬇️ Import from your brokerage (CSV)
-      </button>
-      <p className="mt-1 text-center text-[11px] text-foreground/65">
-        Every broker lets you download a positions file — import it instead of typing holdings in.
-      </p>
+      <PlansCard />
 
       {mode === "own" && household.accounts.length > 0 && (
         <ConfirmTapButton
@@ -618,6 +627,8 @@ function AccountEditor({
             )}
           </>
         )}
+
+        <EarlyAccountQuestion account={draft} household={household} onChange={setDraft} />
 
         {hasHoldings && (
           <div className="mt-3 flex items-center justify-between rounded-xl bg-primary/5 px-3 py-2 text-[13px]">

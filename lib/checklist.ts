@@ -159,7 +159,9 @@ export function buildChecklist(
       detail:
         (split.length
           ? `${list(split.map((s) => `${money(Math.round(s.take))} from ${acctName(household, s.account)}`))}. `
-          : "") + `This fills your low tax brackets on purpose — cheap dollars now instead of forced ones later.${whyOrder(split)}`,
+          : "") + (plan.early && plan.early.pretaxBy.self + plan.early.pretaxBy.spouse > 0.5
+            ? `Part of it comes out before age 59½, so the IRS adds a 10% penalty (${money(0.1 * (plan.early.pretaxBy.self + plan.early.pretaxBy.spouse))}), counted in your tax.${whyOrder(split)}`
+            : `This fills your low tax brackets on purpose — cheap dollars now instead of forced ones later.${whyOrder(split)}`),
     });
   }
 
@@ -221,12 +223,12 @@ export function buildChecklist(
   const f = plan.conversionFunding;
   const withheld = plan.conversion > 100 && f ? f.withheld : 0;
   if (plan.conversion > 100) {
-    const split = pretaxTakes(household, afterWithdraw, plan.conversion, [], plan.year).filter((x) => x.take > 100);
+    const split = pretaxTakes(household, afterWithdraw, plan.conversion, [], plan.year, true).filter((x) => x.take > 100);
     const steps = conversionSteps(plan.conversion, f);
     items.push({
       kind: "convert",
       amount: plan.conversion,
-      accounts: listed(pretaxTakes(household, afterWithdraw, plan.conversion, [], plan.year)),
+      accounts: listed(pretaxTakes(household, afterWithdraw, plan.conversion, [], plan.year, true)),
       deadline: "Dec 31",
       title: `Convert ${money(plan.conversion)} from pre-tax to Roth${
         f ? (f.withheld > 0.5 ? ` — have ${money(f.withheld)} of it sent to the IRS for tax (withholding)` : " — choose no tax withholding") : ""

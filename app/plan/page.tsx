@@ -37,8 +37,7 @@ import {
   CLAIM_MIN,
   CLAIM_MAX,
   ssChecksInYear,
-  ssFirstCheckMonth,
-} from "@/lib/socialSecurity";
+  ssFirstCheckMonth, fullBenefit, ssPlanFor } from "@/lib/socialSecurity";
 import { ageInYear, bucketOf, Household, spouseIsReal, wageForYear, monthsWorkedInYear, taxableOrderFor } from "@/lib/accounts";
 import { conversionPickFor, convertFromSettings, GoalId, PlannerSettings, progressFor, survivorFromSettings, taxFutureSame, taxPlanFor, taxSourceChosenFor, taxPaymentFor, YearDecision } from "@/lib/defaults";
 import { NO_CONVERSION_EDITS } from "@/lib/yearEdits";
@@ -276,9 +275,10 @@ export default function PlanPage() {
   const ssPending = (["self", "spouse"] as const)
     .map((who) => {
       const p = household[who];
-      if (p.socialSecurityAnnual > 0 && ageInYear(p.birthYear, year) < p.ssClaimAge) {
-        return `${p.label}'s Social Security (${money(adjustedAnnualBenefit(p.socialSecurityAnnual, p.birthYear, p.ssClaimAge))}/yr) starts at age ${p.ssClaimAge}`;
-      }
+      if (who === "spouse" && !spouseIsReal(household)) return null;
+      const ss = ssPlanFor(household, who);
+      if (ss.any && ss.startYear > year) return `${p.label}'s Social Security (${money(ss.total)}/yr) starts at age ${ss.startAge}`;
+      if (ss.spousalLater && ss.spousalLater > year) return `${p.label}'s spousal benefit (${money(ss.spousal)}/yr more) starts in ${ss.spousalLater}`;
       return null;
     })
     .filter(Boolean) as string[];
@@ -362,16 +362,17 @@ export default function PlanPage() {
   // ---- Why: Social Security, per person ----
   const hasSpouse = !!household.spouse && household.spouse.birthYear > 1900;
   const ssCards = (["self", "spouse"] as const)
-    .filter((who) => (who === "self" || hasSpouse) && household[who].socialSecurityAnnual > 0)
+    .filter((who) => (who === "self" || hasSpouse) && ssPlanFor(household, who).any)
     .map((who) => {
       const p = household[who];
+      const ss = ssPlanFor(household, who);
       return {
         who,
         name: p.label || (who === "self" ? "You" : "Spouse"),
-        age: p.ssClaimAge,
-        monthly: adjustedAnnualBenefit(p.socialSecurityAnnual, p.birthYear, p.ssClaimAge) / 12,
-        year: p.birthYear + p.ssClaimAge,
-        started: ageInYear(p.birthYear, year) >= p.ssClaimAge,
+        age: ss.startAge,
+        monthly: ss.total / 12,
+        year: ss.startYear,
+        started: year >= ss.startYear,
       };
     });
   const ssIncomeNote = (() => {
@@ -387,74 +388,6 @@ export default function PlanPage() {
     <MathScope household={household} projection={activeProj} plan={planConv}>
     <div>
       <PageTitle title={`What to do in ${year}`} subtitle="Your plan, step by step — then the why, and the detail if you want it." />
-      <DecisionsCard year={year} className="mt-3" />
-
-      {/* ---------- The plan ages: nudge when the calendar rolled or balances
-           went stale. One banner at a time; new-tax-year wins (it has a real
-           deadline behind it — new constants, a re-sized conversion). ---------- */}
-      {checkInDue && (
-        <YearCheckIn
-          year={year}
-          lastYear={checkedInYear!}
-          spending={plan.spendingTarget}
-          conversion={thisYearConversion}
-          conversionsOn={settings.useConversions}
-          showConversion={pretaxShareForCheckIn > 0.2}
-          rmd={plan.rmd}
-          balancesAt={meta.balancesAt}
-          balanceNow={household.accounts.reduce((t, a) => t + a.balance, 0)}
-          prev={prevDecision && prevDecisionYear != null ? { year: prevDecisionYear, ...prevDecision } : null}
-          prevConversionDone={prevDecisionYear != null ? settings.doneActions?.[`${prevDecisionYear}:conversion`]?.amount ?? null : null}
-          taxSourceLabel={TAX_SOURCE_META[taxPlanFor(settings, year).source].label}
-          taxSourceChosen={taxSourceChosenFor(settings, year)}
-          onKeep={() => {
-            updateSettings({ checkInYear: year });
-            markReviewed();
-          }}
-        />
-      )}
-      {mode === "own" && !checkInDue && planIsFromLastYear && (
-        <Callout tone="info" icon="🗓️" title={`New tax year — re-check your ${year} plan`} className="mt-3">
-          The numbers on this page already use {year}{" "}rules, but your decisions (spending, this year&apos;s conversion,
-          claim ages) were last confirmed in {new Date(meta.touchedAt!).getFullYear()}. Two minutes in the{" "}
-          <Link href="/" className="font-semibold underline">walkthrough</Link>{" "}re-confirms them against the new
-          brackets, this year&apos;s RMD, and a freshly sized conversion.{" "}
-          <button className="font-semibold text-primary underline" onClick={markReviewed}>
-            I&apos;ve re-checked it
-          </button>
-        </Callout>
-      )}
-      {/* ---------- Year-end mode: from October, the two deadlines that actually
-           burn retirees (RMD not finished, conversion not executed) get their own
-           banner, plus the re-size reminder — conversions are sized on projected
-           year-end numbers, so December is when to true them up. ---------- */}
-      {mode === "own" && new Date().getMonth() >= 9 && (plan.rmd > 0.5 || thisYearConversion > 0.5) && (
-        <Callout tone="warn" icon="🍂" title={`Year-end check — due December 31`} className="mt-3">
-          {plan.rmd > 0.5 && (
-            <>{spouseIsReal(household) ? "Your household's RMDs" : "Your RMD"} of <strong><M t="rmd">{money(plan.rmd)}</M></strong> must be fully withdrawn by Dec 31 (a 25% excise
-            tax applies to any shortfall). </>
-          )}
-          {thisYearConversion > 0.5 && (
-            <>The <strong><M t="conversion">{money(thisYearConversion)}</M></strong> Roth conversion also counts only if completed by Dec 31 —
-            and it was sized on projected numbers, so in December re-open the{" "}
-            <AdjustLink step="rollconfirm" label="conversion step" /> to true it up against your actual year-end
-            income before executing. </>
-          )}
-          The pace tracker below shows where you should be by today.
-        </Callout>
-      )}
-      {mode === "own" && !checkInDue && !planIsFromLastYear && balancesAreStale && (
-        <Callout tone="info" icon="🔄" title="Your balances may be out of date" className="mt-3">
-          Account balances were last updated{" "}
-          {new Date(meta.balancesAt!).toLocaleDateString(undefined, { month: "long", year: "numeric" })}. Holdings with
-          tickers reprice automatically, but manually-entered balances don&apos;t move — markets did.{" "}
-          <Link href="/accounts" className="font-semibold underline">Refresh them</Link> so this plan matches reality, or{" "}
-          <button className="font-semibold text-primary underline" onClick={markBalancesCurrent}>
-            confirm they&apos;re current
-          </button>
-          .
-        </Callout>
-      )}
 
       {mode === "own" && lastReview && lastReview.quarter < quarter.key && (
         <div className="mt-3 flex items-center justify-between gap-3 rounded-2xl border border-primary/25 bg-primary/[0.05] px-3.5 py-2.5 text-[13px] text-foreground/75">
@@ -505,6 +438,74 @@ export default function PlanPage() {
         />
       </div>
       <SpendingOddsCard household={household} settings={settings} confidence={confidence} />
+
+      <DecisionsCard year={year} className="mt-3" />
+
+      {/* ---------- The plan ages: nudge when the calendar rolled or balances
+           went stale. One banner at a time; new-tax-year wins (it has a real
+           deadline behind it — new constants, a re-sized conversion). ---------- */}
+      {checkInDue && (
+        <YearCheckIn
+          year={year}
+          lastYear={checkedInYear!}
+          spending={plan.spendingTarget}
+          conversion={thisYearConversion}
+          conversionsOn={settings.useConversions}
+          showConversion={pretaxShareForCheckIn > 0.2}
+          rmd={plan.rmd}
+          balancesAt={meta.balancesAt}
+          balanceNow={household.accounts.reduce((t, a) => t + a.balance, 0)}
+          prev={prevDecision && prevDecisionYear != null ? { year: prevDecisionYear, ...prevDecision } : null}
+          prevConversionDone={prevDecisionYear != null ? settings.doneActions?.[`${prevDecisionYear}:conversion`]?.amount ?? null : null}
+          taxSourceLabel={TAX_SOURCE_META[taxPlanFor(settings, year).source].label}
+          taxSourceChosen={taxSourceChosenFor(settings, year)}
+          onKeep={() => {
+            updateSettings({ checkInYear: year });
+            markReviewed();
+          }}
+        />
+      )}
+      {mode === "own" && !checkInDue && planIsFromLastYear && (
+        <Callout tone="info" icon="🗓️" title={`New tax year — re-check your ${year} plan`} className="mt-3">
+          The numbers on this page already use {year}{" "}rules, but your decisions (spending, this year&apos;s conversion,
+          claim ages) were last confirmed in {new Date(meta.touchedAt!).getFullYear()}. Two minutes in the{" "}
+          <Link href="/" className="font-semibold underline">walkthrough</Link>{" "}re-confirms them against the new
+          brackets, this year&apos;s RMD, and a freshly sized conversion.{" "}
+          <button className="font-semibold text-primary underline" onClick={markReviewed}>
+            I&apos;ve re-checked it
+          </button>
+        </Callout>
+      )}
+      {mode === "own" && !checkInDue && !planIsFromLastYear && balancesAreStale && (
+        <Callout tone="info" icon="🔄" title="Your balances may be out of date" className="mt-3">
+          Account balances were last updated{" "}
+          {new Date(meta.balancesAt!).toLocaleDateString(undefined, { month: "long", year: "numeric" })}. Holdings with
+          tickers reprice automatically, but manually-entered balances don&apos;t move — markets did.{" "}
+          <Link href="/accounts" className="font-semibold underline">Refresh them</Link> so this plan matches reality, or{" "}
+          <button className="font-semibold text-primary underline" onClick={markBalancesCurrent}>
+            confirm they&apos;re current
+          </button>
+          .
+        </Callout>
+      )}
+
+      {/* ---------- Year-end mode: from October, the two deadlines that actually
+           burn retirees (RMD not finished, conversion not executed) get their own
+           banner, plus the re-size reminder — conversions are sized on projected
+           year-end numbers, so December is when to true them up. ---------- */}
+      {mode === "own" && new Date().getMonth() >= 9 && (plan.rmd > 0.5 || thisYearConversion > 0.5) && (
+        <Callout tone="warn" icon="🍂" title={`Year-end check — due December 31`} className="mt-3">
+          {plan.rmd > 0.5 && (
+            <>{spouseIsReal(household) ? "Your household's RMDs" : "Your RMD"} of <strong><M t="rmd">{money(plan.rmd)}</M></strong> must be fully withdrawn by Dec 31 (a 25% excise
+            tax applies to any shortfall). </>
+          )}
+          {thisYearConversion > 0.5 && (
+            <>The <strong><M t="conversion">{money(thisYearConversion)}</M></strong> Roth conversion counts for {year}{" "}only if it&apos;s done by Dec 31. It was sized on
+            estimated income, so check the amount against your actual income first.{" "}
+            <AdjustLink step="rollconfirm" label="Check the amount" />{" "}</>
+          )}
+        </Callout>
+      )}
 
       {/* Today's market, translated into what it means for THIS plan. Renders
           nothing on an unremarkable market — silence beats noise. */}
@@ -990,11 +991,11 @@ export default function PlanPage() {
           <Row label="Ordinary income tax" value={<M t="tax">{money(planConv.tax.ordinaryTax)}</M>} />
           <Row label="Capital gains tax" value={<M t="tax">{money(planConv.tax.capitalGainsTax)}</M>} />
           {planConv.tax.niit > 0 && <Row label="Net investment income tax" value={money(planConv.tax.niit)} />}
+          {(planConv.conversionFunding?.penalty ?? 0) + (planConv.early?.penalty ?? 0) > 0.5 && (
+            <Row label="10% penalty on money taken before 59½" value={<M t="tax">{money((planConv.conversionFunding?.penalty ?? 0) + (planConv.early?.penalty ?? 0))}</M>} />
+          )}
           <Row label="Federal tax" value={<M t="tax">{money(planConv.tax.federalTax)}</M>} />
           <Row label={`${planConv.tax.state.stateName} state tax (${percent(planConv.tax.state.rate, 2)})`} value={<M t="tax">{money(planConv.tax.stateTax)}</M>} />
-          {(planConv.conversionFunding?.penalty ?? 0) > 0.5 && (
-            <Row label="Early-withdrawal penalty (under 59½)" value={money(planConv.conversionFunding!.penalty)} />
-          )}
           <Row label="Total tax (federal + state)" value={<M t="tax">{money(planConv.tax.totalTax)}</M>} bold tone="tax" />
         </div>
         {planConv.tax.state.state === "IL" && (
@@ -1195,12 +1196,14 @@ function SsTiming({
         <AdjustLink step="ssclaim" label="Adjust claim ages" />
       </div>
 
-      {(["self", "spouse"] as const).map((who) => {
+      {(["self", "spouse"] as const).filter((w) => w === "self" || couple).map((who) => {
         const p = household[who];
         const fra = fullRetirementAge(p.birthYear);
         const claim = clampClaim(p.ssClaimAge);
+        const at = (a: number) => fullBenefit({ ...household, [who]: { ...p, ssClaimAge: a } }, who);
+        const now = at(claim);
 
-        if (p.socialSecurityAnnual <= 0) {
+        if (now.total <= 0.5) {
           return (
             <Card key={who} className="mb-2">
               <div className="font-semibold">{p.label}</div>
@@ -1211,7 +1214,7 @@ function SsTiming({
           );
         }
 
-        const benefit = adjustedAnnualBenefit(p.socialSecurityAnnual, p.birthYear, claim);
+        const benefit = now.own;
         const pct = ssBenefitFactor(p.birthYear, claim);
         const fraInt = Math.round(fra);
         // All nine claim ages — the old 62/FRA/70 trio had no active tile at
@@ -1229,11 +1232,17 @@ function SsTiming({
               <span className="text-[12px] font-medium text-foreground/65">
                 Claiming at age <strong className="text-foreground">{claim}</strong>
               </span>
-              <span className="tabular text-xl font-bold text-ss">{money(Math.round(benefit / 12))}/mo</span>
+              <span className="tabular text-xl font-bold text-ss">{money(Math.round(now.total / 12))}/mo</span>
             </div>
             <div className="mt-1 text-right text-[12px] text-foreground/65">
-              {money(benefit)}/yr · {percent(pct, 0)} of full
+              {money(now.total)}/yr{now.own > 0.5 && now.spousal < 0.5 ? <> · {percent(pct, 0)} of full</> : null}
             </div>
+            {now.topUp && (
+              <p className="mt-2 rounded-xl bg-ss/5 px-3 py-2 text-[12px] leading-snug text-foreground/75">
+                <M t="ss">{money(Math.round(now.spousal / 12))}</M> of it a month is a <strong>spousal benefit</strong>{" "}from {household[now.topUp.worker].label}&apos;s
+                record{now.topUp.startYear > year ? <>, starting in {now.topUp.startYear}, once both have claimed</> : null}.
+              </p>
+            )}
             {(() => {
               // Earnings-test heads-up — same helper as the engine and the
               // walkthrough warning (one number, one source).
@@ -1262,7 +1271,7 @@ function SsTiming({
 
             <div className="mt-3 grid grid-cols-3 gap-2">
               {opts.map((a) => {
-                const b = adjustedAnnualBenefit(p.socialSecurityAnnual, p.birthYear, a);
+                const b = at(a).total;
                 const active = a === claim;
                 return (
                   <div
@@ -1617,10 +1626,10 @@ function LookingAhead() {
         ))}
       </div>
       <Link
-        href="/projection"
+        href="/projection#years"
         className="press mt-3 block rounded-xl border border-primary/30 bg-primary/5 px-4 py-3 text-center text-sm font-semibold text-primary"
       >
-        See balances over time and the odds in the Forecast tab →
+        See every year in the Forecast tab →
       </Link>
     </MathScope>
   );

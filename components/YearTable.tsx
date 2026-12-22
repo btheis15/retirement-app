@@ -616,7 +616,7 @@ function YearMathPanel({ r, d, name, people }: { r: ProjectionRow; d: number; na
               {!x || x.pretaxBalance < 1
                 ? `${name(w)} (${w === "self" ? r.selfAge : r.spouseAge}): no pre-tax accounts, so no RMD`
                 : x.factor > 0
-                  ? `${name(w)} (${x.age}): ${$(x.pretaxBalance)} ÷ ${x.factor.toFixed(1)} = ${$(x.amount)}`
+                  ? `${name(w)} (${x.age}): ${$(x.pretaxBalance)} ÷ ${x.factor.toFixed(1)}${x.joint ? " (joint-life table)" : ""} = ${$(x.amount)}`
                   : `${name(w)} (${x.age}): none until age ${x.startAge}`}
             </span>
           );
@@ -670,7 +670,7 @@ function YearMathPanel({ r, d, name, people }: { r: ProjectionRow; d: number; na
         <Sum
           title="The tax bill"
           lines={[
-            ["", "Federal", m.federalTax],
+            ["", m.earlyPenalty > 0.5 ? `Federal (${$(m.earlyPenalty)} of it the 10% for money taken before 59½)` : "Federal", m.federalTax],
             ["+", "State", m.stateTax],
           ]}
           result={[m.conversionTax > 0.5 ? `Total tax (${$(m.conversionTax)} of it from the conversion)` : "Total tax", r.tax]}

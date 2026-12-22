@@ -12,7 +12,8 @@
 
 import { Account, Household, bucketOf, splitTaxableDraw, taxableOrderFor, TaxableOrder, SurplusTo, SURPLUS_TO_UNCHOSEN, spouseIsReal } from "./accounts";
 import { planYear, StrategyId, BracketTarget, YearPlan, ConversionTaxSource, ConversionTaxPick, ConversionFunding, ConversionParam, RmdDetail, pretaxTakes } from "./optimizer";
-import { adjustedAnnualBenefit, fullRetirementAge, earningsTestEndYear, arfAdjustedClaimAge, ssBenefitFactor, survivorBenefitFactor, SURVIVOR_MIN_AGE } from "./socialSecurity";
+import { adjustedAnnualBenefit, fullRetirementAge, earningsTestEndYear, arfAdjustedClaimAge, ssBenefitFactor, survivorBase, survivorBenefitFactor, SURVIVOR_MIN_AGE } from "./socialSecurity";
+import { useUpRothLayers } from "./earlyWithdrawal";
 import { dividendBreakdown, bucketGrowthFactor } from "./dividends";
 import { recordAccounts, YearDetail } from "./yearDetail";
 
@@ -129,6 +130,8 @@ export interface YearMath {
   federalTax: number;
   stateTax: number;
   ficaTax: number;
+  /** The 10% on money taken before 59½ (already in federalTax). */
+  earlyPenalty: number;
   /** The conversion's part of the year's tax (already in `tax`). */
   conversionTax: number;
   /** Conversion tax taken out of the accounts (cash, brokerage sale, withheld). */
@@ -314,13 +317,17 @@ export function drawFromBucket(accounts: Account[], bucket: "pretax" | "roth" | 
  *  the converting person's own Roth (an IRA can't be converted into a spouse's
  *  Roth). Their largest Roth IRA, else their largest Roth of any kind, else a new
  *  Roth IRA in their name. */
-function creditRoth(accounts: Account[], amount: number, owner: "self" | "spouse") {
+function creditRoth(accounts: Account[], amount: number, owner: "self" | "spouse", year: number) {
   if (amount <= 0) return;
   const mine = accounts.filter((a) => bucketOf(a.kind) === "roth" && (a.owner ?? "self") === owner);
   const byBal = (xs: Account[]) => [...xs].sort((a, b) => b.balance - a.balance)[0];
   const target = byBal(mine.filter((a) => a.kind === "roth_ira")) ?? byBal(mine);
-  if (target) target.balance += amount;
-  else accounts.push({ id: `roth-converted-${owner}`, label: "Roth IRA (converted)", kind: "roth_ira", owner, balance: amount });
+  const layer = { year, amount }; // each conversion has its own five-year clock before 59½
+  if (target) {
+    target.balance += amount;
+    target.rothConversions = [...(target.rothConversions ?? []), layer];
+  }
+  else accounts.push({ id: `roth-converted-${owner}`, label: "Roth IRA (converted)", kind: "roth_ira", owner, balance: amount, rothConversions: [layer] });
 }
 
 /**
@@ -332,9 +339,9 @@ function creditRoth(accounts: Account[], amount: number, owner: "self" | "spouse
  */
 /** Take pre-tax money account by account (see pretaxTakes: each RMD from its
  *  owner, the rest in the order the user chose for that year). */
-function drawPretax(h: Household, year: number, amount: number, rmd: { owner: "self" | "spouse"; amount: number }[] = []) {
+function drawPretax(h: Household, year: number, amount: number, rmd: { owner: "self" | "spouse"; amount: number }[] = [], forConversion = false) {
   const byOwner = { self: 0, spouse: 0 };
-  for (const { account, take } of pretaxTakes(h, h.accounts, amount, rmd, year)) {
+  for (const { account, take } of pretaxTakes(h, h.accounts, amount, rmd, year, forConversion)) {
     const t = Math.min(account.balance, take);
     account.balance -= t;
     byOwner[(account.owner ?? "self") === "spouse" ? "spouse" : "self"] += t;
@@ -347,7 +354,7 @@ export function applyConversion(h: Household, plan: YearPlan) {
   const gross = plan.conversion;
   if (gross <= 0) return { self: 0, spouse: 0 };
   const f = plan.conversionFunding;
-  const byOwner = drawPretax(h, plan.year, gross);
+  const byOwner = drawPretax(h, plan.year, gross, [], true);
   for (const p of f?.byAccount ?? []) {
     const a = accounts.find((x) => x.id === p.id);
     if (!a || a.balance <= 0) continue;
@@ -359,8 +366,8 @@ export function applyConversion(h: Household, plan: YearPlan) {
   // out of each conversion in proportion to its size.
   const toRoth = f ? f.toRoth : gross;
   const drawn = byOwner.self + byOwner.spouse;
-  if (drawn <= 0) creditRoth(accounts, toRoth, "self");
-  else for (const o of ["self", "spouse"] as const) creditRoth(accounts, (toRoth * byOwner[o]) / drawn, o);
+  if (drawn <= 0) creditRoth(accounts, toRoth, "self", plan.year);
+  else for (const o of ["self", "spouse"] as const) creditRoth(accounts, (toRoth * byOwner[o]) / drawn, o, plan.year);
   return byOwner;
 }
 
@@ -631,8 +638,6 @@ export function projectLifetime(household: Household, assumptions: ProjectionRes
     if (isSurvivorYear && !survivorApplied) {
       survivorApplied = true;
       survivorYear = year;
-      const selfBenefit = adjustedAnnualBenefit(h.self.socialSecurityAnnual, h.self.birthYear, h.self.ssClaimAge);
-      const spouseBenefit = adjustedAnnualBenefit(h.spouse.socialSecurityAnnual, h.spouse.birthYear, h.spouse.ssClaimAge);
       const sv = h[survivorWho];
       const svAge = year - sv.birthYear;
       // Survivor's benefit becomes the larger check, with a neutral (FRA) claim
@@ -641,8 +646,10 @@ export function projectLifetime(household: Household, assumptions: ProjectionRes
       // spurious ±few-% claim adjustment on the kept benefit for life.
       // The kept check simply continues: never prorated as a new claim year.
       const svFra = fullRetirementAge(sv.birthYear);
-      const ownBenefit = survivorWho === "self" ? selfBenefit : spouseBenefit;
-      const deceasedBenefit = survivorWho === "self" ? spouseBenefit : selfBenefit;
+      // (A spousal top-up stops here: it was paid because both were living.)
+      const ownBenefit = adjustedAnnualBenefit(sv.socialSecurityAnnual, sv.birthYear, sv.ssClaimAge);
+      const gone = survivorBase(h[olderWho], year - h[olderWho].birthYear);
+      const deceasedBenefit = Math.min(gone.amount, gone.cap);
       if (svAge >= svFra) {
         h[survivorWho] = {
           ...sv,
@@ -654,7 +661,7 @@ export function projectLifetime(household: Household, assumptions: ProjectionRes
         // Younger than full retirement age: a survivor's check can start at 60,
         // reduced for starting early. It never pays less than their own check.
         const start = Math.max(SURVIVOR_MIN_AGE, svAge);
-        const kept = Math.max(ownBenefit, deceasedBenefit * survivorBenefitFactor(sv.birthYear, start));
+        const kept = Math.max(ownBenefit, Math.min(gone.amount * survivorBenefitFactor(sv.birthYear, start), gone.cap));
         // Stored so the claim-age formula (which floors at 62) returns `kept`.
         h[survivorWho] = {
           ...sv,
@@ -664,9 +671,11 @@ export function projectLifetime(household: Household, assumptions: ProjectionRes
         };
       } // else their own check is the larger one: it carries on as they planned.
       // The deceased's wages stop with them (the survivor's own work continues).
-      // Household-level other-income streams (rental, annuity…) pass to the
-      // survivor UNCHANGED — a stated simplification: real annuities/pensions
-      // often step down at death, so this errs toward overstating survivor income.
+      // Rental and other income carries on. The pension and annuities pay the
+      // survivor the share the user gave (all of it until they say).
+      const keep = Math.min(1, Math.max(0, household.pensionSurvivorShare ?? 1));
+      h.pensionAnnual *= keep;
+      h.otherIncome = h.otherIncome?.map((x) => (x.kind === "annuity" ? { ...x, annual: x.annual * keep } : x));
       h[olderWho] = { ...h[olderWho], socialSecurityAnnual: 0, work: undefined };
       for (const a of h.accounts) if (a.owner === olderWho) a.owner = survivorWho;
       h.annualSpending *= survivor.spendingFactor;
@@ -683,7 +692,7 @@ export function projectLifetime(household: Household, assumptions: ProjectionRes
     for (const who of ["self", "spouse"] as const) {
       if (!arfApplied[who] && monthsWithheld[who] > 0 && year >= earningsTestEndYear(h[who].birthYear)) {
         arfApplied[who] = true;
-        h[who] = { ...h[who], ssClaimAge: arfAdjustedClaimAge(h[who].ssClaimAge, monthsWithheld[who], h[who].birthYear) };
+        h[who] = { ...h[who], ssFiledAge: h[who].ssClaimAge, ssClaimAge: arfAdjustedClaimAge(h[who].ssClaimAge, monthsWithheld[who], h[who].birthYear) };
       }
     }
 
@@ -719,6 +728,7 @@ export function projectLifetime(household: Household, assumptions: ProjectionRes
     const tOrder = taxableOrderFor(h, year);
     drawFromBucket(h.accounts, "taxable", plan.withdrawals.taxable, tOrder);
     if (useDivModel && brokBeforeDraw > 0) shareFraction *= brokBalNow() / brokBeforeDraw;
+    useUpRothLayers(h, plan.withdrawals.roth);
     drawFromBucket(h.accounts, "roth", plan.withdrawals.roth);
     record?.mark("withdrawn");
 
@@ -868,9 +878,10 @@ export function projectLifetime(household: Household, assumptions: ProjectionRes
         agi: plan.tax.agi,
         deductions: plan.tax.deductions,
         taxableIncome: plan.tax.taxableIncome,
-        federalTax: plan.tax.totalTax - plan.tax.stateTax, // any early-withdrawal penalty is federal
+        federalTax: plan.tax.federalTax,
         stateTax: plan.tax.stateTax,
         ficaTax: plan.ficaTax,
+        earlyPenalty: (plan.early?.penalty ?? 0) + (plan.conversionFunding?.penalty ?? 0),
         conversionTax: plan.conversionTax,
         conversionTaxPaid: plan.conversionFunding
           ? plan.conversionFunding.fromCash + plan.conversionFunding.brokerageSale + plan.conversionFunding.withheld

@@ -17,7 +17,7 @@
 import { Household, ageInYear, spouseIsReal } from "./accounts";
 import { rmdStartAge } from "./tax/constants";
 import { ProjectionResult } from "./projection";
-import { adjustedAnnualBenefit } from "./socialSecurity";
+import { ssPlanFor } from "./socialSecurity";
 import { money } from "./format";
 
 export interface Milestone {
@@ -41,14 +41,25 @@ export function detectMilestones(household: Household, proj: ProjectionResult): 
   // SS claim years
   for (const who of people) {
     const p = household[who];
-    const year = p.birthYear + p.ssClaimAge;
-    if (rowFor(who, year) && p.socialSecurityAnnual > 0) {
+    const ss = ssPlanFor(household, who);
+    const year = ss.startYear;
+    const later = ss.spousalLater;
+    if (later && proj.rows.some((r) => r.year === later && !r.math.deceased))
+      ms.push({
+        year: later,
+        age: ageInYear(household.self.birthYear, later),
+        icon: "💵",
+        title: `${p.label}'s spousal benefit starts`,
+        detail: `Once both of you have claimed, Social Security tops ${p.label} up by about ${money(ss.spousal)}/yr (in today's dollars), based on the other spouse's record.`,
+        tone: "info",
+      });
+    if (rowFor(who, year) && ss.any) {
       ms.push({
         year,
         age: ageInYear(household.self.birthYear, year),
         icon: "💵",
         title: `${p.label} claims Social Security`,
-        detail: `Benefits of about ${money(adjustedAnnualBenefit(p.socialSecurityAnnual, p.birthYear, p.ssClaimAge))}/yr begin (in today's dollars). Up to 85% can become taxable, so lower-tax pre-tax withdrawals before this point are often worth front-loading.`,
+        detail: `Benefits of about ${money(later ? ss.own : ss.total)}/yr begin (in today's dollars). Up to 85% can become taxable, so lower-tax pre-tax withdrawals before this point are often worth front-loading.`,
         tone: "info",
       });
     }

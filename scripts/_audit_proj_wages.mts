@@ -54,8 +54,8 @@ check("fixed.wages carries the gross", w2.fixed.wages === 120_000, `${w2.fixed.w
 check("netCash = wages − income tax − FICA", Math.abs(w2.netCash - (120_000 - w2.tax.totalTax - 9_180)) < 0.01);
 check("FICA is NOT income tax (set-asides stay honest)", w2.tax.totalTax < 120_000 * 0.3 && w2.ficaTax > 0);
 const se = planYear(hh({ annualWages: 120_000, lastWorkYear: CY + 5, selfEmployed: true }), params);
-check("self-employed pays 15.3% ($18,360)", Math.abs(se.ficaTax - 18_360) < 0.01, `${se.ficaTax}`);
-check("same income tax either way (SE tax isn't income tax)", Math.abs(se.tax.totalTax - w2.tax.totalTax) < 0.01);
+check("self-employed pays 15.3% of 92.35% ($16,955.46)", Math.abs(se.ficaTax - 16_955.46) < 0.01, `${se.ficaTax}`);
+check("half of SE tax comes off income before income tax", Math.abs(w2.tax.agi - se.tax.agi - 16_955.46 / 2) < 0.01 && se.tax.totalTax < w2.tax.totalTax);
 
 // ── Wages fund spending first: withdrawals shrink vs a wage-free twin ────────
 const acct = { id: "a", label: "IRA", kind: "traditional_ira", owner: "self", balance: 500_000 } as Household["accounts"][number];

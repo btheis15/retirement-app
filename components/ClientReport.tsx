@@ -198,7 +198,7 @@ export function ClientReport({
   // (sources − income tax − payroll tax = cash left to spend).
   const investCash = Math.max(0, planConv.grossInflow - planConv.fixed.socialSecurity - planConv.fixed.pension - planConv.fixed.wages - planConv.fixed.otherIncome - totalDraw);
   const cash = household.accounts.filter((a) => a.kind === "cash").reduce((s, a) => s + a.balance, 0);
-  const pendingSS = d.people.filter((p) => p.pia > 0 && !p.started).sort((a, b) => a.claimYear - b.claimYear);
+  const pendingSS = d.people.filter((p) => p.chosenAnnual > 0.5 && !p.started).sort((a, b) => a.claimYear - b.claimYear);
   const strategyById = Object.fromEntries(d.strategies.map((s) => [s.id, s]));
   const active = d.strategies.find((s) => s.active)!;
   const bestEstate = Math.max(...d.strategies.map((s) => s.estateAfterTax));
@@ -682,7 +682,7 @@ export function ClientReport({
             p.birthYear,
             p.age,
             Number.isInteger(p.fra) ? p.fra : `${Math.floor(p.fra)} & ${Math.round((p.fra % 1) * 12)} mo`,
-            p.pia > 0 ? `${money(Math.round(p.pia / 12))}/mo` : "—",
+            p.pia > 0.5 ? `${money(Math.round(p.pia / 12))}/mo` : "—",
             `${p.rmdStartYear} (age ${p.rmdStartAge})`,
           ])}
         />
@@ -905,16 +905,16 @@ export function ClientReport({
       {/* ================= 8. SOCIAL SECURITY ================= */}
       <Page id="social-security">
         <SectionHead n={nextSec()} title="Social Security" lede="Often the single biggest lever in a retirement plan: claiming later means a larger, inflation-protected check for life." />
-        {d.people.some((p) => p.pia > 0) ? (
+        {d.people.some((p) => p.chosenAnnual > 0.5) ? (
           <>
             <Table
-              head={["Claim at", ...d.people.filter((p) => p.pia > 0).map((p) => `${p.name} (per year)`)]}
-              align={["l", ...d.people.filter((p) => p.pia > 0).map(() => "r" as const)]}
+              head={["Claim at", ...d.people.filter((p) => p.chosenAnnual > 0.5).map((p) => `${p.name} (per year)`)]}
+              align={["l", ...d.people.filter((p) => p.chosenAnnual > 0.5).map(() => "r" as const)]}
               rows={d.people[0].byAge.map((_, i) =>
                 [
                   `Age ${d.people[0].byAge[i].age}`,
                   ...d.people
-                    .filter((p) => p.pia > 0)
+                    .filter((p) => p.chosenAnnual > 0.5)
                     .map((p) => {
                       const v = p.byAge[i];
                       const chosen = v.age === Math.round(p.claimAge);
@@ -926,11 +926,12 @@ export function ClientReport({
             <H3>Your plan</H3>
             <ul className="ml-4 list-disc space-y-1 text-[12px] leading-relaxed text-[#26363b]">
               {d.people
-                .filter((p) => p.pia > 0)
+                .filter((p) => p.chosenAnnual > 0.5)
                 .map((p) => (
                   <li key={p.who}>
                     <strong>{p.name}</strong> claims at {p.claimAge} — about {money(Math.round(p.chosenAnnual / 12))}/mo
                     {p.started ? " (already receiving)" : `, starting ${p.claimYear}`}.
+                    {p.spousal > 0.5 ? ` Of that, ${money(Math.round(p.spousal / 12))}/mo is a spousal benefit, paid once both of you have claimed.` : ""}
                     {p.breakeven62v70 ? ` Waiting until 70 instead of 62 pays off if ${p.name === "You" ? "you live" : "they live"} past about age ${Math.round(p.breakeven62v70)}.` : ""}
                   </li>
                 ))}
@@ -966,6 +967,7 @@ export function ClientReport({
               ["Ordinary income tax", money(tax.ordinaryTax)],
               ["Capital-gains & qualified-dividend tax", money(tax.capitalGainsTax)],
               ...(tax.niit > 0 ? [["Net investment income tax (3.8%)", money(tax.niit)]] : []),
+              ...((planConv.early?.penalty ?? 0) + (planConv.conversionFunding?.penalty ?? 0) > 0.5 ? [["10% penalty on money taken before 59½", money((planConv.early?.penalty ?? 0) + (planConv.conversionFunding?.penalty ?? 0))]] : []),
               ["Federal total", money(tax.federalTax)],
               [`${tax.state.stateName} tax`, money(tax.stateTax)],
             ]}
@@ -1256,8 +1258,8 @@ export function ClientReport({
             and taxable gains at 15%; Roth passes tax-free.
           </li>
           <li>
-            <strong>Not modeled:</strong>{" "}long-term-care costs, home equity, estate and gift tax, state taxes other than Illinois, and changes in tax law
-            after {year}. Holdings are valued at the latest prices available when this report was prepared.
+            <strong>Not modeled:</strong>{" "}long-term-care costs, home equity, estate and gift tax, state income taxes other than Illinois,
+            after-tax money inside an IRA, benefits on a former spouse&apos;s record, and changes in tax law after {year}. Holdings are valued at the latest prices available when this report was prepared.
           </li>
         </ul>
         <Note tone="warn">

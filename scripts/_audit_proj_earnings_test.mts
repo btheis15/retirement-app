@@ -50,12 +50,13 @@ check("years 0–2: payable $3,240", p.rows.slice(0, 3).every((r) => near(r.soci
 check("total withheld $53,280", near(p.rows.reduce((s, r) => s + r.ssWithheld, 0), 53_280), `${p.rows.reduce((s, r) => s + r.ssWithheld, 0)}`);
 check("year 3 (stopped working, still 65): full $21,000, no withholding", near(p.rows[3].socialSecurity, 21_000) && p.rows[3].ssWithheld === 0);
 check("year 4 (age 66): still the reduced $21,000 (ARF not yet)", near(p.rows[4].socialSecurity, 21_000));
-check("year 5 (age 67): ARF pays it back → $25,000/yr", near(p.rows[5].socialSecurity, 25_000, 2), `${p.rows[5].socialSecurity.toFixed(0)}`);
-check("…permanently", near(p.rows[10].socialSecurity, 25_000, 2), `${p.rows[10].socialSecurity.toFixed(0)}`);
+check("year 5 (age 67): ARF pays it back → $25,000/yr", near(p.rows[5].math.ssBy.self, 25_000, 2), `${p.rows[5].math.ssBy.self.toFixed(0)}`);
+check("…permanently", near(p.rows[10].math.ssBy.self, 25_000, 2), `${p.rows[10].math.ssBy.self.toFixed(0)}`);
+check("their spouse, claiming at 67, gets half the full $30,000", near(p.rows[5].math.ssBy.spouse, 15_000, 2) && p.rows[4].math.ssBy.spouse === 0, `${p.rows[5].math.ssBy.spouse}`);
 
 // ── Not working: identical claim, zero withholding, no ARF drift ─────────────
 const q = projectLifetime(hh({ pia: 30_000, claim: 62 }), assume);
-check("non-worker: never withheld, $21,000 for life", q.rows.every((r) => r.ssWithheld === 0) && near(q.rows[8].socialSecurity, 21_000));
+check("non-worker: never withheld, $21,000 for life", q.rows.every((r) => r.ssWithheld === 0) && near(q.rows[8].math.ssBy.self, 21_000));
 
 // ── Grace year: the mid-year retiree keeps the retired months' checks ────────
 const g = planYear(hh({ pia: 30_000, claim: 62, work: { annualWages: 120_000, lastWorkYear: CY, lastWorkMonth: 6 } }), {

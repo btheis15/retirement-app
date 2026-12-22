@@ -30,11 +30,14 @@
  *  - Exempt amounts are indexed by the plan's price level (statutorily they
  *    follow the national Average Wage Index, which usually outpaces CPI — so
  *    future-year withholding is slightly OVERstated).
- *  - Only the earner's OWN retirement benefit is tested. Spousal/dependent
- *    benefits (not modeled) would also be withheld in reality.
+ *  - A person's wages hold back their own check, then the spousal benefit paid
+ *    on their record too, in proportion.
  *
- * ⚠️ Educational estimates only. Ignores cost-of-living adjustments (COLA — the
- * projection layers its own) and the exact spousal/survivor benefit rules.
+ * SPOUSAL BENEFIT (spousalTopUp): once both have claimed, the lower earner is
+ * topped up to half of the other's full-retirement amount.
+ *
+ * ⚠️ Educational estimates only. Cost-of-living raises are layered on by the
+ * projection.
  */
 
 export const CLAIM_MIN = 62;
@@ -74,6 +77,106 @@ export function survivorBenefitFactor(birthYear: number, startAge: number): numb
   if (startAge >= fra) return 1;
   if (startAge <= SURVIVOR_MIN_AGE) return 0.715;
   return 0.715 + (0.285 * (startAge - SURVIVOR_MIN_AGE)) / (fra - SURVIVOR_MIN_AGE);
+}
+
+/** What a survivor's check is based on, given the person who died:
+ *  - `amount`: their check; or, if they had claimed early, their full-retirement
+ *    amount, limited by `cap` (the larger of their own check and 82.5% of the
+ *    full amount);
+ *  - if they hadn't claimed yet: the full amount, with any credits earned by
+ *    waiting past full retirement age. */
+export function survivorBase(
+  d: { socialSecurityAnnual: number; birthYear: number; ssClaimAge: number },
+  ageAtDeath: number,
+): { amount: number; cap: number } {
+  const pia = Math.max(0, d.socialSecurityAnnual);
+  const fra = fullRetirementAge(d.birthYear);
+  if (ageAtDeath < d.ssClaimAge) return { amount: pia * ssBenefitFactor(d.birthYear, Math.max(fra, Math.min(CLAIM_MAX, ageAtDeath))), cap: Infinity };
+  const check = pia * ssBenefitFactor(d.birthYear, d.ssClaimAge);
+  return d.ssClaimAge < fra ? { amount: pia, cap: Math.max(check, 0.825 * pia) } : { amount: check, cap: Infinity };
+}
+
+/** The spousal part of a benefit, as a share of its full amount, by the age it
+ *  starts: 25/36 of 1% less for each of the first 36 months before full
+ *  retirement age, 5/12 of 1% for each month before that. Waiting past full
+ *  retirement age never raises it. */
+export function spousalFactor(birthYear: number, startAge: number): number {
+  const early = Math.max(0, Math.round((fullRetirementAge(birthYear) - Math.max(CLAIM_MIN, startAge)) * 12));
+  return 1 - (Math.min(36, early) * 25) / 3600 - (Math.max(0, early - 36) * 5) / 1200;
+}
+
+type SsPerson = { birthYear: number; ssClaimAge: number; ssFiledAge?: number; socialSecurityAnnual: number; birthMonth?: number; ssFirstCheck?: { year: number; month: number } };
+export interface SpousalTopUp {
+  /** Who gets it, and whose record it's paid on. */
+  who: "self" | "spouse";
+  worker: "self" | "spouse";
+  /** Half the worker's full-retirement amount. */
+  half: number;
+  /** The recipient's own amount it's topping up (full amount, or their check if larger). */
+  own: number;
+  /** half − own, before any reduction for starting early. */
+  full: number;
+  factor: number;
+  /** A full year of it. */
+  annual: number;
+  startAge: number;
+  startYear: number;
+}
+
+/**
+ * The spousal benefit in a couple: the lower earner is paid the difference
+ * between half of the other's full-retirement amount and their own. It starts
+ * once BOTH have claimed (filing for one is filing for both), so it can begin
+ * later than the person's own check. At most one spouse can have one.
+ */
+export function spousalTopUp(h: { self: SsPerson; spouse: SsPerson }): SpousalTopUp | null {
+  if (!(h.spouse.birthYear > 1900)) return null;
+  for (const [who, worker] of [["self", "spouse"], ["spouse", "self"]] as const) {
+    const p = h[who];
+    const w = h[worker];
+    const half = Math.max(0, w.socialSecurityAnnual) / 2;
+    const own = Math.max(p.socialSecurityAnnual, adjustedAnnualBenefit(p.socialSecurityAnnual, p.birthYear, p.ssClaimAge), 0);
+    if (half - own <= 0.5) continue;
+    const workerYear = w.birthYear + (w.ssFiledAge ?? w.ssClaimAge);
+    const startAge = Math.max(p.ssClaimAge, workerYear - p.birthYear);
+    const factor = spousalFactor(p.birthYear, startAge);
+    return { who, worker, half, own, full: half - own, factor, annual: (half - own) * factor, startAge, startYear: Math.ceil(p.birthYear + startAge) };
+  }
+  return null;
+}
+
+/** Spousal checks that arrive in `year` (0–12): from when both have started. */
+export function spousalChecksInYear(h: { self: SsPerson; spouse: SsPerson }, t: SpousalTopUp, year: number): number {
+  const w = h[t.worker];
+  return Math.min(ssChecksInYear(h[t.who], year), ssChecksInYear({ ...w, ssClaimAge: w.ssFiledAge ?? w.ssClaimAge }, year));
+}
+
+/** One person's yearly check once everything has started: their own plus any
+ *  spousal top-up (this year's dollars, before any earnings test). */
+export function fullBenefit(h: { self: SsPerson; spouse: SsPerson }, who: "self" | "spouse"): { own: number; spousal: number; total: number; topUp: SpousalTopUp | null } {
+  const p = h[who];
+  const own = adjustedAnnualBenefit(p.socialSecurityAnnual, p.birthYear, p.ssClaimAge);
+  const t = spousalTopUp(h);
+  const topUp = t?.who === who ? t : null;
+  return { own, spousal: topUp?.annual ?? 0, total: own + (topUp?.annual ?? 0), topUp };
+}
+
+/** What one person will collect and from when, for the read-outs around the app.
+ *  Someone with no record of their own can still get a spousal benefit. */
+export function ssPlanFor(h: { self: SsPerson; spouse: SsPerson }, who: "self" | "spouse") {
+  const p = h[who];
+  const b = fullBenefit(h, who);
+  const startYear = b.own > 0.5 || !b.topUp ? p.birthYear + p.ssClaimAge : b.topUp.startYear;
+  return { ...b, any: b.total > 0.5, startYear, startAge: startYear - p.birthYear, spousalLater: b.topUp && b.topUp.startYear > startYear ? b.topUp.startYear : null };
+}
+
+/** Social Security actually arriving in `year` for one person, before any
+ *  earnings-test holdback, and how many monthly checks that is. */
+export function ssInYear(h: { self: SsPerson; spouse: SsPerson }, who: "self" | "spouse", year: number): { amount: number; checks: number } {
+  const b = fullBenefit(h, who);
+  const ownChecks = b.own > 0.5 ? ssChecksInYear(h[who], year) : 0;
+  const spChecks = b.topUp ? spousalChecksInYear(h, b.topUp, year) : 0;
+  return { amount: (b.own * ownChecks + b.spousal * spChecks) / 12, checks: Math.max(ownChecks, spChecks) };
 }
 
 /** Annual benefit at a claim age, given the PIA (full-retirement-age) benefit. */

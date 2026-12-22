@@ -30,7 +30,7 @@ import { PlannerSettings } from "@/lib/defaults";
 import { GOAL_META } from "@/lib/goals";
 import { rmdStartAge } from "@/lib/tax/constants";
 import { Quarter, ReviewSnapshot } from "@/lib/quarterly";
-import { adjustedAnnualBenefit } from "@/lib/socialSecurity";
+import { ssPlanFor } from "@/lib/socialSecurity";
 import { money, moneyCompact, oddsText } from "@/lib/format";
 
 /** Same deep-link shape as GuidedPlan's adjustHref (kept local so this module
@@ -353,9 +353,12 @@ export function buildTimeline(
     // The single-household default label is literally "You" — conjugate for it.
     const isYou = name === "You";
     const poss = isYou ? "Your" : `${name}'s`;
-    const ssYear = p.birthYear + p.ssClaimAge;
-    if (p.socialSecurityAnnual > 0 && ssYear > year) {
-      const yr = adjustedAnnualBenefit(p.socialSecurityAnnual, p.birthYear, p.ssClaimAge);
+    const ss = ssPlanFor(household, who);
+    const ssYear = ss.startYear;
+    if (ss.spousalLater && ss.spousalLater > year)
+      life.push({ y: ss.spousalLater, when: String(ss.spousalLater), title: `${poss} spousal benefit starts`, sub: `about ${money(Math.round(ss.spousal / 12))}/mo more, on the other spouse's record`, tone: "life" });
+    if (ss.any && ssYear > year) {
+      const yr = ss.spousalLater ? ss.own : ss.total;
       life.push({ y: ssYear, when: String(ssYear), title: `${name} ${isYou ? "start" : "starts"} Social Security`, sub: `about ${money(Math.round(yr / 12))}/mo — withdrawals shrink`, tone: "life" });
     }
     const medYear = p.birthYear + 65;
