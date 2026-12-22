@@ -2,6 +2,7 @@
 
 import { useState } from "react";
 import { Card, PageTitle, Disclaimer } from "@/components/ui";
+import { openGuide } from "@/components/WhatsNew";
 import { SOURCES, Source } from "@/lib/sources";
 import { GLOSSARY } from "@/lib/glossary";
 
@@ -455,6 +456,14 @@ export default function LearnPage() {
   return (
     <div>
       <PageTitle title="How the rules work" subtitle="Plain-English explanations behind every recommendation — with sources." />
+      <button type="button" onClick={openGuide} aria-haspopup="dialog" className="press mb-3 flex w-full items-center gap-3 rounded-2xl border border-primary/30 bg-primary/5 px-4 py-3 text-left">
+        <span aria-hidden className="text-xl leading-none">✨</span>
+        <span className="min-w-0 flex-1">
+          <span className="block font-semibold text-primary">Quick guide to the app</span>
+          <span className="block text-[13px] text-foreground/70">Where everything is, and what&apos;s new.</span>
+        </span>
+        <span aria-hidden className="text-primary">→</span>
+      </button>
 
       <div className="space-y-2 lg:grid lg:grid-cols-2 lg:items-start lg:gap-3 lg:space-y-0">
         {TOPICS.map((t, i) => {

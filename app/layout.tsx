@@ -6,6 +6,7 @@ import { MathProvider } from "@/components/MathPopup";
 import { PricesProvider } from "@/components/PricesProvider";
 import { SplashScreen } from "@/components/SplashScreen";
 import { TextSize } from "@/components/TextSize";
+import { WhatsNew } from "@/components/WhatsNew";
 import { PlanScope, PlanSwitcher } from "@/components/PlanSwitcher";
 
 // Runs before first paint so the saved text size never flashes. Keep in sync
@@ -64,6 +65,7 @@ export default function RootLayout({ children }: Readonly<{ children: React.Reac
             </div>
             <TabBar />
             <TextSize />
+            <WhatsNew />
             {/* Launch splash: server-rendered, so it's on screen from the first
                 paint while the app hydrates underneath. */}
             <SplashScreen />

@@ -5,6 +5,7 @@ import { usePathname } from "next/navigation";
 import { useStore } from "@/components/HouseholdProvider";
 import { PlanSwitcher } from "@/components/PlanSwitcher";
 import { TextSize } from "@/components/TextSize";
+import { openGuide } from "@/components/WhatsNew";
 
 // Single source of truth for routes + labels + icons.
 // Ordered as the journey reads: answer the questions → see what to do → dig in.
@@ -102,6 +103,10 @@ export function TabBar() {
           <span className="text-lg leading-none">📄</span>
           Report (PDF)
         </Link>
+        <button type="button" onClick={openGuide} aria-haspopup="dialog" className="press flex items-center gap-3 rounded-xl px-3 py-2 text-left text-[15px] text-foreground/65 hover:bg-foreground/5">
+          <span className="text-lg leading-none">✨</span>
+          What&apos;s new
+        </button>
         <div className="mt-auto">
           <TextSize sidebar />
         </div>

@@ -33,6 +33,7 @@ import { ProjectionResult, yearDetailOf } from "@/lib/projection";
 import type { YearPlan } from "@/lib/optimizer";
 import type { YearDetail } from "@/lib/yearDetail";
 import { useStore } from "@/components/HouseholdProvider";
+import { useModal } from "@/components/useModal";
 
 const LIFE: LifeTopic[] = ["rmdYears", "conversionYears", "lifetimeTax", "medicareYears", "estate"];
 const isYear = (t: Topic): t is YearTopic => (YEAR_TOPICS as string[]).includes(t);
@@ -187,31 +188,7 @@ function Dialog({ req, onClose }: { req: Request; onClose: () => void }) {
   const thisYear = scope?.detail?.year ?? scope?.projection?.rows[0]?.year ?? 0;
   const [year, setYear] = useState(("scope" in req && req.year) || thisYear);
 
-  useEffect(() => {
-    const before = document.body.style.overflow;
-    document.body.style.overflow = "hidden";
-    panel.current?.focus();
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") {
-        e.stopPropagation();
-        onClose();
-      }
-      if (e.key === "Tab" && panel.current) {
-        const all = [...panel.current.querySelectorAll<HTMLElement>("button, select, a[href], [tabindex='0']")].filter((x) => x.offsetParent);
-        if (!all.length) return;
-        const first = all[0];
-        const last = all[all.length - 1];
-        const at = document.activeElement;
-        if (e.shiftKey && (at === first || at === panel.current)) { e.preventDefault(); last.focus(); }
-        else if (!e.shiftKey && at === last) { e.preventDefault(); first.focus(); }
-      }
-    };
-    document.addEventListener("keydown", onKey, true);
-    return () => {
-      document.body.style.overflow = before;
-      document.removeEventListener("keydown", onKey, true);
-    };
-  }, [onClose]);
+  useModal(panel, onClose);
   useEffect(() => {
     body.current?.scrollTo({ top: 0 });
   }, [topic, view, year]);
