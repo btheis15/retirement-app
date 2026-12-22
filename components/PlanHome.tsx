@@ -20,6 +20,8 @@ import { ReactNode, useState } from "react";
 import Link from "next/link";
 import { Pill } from "@/components/ui";
 import { Term } from "@/components/Term";
+import { AccountAmounts, M, SeeMath } from "@/components/MathPopup";
+import { oddsBreakdown, YearTopic } from "@/lib/breakdown";
 import { ChecklistItem } from "@/lib/checklist";
 import { YearPace } from "@/lib/pace";
 import { MonteCarloResult } from "@/lib/monteCarlo";
@@ -63,14 +65,14 @@ export function PlanHero({
     pct == null
       ? { dot: "bg-white/50", text: "Checking how your plan holds up across hundreds of markets…" }
       : pct >= 0.85
-        ? { dot: "bg-[#7ee2a8]", text: `On track — your money lasts to ${endAge} in ${oddsText(pct, confidence?.runs)}` }
+        ? { dot: "bg-[#7ee2a8]", text: `On track — your money lasts to ${endAge} in` }
         : pct >= 0.7
-          ? { dot: "bg-[#f4c870]", text: `Solid, worth watching — lasts to ${endAge} in ${oddsText(pct, confidence?.runs)}` }
-          : { dot: "bg-[#f59d8a]", text: `Needs a look — lasts to ${endAge} in only ${oddsText(pct, confidence?.runs)}` };
-  const stats: { label: string; value: string }[] = [
-    { label: "Withdraw", value: totalDraw > 0.5 ? moneyCompact(totalDraw) : "$0" },
-    { label: "Set aside for tax", value: moneyCompact(yearTax) },
-    conversion > 0.5 ? { label: "Move to Roth", value: moneyCompact(conversion) } : { label: "Plan runs to", value: `age ${endAge}` },
+          ? { dot: "bg-[#f4c870]", text: `Solid, worth watching — lasts to ${endAge} in` }
+          : { dot: "bg-[#f59d8a]", text: `Needs a look — lasts to ${endAge} in only` };
+  const stats: { label: string; value: string; t?: YearTopic }[] = [
+    { label: "Withdraw", value: totalDraw > 0.5 ? moneyCompact(totalDraw) : "$0", t: "withdrawals" },
+    { label: "Set aside for tax", value: moneyCompact(yearTax), t: "tax" },
+    conversion > 0.5 ? { label: "Move to Roth", value: moneyCompact(conversion), t: "conversion" } : { label: "Plan runs to", value: `age ${endAge}` },
   ];
   return (
     <section
@@ -93,15 +95,15 @@ export function PlanHero({
         </div>
         <div className="mt-3 text-[14px] text-white/75">You can spend</div>
         <div className="tabular text-[40px] font-bold leading-none tracking-tight">
-          {money(Math.round(spending / 12))}
+          <M t="spending">{money(Math.round(spending / 12))}</M>
           <span className="ml-1 text-lg font-semibold text-white/70">/mo</span>
         </div>
-        <div className="mt-1 text-[13px] text-white/60">{money(spending)} this year, after tax</div>
+        <div className="mt-1 text-[13px] text-white/60"><M t="spending">{money(spending)}</M> this year, after tax</div>
 
         <div className="mt-4 grid grid-cols-3 divide-x divide-white/15 rounded-2xl bg-white/[0.08] py-2.5 ring-1 ring-white/10">
           {stats.map((s) => (
             <div key={s.label} className="px-2 text-center">
-              <div className="tabular text-[17px] font-bold">{s.value}</div>
+              <div className="tabular text-[17px] font-bold">{s.t ? <M t={s.t}>{s.value}</M> : s.value}</div>
               <div className="text-[11px] leading-tight text-white/60">{s.label}</div>
             </div>
           ))}
@@ -111,6 +113,12 @@ export function PlanHero({
           <span className={`mt-1.5 h-2 w-2 shrink-0 rounded-full ${verdict.dot}`} />
           <span>
             {verdict.text}
+            {pct != null && (
+              <>
+                {" "}
+                <M b={() => oddsBreakdown({ frac: pct, runs: confidence?.runs ?? 1000, endAge, spending })}>{oddsText(pct, confidence?.runs)}</M>
+              </>
+            )}
             {pct != null && pct < 0.85 && (
               <>
                 {" "}
@@ -138,6 +146,11 @@ const TODO_ICON: Record<ChecklistItem["kind"], string> = {
   convert: "🔁",
   tax: "🧾",
   irmaa: "🏥",
+};
+
+/** The pop-up behind each kind of item. */
+const MATH_OF: Partial<Record<ChecklistItem["kind"], YearTopic>> = {
+  rmd: "rmd", withdraw: "withdrawals", sell: "withdrawals", roth: "withdrawals", convert: "conversion", tax: "tax", irmaa: "medicare",
 };
 
 /** Which "Mark done" record a checklist item maps to (null = informational). */
@@ -274,6 +287,7 @@ function TodoItem({
               </Pill>
             </div>
           )}
+          {(item.accounts?.length ?? 0) > 0 && <AccountAmounts rows={item.accounts!} />}
           {item.detail && (!long || open) && (
             <p className="mt-1.5 text-[13px] leading-relaxed text-foreground/65">{item.detail}</p>
           )}
@@ -283,6 +297,7 @@ function TodoItem({
                 {open ? "Hide details" : "How to do it ›"}
               </button>
             )}
+            {MATH_OF[item.kind] && <SeeMath t={MATH_OF[item.kind]} who={item.who} />}
             {done ? (
               <span className="text-[12px] font-medium text-gain">
                 ✓ Done {new Date(done.at).toLocaleDateString(undefined, { month: "short", day: "numeric" })} — {money(done.amount)} recorded

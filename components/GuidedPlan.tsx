@@ -48,6 +48,8 @@ import { adjustedAnnualBenefit, fullRetirementAge, earningsTestWithholding, ssCh
 import { useMarketPulse } from "@/components/MarketCheck";
 import { rmdStartAge } from "@/lib/tax/constants";
 import { bucketOf, ACCOUNT_KIND_META, TaxBucket, Household, Account, AccountKind, PretaxOrder, pretaxOrderFor, pretaxOrderChosen, TaxableOrder, taxableOrderFor, taxableOrderChosen, taxableOrderPhrase, splitTaxableDraw, SurplusTo, SURPLUS_TO_UNCHOSEN, defaultRetirementYear, wageForYear, monthsWorkedInYear, otherIncomeForYear, spouseIsReal, WorkIncome, OtherIncomeStream } from "@/lib/accounts";
+import { AccountAmounts, M, MathBar, MathScope, SeeMath } from "@/components/MathPopup";
+import { compareBreakdown, oddsBreakdown, Topic } from "@/lib/breakdown";
 import { money, moneyCompact, percent, oddsText } from "@/lib/format";
 
 const GOALS: GoalId[] = ["maxCapital", "lowestTax", "lowestRate"];
@@ -402,7 +404,7 @@ function NotChosen({ assumed, onChoose, className = "mt-3" }: { assumed: ReactNo
 function BirthRow({ who, household, updateHousehold, year }: { who: "self" | "spouse"; household: Household; updateHousehold: (p: Partial<Household>) => void; year: number }) {
   const p = household[who];
   return (
-    <div className="flex items-center justify-between gap-3 rounded-2xl border border-border p-3">
+    <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-2 rounded-2xl border border-border p-3">
       <div className="min-w-0">
         <div className="text-[14px] font-semibold">{p.label || (who === "self" ? "You" : "Spouse")}</div>
         <div className="mt-0.5 text-[11px] text-foreground/65">Born {p.birthMonth ? `${MONTH_NAMES[p.birthMonth - 1]} ` : ""}{p.birthYear} · age {year - p.birthYear} this year</div>
@@ -1008,6 +1010,12 @@ export function GuidedPlan({ onSeeDetails }: { onSeeDetails: () => void }) {
       aggressive: mk({ convert: { untilAge: settings.convertUntilAge, mode: "fillBracket" }, bracketTarget: 0.32 }),
     };
   }, [dHousehold, dAssumptions, settings.convertUntilAge, settings.convertMode]);
+  const rollMath = () =>
+    compareBreakdown("Three ways to handle pre-tax money", [
+      { label: "No conversions", proj: compare.none },
+      { label: "Smoothing", proj: compare.smooth },
+      { label: "Aggressive", proj: compare.aggressive },
+    ], settings.heirTaxRate);
   // The same plan with each way of paying the conversion tax, whole lifetime —
   // the long-run implication of the choice on the tax-payment step.
   // Lifetime "family keeps" for each way of paying THIS year's tax. With "use
@@ -1115,13 +1123,16 @@ export function GuidedPlan({ onSeeDetails }: { onSeeDetails: () => void }) {
   // they're the yield your savings throw off (and are usually reinvested), so they
   // belong on the "from your savings" side, not as a separate paycheck.
   const divIntIncome = allDividends + interestIncome;
-  const guaranteed = ssNow + plan.fixed.pension;
+  const workNet = Math.max(0, plan.fixed.wages - plan.ficaTax);
+  const guaranteed = ssNow + plan.fixed.pension + workNet + plan.fixed.otherIncome;
   const spending = plan.spendingTarget;
   const conversion = plan.conversion;
   const totalTax = plan.tax.totalTax;
   // What your savings provide this year = the yield they paid out (no selling) + what
   // you actually sold/withdrew to fill the gap.
-  const fromSavings = divIntIncome + totalDraw;
+  // Reinvested dividends never reach the checking account, so they fund nothing.
+  const spentDivInt = settings.dividendMode === "spend" ? divIntIncome : 0;
+  const fromSavings = spentDivInt + totalDraw;
   const coveredByIncome = totalDraw < 0.5; // no selling/withdrawal needed this year
   const isIL = (household.state ?? "IL") === "IL";
 
@@ -1439,7 +1450,7 @@ export function GuidedPlan({ onSeeDetails }: { onSeeDetails: () => void }) {
           </p>
           <div className="mt-4 text-center">
             <div className="tabular text-4xl font-bold text-primary">
-              <AnimatedNumber value={total} format={(n) => money(n)} />
+              <M t="savings"><AnimatedNumber value={total} format={(n) => money(n)} /></M>
             </div>
             <div className="text-[12px] text-foreground/65">total across {household.accounts.length} accounts</div>
           </div>
@@ -1532,7 +1543,7 @@ export function GuidedPlan({ onSeeDetails }: { onSeeDetails: () => void }) {
                 <div className="min-w-0">
                   <div className="text-[14px] font-semibold">Year you plan to start retirement</div>
                   <div className="mt-0.5 text-[11px] text-foreground/65">
-                    {yearsAway <= 0 ? "This is now or in the past" : `${yearsAway} ${yearsAway === 1 ? "year" : "years"} from now`} ·
+                    {yearsAway <= 0 ? "This is now or in the past" : `${yearsAway} ${yearsAway === 1 ? "year" : "years"} from now`}{" "}·
                     you&apos;d be {selfAgeAtRet} that year
                   </div>
                 </div>
@@ -1793,13 +1804,17 @@ export function GuidedPlan({ onSeeDetails }: { onSeeDetails: () => void }) {
         chapter: "income",
         render: () => {
           const adv = rec.claimAdvice;
+          const getsSS = (["self", ...(hasSpouse ? ["spouse"] : [])] as ("self" | "spouse")[]).filter((x) => household[x].socialSecurityAnnual > 0);
+          const collecting = getsSS.length > 0 && getsSS.every((x) => year - household[x].birthYear >= household[x].ssClaimAge);
           return (
             <div>
               <h2 className="text-xl font-bold leading-snug">
-                {hasSS ? "When should you claim Social Security?" : "Your Social Security"}
+                {hasSS && !collecting ? "When should you claim Social Security?" : "Your Social Security"}
               </h2>
               <p className="mt-1 text-[13px] leading-relaxed text-foreground/65">
-                {hasSS ? (
+                {collecting ? (
+                  <>Already collecting, so there&apos;s nothing left to decide. Check that each benefit and claim age below is right: every year of the plan counts on it.</>
+                ) : hasSS ? (
                   <>
                     This is often the single highest-value lever. Claiming later means a bigger, inflation-protected
                     check for life — but you lean on savings more in the meantime.
@@ -2702,7 +2717,7 @@ export function GuidedPlan({ onSeeDetails }: { onSeeDetails: () => void }) {
           <div className="mt-3 grid grid-cols-2 gap-2">
             <div className="rounded-xl border border-border bg-card/60 p-2.5">
               <div className="text-[10px] uppercase tracking-wide text-foreground/65">Tax this year</div>
-              <div className="tabular text-lg font-bold text-foreground/85">{moneyCompact(liveImpact.totalTax)}</div>
+              <div className="tabular text-lg font-bold text-foreground/85">{localSpend === household.annualSpending ? <MathScope household={household} plan={planNoConv} note="Spending only, before any Roth conversion."><M t="tax">{moneyCompact(liveImpact.totalTax)}</M></MathScope> : moneyCompact(liveImpact.totalTax)}</div>
               <div className="text-[10px] leading-snug text-foreground/65">
                 federal + state · from your spending
                 {liveImpact.marginalRate > 0.12 ? ` · top bracket ${percent(liveImpact.marginalRate, 0)}` : ""}
@@ -2915,7 +2930,7 @@ export function GuidedPlan({ onSeeDetails }: { onSeeDetails: () => void }) {
                       Spans good and bad market sequences, not a single average path.
                     </p>
                     <Info q="How is this range figured?" sources={[SOURCES.monteCarlo, SOURCES.cma]}>
-                      We replay your whole plan across {(confidence?.runs ?? 300).toLocaleString()} different market histories
+                      We replay your whole plan across {(confidence?.runs ?? 300).toLocaleString()}{" "}different market histories
                       (a &ldquo;Monte Carlo&rdquo; simulation). In each one, every year we roll the dice on stocks, bonds, cash,
                       and inflation <em>together</em>{" "}— the way they actually move, so a 2022-style year where stocks and bonds
                       fall while inflation spikes can happen — and we allow more big crashes and booms than a plain bell curve
@@ -2969,7 +2984,7 @@ export function GuidedPlan({ onSeeDetails }: { onSeeDetails: () => void }) {
                 <p className="mt-1">
                   You&apos;re within <strong>{money(irmaaCliff.distance)}</strong> of the next IRMAA cliff (MAGI{" "}
                   {money(irmaaCliff.nextThreshold)}). Crossing it would add about <strong>{money(irmaaCliff.nextJump)}/yr</strong>{" "}
-                  in Medicare premiums for {irmaaCliff.enrollees > 1 ? "both of you" : "you"} — and it&apos;s a cliff: one
+                  in Medicare premiums for {irmaaCliff.enrollees > 1 ? "both of you" : "you"}{" "}— and it&apos;s a cliff: one
                   dollar over triggers the whole surcharge.
                 </p>
               )}
@@ -3150,16 +3165,16 @@ export function GuidedPlan({ onSeeDetails }: { onSeeDetails: () => void }) {
                           <li>
                             📅 First conversion in <strong>{fc.year}</strong> (age {fc.selfAge}), then about{" "}
                             <strong>{convRows.length} {convRows.length === 1 ? "year" : "years"}</strong> of conversions —
-                            roughly <strong>{moneyCompact(avgPerYear)}/yr</strong>, <strong>{moneyCompact(total)}</strong>{" "}
+                            roughly <strong><M b={rollMath}>{moneyCompact(avgPerYear)}/yr</M></strong>, <strong><M b={rollMath}>{moneyCompact(total)}</M></strong>{" "}
                             moved into tax-free Roth in all.
                           </li>
                           <li>
                             🪜 Each move is taxed around <strong>{percent(fc.marginalRate, 0)}</strong> — versus up to{" "}
                             <strong>{percent(peakRate, 0)}</strong> on the RMDs it heads off (which would otherwise force
-                            out as much as <strong>{moneyCompact(peakRmd)}</strong> in a single year).
+                            out as much as <strong><M b={rollMath}>{moneyCompact(peakRmd)}</M></strong> in a single year).
                           </li>
                           <li>
-                            💰 Net projected payoff: about <strong>{moneyCompact(gainReal)}</strong>{" "}more for your
+                            💰 Net projected payoff: about <strong><M b={rollMath}>{moneyCompact(gainReal)}</M></strong>{" "}more for your
                             family after every tax is paid (in today&apos;s dollars).
                           </li>
                         </ul>
@@ -3271,7 +3286,7 @@ export function GuidedPlan({ onSeeDetails }: { onSeeDetails: () => void }) {
                       From your spending
                       <div className="text-[10px] text-foreground/65">{money(household.annualSpending)}/yr take-home</div>
                     </span>
-                    <span className="tabular text-right text-foreground/80">{money(Math.round(planNoConv.tax.magi))}</span>
+                    <span className="tabular text-right text-foreground/80"><MathScope household={household} plan={planNoConv} note="Without the conversion."><M t="medicare">{money(Math.round(planNoConv.tax.magi))}</M></MathScope></span>
                     <span className="tabular text-right text-foreground/70">{irmaaCell(before)}</span>
                   </div>
                   <div className="grid grid-cols-[1fr_6.5rem_5.5rem] items-center gap-x-3 bg-gain/[0.05] px-3 py-2">
@@ -3285,7 +3300,7 @@ export function GuidedPlan({ onSeeDetails }: { onSeeDetails: () => void }) {
                   </div>
                   <div className="grid grid-cols-[1fr_6.5rem_5.5rem] items-center gap-x-3 border-t border-border/60 px-3 py-2 font-semibold">
                     <span>{on ? "= Your full plan" : "= If you do it"}</span>
-                    <span className="tabular text-right">{money(Math.round(planWithRoll.tax.magi))}</span>
+                    <span className="tabular text-right"><MathScope household={household} plan={planWithRoll}><M t="medicare">{money(Math.round(planWithRoll.tax.magi))}</M></MathScope></span>
                     <span className={`tabular text-right ${after?.inSurcharge ? "text-tax" : "text-gain"}`}>{irmaaCell(after)}</span>
                   </div>
                 </div>
@@ -3310,7 +3325,7 @@ export function GuidedPlan({ onSeeDetails }: { onSeeDetails: () => void }) {
                     <strong>{money(Math.round(planNoConv.tax.magi))}</strong>{" "}to{" "}
                     <strong>{money(Math.round(planWithRoll.tax.magi))}</strong> — high enough to reach Medicare&apos;s{" "}
                     <strong>{tierName(after?.curLabel ?? "")}</strong> surcharge band, about <strong>+{money(irmaaJump)}/yr</strong>{" "}
-                    {irmaaEnrollees > 1 ? "for both of you combined" : "for the one of you on Medicare then"} (billed two years
+                    {irmaaEnrollees > 1 ? "for both of you combined" : "for the one of you on Medicare then"}{" "}(billed two years
                     out). You&apos;re <strong>not</strong>{" "}in that tier today — without the conversion you&apos;d owe no surcharge
                     (the top row) — and you&apos;d pay it only in years you actually convert. The next step shows the full
                     bracket math.
@@ -3329,7 +3344,7 @@ export function GuidedPlan({ onSeeDetails }: { onSeeDetails: () => void }) {
                     <DesktopOnly>
                     <p className="mt-2 rounded-xl bg-gain/[0.06] px-3 py-2 text-[12px] leading-relaxed text-foreground/75">
                       💡 <strong>Why it&apos;s worth it.</strong> Leave this money in pre-tax and your biggest forced withdrawal
-                      (RMD) climbs to about <strong>{moneyCompact(peakBomb)}</strong>{" "}in a single year, taxed up at{" "}
+                      (RMD) climbs to about <strong><M b={rollMath}>{moneyCompact(peakBomb)}</M></strong>{" "}in a single year, taxed up at{" "}
                       <strong>{percent(bombRate, 0)}</strong>{" "}— a tax bomb you don&apos;t get to time.
                       {worthIt ? (
                         <> {convChoice === "rec" ? "Converting now heads" : "The plan's recommended conversions head"} that off: {convChoice === "rec" ? "it's" : "they're"} projected to leave your family about{" "}
@@ -3392,7 +3407,7 @@ export function GuidedPlan({ onSeeDetails }: { onSeeDetails: () => void }) {
                             updateSettings(setConversionYears(k === "skip" ? settings : on, { [year]: k === "skip" ? 0 : "plan" }));
                           }
                         }}
-                        className={`press rounded-xl border px-2 py-2 text-[13px] font-semibold ${
+                        className={`press min-w-0 rounded-xl border px-1 py-2 text-[13px] font-semibold tracking-tight ${
                           convChoice === k
                             ? k === "skip"
                               ? "border-primary bg-primary/10 text-primary"
@@ -3760,7 +3775,7 @@ export function GuidedPlan({ onSeeDetails }: { onSeeDetails: () => void }) {
                 {shortPieces.map(({ p, asked, got }) => (
                   <p key={p.id} className="text-tax">
                     {household.accounts.find((x) => x.id === p.id)?.label} only has {money(got)} available for its{" "}
-                    {money(asked)} share this year; the rest goes to your &ldquo;rest&rdquo; picks, or out of the converted money.
+                    {money(asked)}{" "}share this year; the rest goes to your &ldquo;rest&rdquo; picks, or out of the converted money.
                   </p>
                 ))}
               </div>
@@ -3842,8 +3857,8 @@ export function GuidedPlan({ onSeeDetails }: { onSeeDetails: () => void }) {
             <p className="mt-1 text-[13px] leading-relaxed text-foreground/65">
               {thisYear ? (
                 <>
-                  Converting <strong>{money(base.amount)}</strong> in {year} adds about{" "}
-                  <strong>{money(base.f?.incomeTax ?? 0)}</strong>{" "}to this year&apos;s income tax (plus capital-gains tax on
+                  Converting <strong><M t="conversion">{money(base.amount)}</M></strong> in {year} adds about{" "}
+                  <strong><M t="conversion">{money(base.f?.incomeTax ?? 0)}</M></strong>{" "}to this year&apos;s income tax (plus capital-gains tax on
                   any investments you sell to pay it). That tax must be paid from somewhere, and you choose where.{" "}
                   <strong>This choice is for {year} only.</strong>{" "}Next year you&apos;ll choose again, with this
                   year&apos;s choice shown. Each option shows exactly where the money comes from, how much ends up in
@@ -3985,7 +4000,7 @@ export function GuidedPlan({ onSeeDetails }: { onSeeDetails: () => void }) {
                                       Out of the converted money (sent to the IRS)
                                       {f.penalty > 0.5 && (
                                         <span className="block text-[10px] text-tax">
-                                          includes a {money(f.penalty)} early-withdrawal penalty (you&apos;re under 59½)
+                                          includes a {money(f.penalty)}{" "}early-withdrawal penalty (you&apos;re under 59½)
                                         </span>
                                       )}
                                     </span>
@@ -4133,6 +4148,7 @@ export function GuidedPlan({ onSeeDetails }: { onSeeDetails: () => void }) {
         const poss = (w: "self" | "spouse") => (nameOf(w) === "You" ? "your" : `${nameOf(w)}'s`);
         const Poss = (w: "self" | "spouse") => (nameOf(w) === "You" ? "Your" : `${nameOf(w)}'s`);
         const rmdYear = (w: "self" | "spouse") => household[w].birthYear + rmdStartAge(household[w].birthYear);
+        const since = (w: "self" | "spouse") => `${rmdYear(w) < year ? "since" : "from"} ${rmdYear(w)}`;
         const lastYear = Object.keys(po.byYear ?? {})
           .map(Number)
           .filter((y) => y < year)
@@ -4169,10 +4185,10 @@ export function GuidedPlan({ onSeeDetails }: { onSeeDetails: () => void }) {
         const tax = (o: PretaxOrder) => orderLife[o].lifetimeTaxReal;
         const what = (o: PretaxOrder): string => {
           if (o === "split") {
-            return `Each year's extra pre-tax money comes out of both of your accounts, in proportion to how much is in each. Both balances shrink together, so each person's required withdrawals (${poss("self")} from ${rmdYear("self")}, ${poss("spouse")} from ${rmdYear("spouse")}) come out somewhat smaller, but neither as small as when that person's accounts go first.`;
+            return `Each year's extra pre-tax money comes out of both of your accounts, in proportion to how much is in each. Both balances shrink together, so each person's required withdrawals (${poss("self")} ${since("self")}, ${poss("spouse")} ${since("spouse")}) come out somewhat smaller, but neither as small as when that person's accounts go first.`;
           }
           const b = o === "self" ? "spouse" : "self";
-          return `Extra pre-tax money comes out of ${poss(o)} accounts until they run out, then ${poss(b)}. ${Poss(o)} balance shrinks, so ${poss(o)} required withdrawals (from ${rmdYear(o)}) are smaller. ${Poss(b)} accounts are left alone to keep growing tax-deferred, so ${poss(b)} required withdrawals (from ${rmdYear(b)}) are larger.`;
+          return `Extra pre-tax money comes out of ${poss(o)} accounts until they run out, then ${poss(b)}. ${Poss(o)} balance shrinks, so ${poss(o)} required withdrawals (${since(o)}) are smaller. ${Poss(b)} accounts are left alone to keep growing tax-deferred, so ${poss(b)} required withdrawals (${since(b)}) are larger.`;
         };
         const diffTxt = (v: number, base: number, lowerIsBetter = false) => {
           const d = v - base;
@@ -4189,9 +4205,13 @@ export function GuidedPlan({ onSeeDetails }: { onSeeDetails: () => void }) {
           <div>
             <h2 className="text-xl font-bold leading-snug">Whose pre-tax accounts should the money come from first?</h2>
             <p className="mt-1 text-[13px] leading-relaxed text-foreground/65">
-              You both have pre-tax accounts (IRA / 401k): {poss("self")} {money(pretaxByOwner.self)} and {poss("spouse")}{" "}
-              {money(pretaxByOwner.spouse)}. Each person&apos;s required withdrawal (RMD) always comes from their own
-              accounts; that&apos;s the law. Anything more ({extra > 0.5 ? <>in {year}, <strong>{money(extra)}</strong> of extra withdrawals and conversion</> : "extra withdrawals and Roth conversions"}) can come from
+              You both have pre-tax accounts (IRA / 401k): {poss("self")} <M t="savings" who="self">{money(pretaxByOwner.self)}</M> and {poss("spouse")}{" "}
+              <M t="savings" who="spouse">{money(pretaxByOwner.spouse)}</M>. Each person&apos;s required withdrawal (RMD) always comes from their own
+              accounts; that&apos;s the law. Anything more ({extra > 0.5 ? <>in {year}, <strong><M b={() => ({
+                title: `${year}: more than the required withdrawals`,
+                value: extra,
+                parts: [{ lines: [{ label: "Extra withdrawals for spending", value: extra - plan.conversion }, { sign: "+" as const, label: "Roth conversion", value: plan.conversion }], result: { label: "Can come from either of you", value: extra } }],
+              })}>{money(extra)}</M></strong> of extra withdrawals and conversion</> : "extra withdrawals and Roth conversions"}) can come from
               either of you, and <strong>you decide whose</strong>. Each option below shows what it does. This choice is for{" "}
               <strong>{year} only</strong>; next year you&apos;ll choose again, with this year&apos;s choice shown.
             </p>
@@ -4211,10 +4231,9 @@ export function GuidedPlan({ onSeeDetails }: { onSeeDetails: () => void }) {
 
             {orders.every((o) => Math.abs(keeps(o) - keeps("split")) < 500 && Math.abs(tax(o) - tax("split")) < 500) && (
               <p className="mt-3 rounded-xl border border-border bg-foreground/[0.03] px-3 py-2 text-[12.5px] leading-relaxed text-foreground/75">
-                <strong>For your numbers, the totals come out the same whichever you choose.</strong>{" "}Each year your plan
-                already takes more out of pre-tax than the required withdrawals, so the order changes whose accounts the
-                money comes from (and each person&apos;s RMD), but not how much is taxed overall. It still decides which
-                accounts you draw down and what each of you has left.
+                <strong>For your numbers, the totals come out about the same whichever you choose.</strong>{" "}
+                The order changes whose accounts the money comes from (and each person&apos;s RMD), but hardly changes how
+                much is taxed overall. It still decides which accounts you draw down and what each of you has left.
               </p>
             )}
 
@@ -4278,7 +4297,7 @@ export function GuidedPlan({ onSeeDetails }: { onSeeDetails: () => void }) {
                           return (
                             <span key={w} className="contents">
                               <span className="text-foreground/70">
-                                {Poss(w)} first RMD{r ? ` (${r.year})` : ""}
+                                {Poss(w)} {r && r.year > rmdYear(w) ? `${r.year} RMD` : `first RMD${r ? ` (${r.year})` : ""}`}
                               </span>
                               <span className="text-right">{r ? money(r.amount) : "none in the forecast"}</span>
                             </span>
@@ -4301,6 +4320,9 @@ export function GuidedPlan({ onSeeDetails }: { onSeeDetails: () => void }) {
                   </button>
                 );
               })}
+              <SeeMath b={() => compareBreakdown("Whose accounts go first", orders.map((o) => ({ label: o === "split" ? "Both" : `${Poss(o)} first`, proj: orderLife[o] })), settings.heirTaxRate)}>
+                See the math behind all three, year by year
+              </SeeMath>
             </div>
 
             <div className="mt-3 rounded-2xl border border-border p-3">
@@ -4424,7 +4446,7 @@ export function GuidedPlan({ onSeeDetails }: { onSeeDetails: () => void }) {
                 <h3 className="text-[15px] font-semibold">When you take money from taxable savings, cash or brokerage first?</h3>
                 <p className="mt-1 text-[12.5px] leading-relaxed text-foreground/65">
                   You have {money(taxableTotals.cash)} in cash/savings and {money(taxableTotals.brokerage)} in brokerage
-                  ({Math.round(gainFrac * 100)}% of it is gain). {tDraw > 0.5 ? <>In {year} the plan takes <strong>{money(tDraw)}</strong> from taxable savings.</> : <>The plan takes nothing from taxable savings in {year}, so this matters for later years.</>}{" "}
+                  ({Math.round(gainFrac * 100)}% of it is gain). {tDraw > 0.5 ? <>In {year} the plan takes <strong><M t="withdrawals">{money(tDraw)}</M></strong> from taxable savings.</> : <>The plan takes nothing from taxable savings in {year}, so this matters for later years.</>}{" "}
                   This choice is for <strong>{year}</strong>; the forecast assumes the same in later years, and you can change it any year.
                 </p>
                 {tOrders.every((o) => Math.abs(savingsLife[o].endingEstateAfterTaxReal - savingsLife.cash.endingEstateAfterTaxReal) < 500 && Math.abs(savingsLife[o].lifetimeTaxReal - savingsLife.cash.lifetimeTaxReal) < 500) && (
@@ -4473,6 +4495,9 @@ export function GuidedPlan({ onSeeDetails }: { onSeeDetails: () => void }) {
                     );
                   })}
                 </div>
+                <SeeMath className="mt-2" b={() => compareBreakdown("Which savings go first", tOrders.map((o) => ({ label: tLabel(o), proj: savingsLife[o] })), settings.heirTaxRate)}>
+                  See the math behind these, year by year
+                </SeeMath>
                 {!tChosen && (
                   <NotChosen className="mt-2" assumed={taxableOrderPhrase(tCur)} onChoose={() => pickT(tCur)} />
                 )}
@@ -4526,6 +4551,9 @@ export function GuidedPlan({ onSeeDetails }: { onSeeDetails: () => void }) {
                     );
                   })}
                 </div>
+                <SeeMath className="mt-2" b={() => compareBreakdown("Where leftover RMD money goes", (["brokerage", "cash"] as const).map((t) => ({ label: sLabel(t), proj: leftoverLife[t] })), settings.heirTaxRate)}>
+                  See the math behind these, year by year
+                </SeeMath>
                 {!sChosen && (
                   <NotChosen className="mt-2" assumed={sLabel(sCur).toLowerCase()} onChoose={() => updateHousehold({ surplusTo: sCur })} />
                 )}
@@ -4583,7 +4611,7 @@ export function GuidedPlan({ onSeeDetails }: { onSeeDetails: () => void }) {
           <div>
             <h2 className="text-xl font-bold leading-snug">How do you want to pay {year}&apos;s tax?</h2>
             <p className="mt-1 text-[13px] leading-relaxed text-foreground/65">
-              About <strong>{money(taxItem.amount ?? 0)}</strong> of tax is still to be paid for {year}. The amount is the
+              About <strong><M t="tax">{money(taxItem.amount ?? 0)}</M></strong> of tax is still to be paid for {year}. The amount is the
               same either way; this is only how and when it reaches the IRS. This choice is for <strong>{year}</strong>.
             </p>
             <div className="mt-3 space-y-2.5">
@@ -4647,6 +4675,8 @@ export function GuidedPlan({ onSeeDetails }: { onSeeDetails: () => void }) {
       const gItems = [
         { label: "Social Security", value: ssNow },
         { label: "Pension", value: plan.fixed.pension },
+        { label: "Pay from work, after payroll tax", value: workNet },
+        { label: "Rental, annuity and other income", value: plan.fixed.otherIncome },
       ].filter((g) => g.value > 0.5);
       // Withdrawal-rate read: is the savings draw a sustainable pace?
       const wrPct = (withdrawalRate * 100).toFixed(1);
@@ -4654,7 +4684,7 @@ export function GuidedPlan({ onSeeDetails }: { onSeeDetails: () => void }) {
 
       // Where that savings draw comes from: required first, then the order that keeps
       // the most after lifetime tax. (Same money as "From savings" above — this is its breakdown.)
-      const items: { label: string; amount: number; why: string }[] = [];
+      const items: { label: string; amount: number; why: string; rmd?: boolean }[] = [];
       if (rmd > 0.5) {
         // A couple's RMDs are per person, from each person's OWN accounts — say so.
         const owed = plan.rmdDetails.filter((d) => d.amount > 0.5);
@@ -4667,6 +4697,7 @@ export function GuidedPlan({ onSeeDetails }: { onSeeDetails: () => void }) {
         items.push({
           label: "Take your required withdrawal (RMD)",
           amount: rmd,
+          rmd: true,
           why: `The IRS forces this out of pre-tax accounts first; it's taxed as ordinary income.${split}`,
         });
       }
@@ -4681,6 +4712,23 @@ export function GuidedPlan({ onSeeDetails }: { onSeeDetails: () => void }) {
         { key: "proportional", name: "A little from everything", v: keep(orderCompare.proportional) },
       ];
       const ranked = [...orders].sort((a, b) => b.v - a.v);
+      const drawMath = () => {
+        const all = orders.map((o) => ({ label: o.name, proj: orderCompare[o.key as keyof typeof orderCompare] }));
+        const b = compareBreakdown("Three withdrawal orders", all, settings.heirTaxRate);
+        b.parts.unshift({
+          title: "Counted conservatively",
+          table: {
+            head: ["", ...all.map((x) => x.label)],
+            rows: [
+              ["Left after tax", ...all.map((x) => x.proj.endingEstateAfterTax)],
+              ["Less 15% tax if heirs sold the brokerage's gain", ...all.map((x) => -Math.min(x.proj.endingEstateAfterTax, x.proj.endingBuckets.taxableGain * 0.15))],
+            ],
+            total: ["Counted conservatively", ...orders.map((o) => o.v)],
+          },
+          note: `${ranked[0].name} keeps ${money(ranked[0].v - ranked[1].v)} more than ${ranked[1].name.toLowerCase()}, and ${money(ranked[0].v - ranked[2].v)} more than ${ranked[2].name.toLowerCase()}.`,
+        });
+        return b;
+      };
       const chosen = orders.find((o) => o.key === settings.strategy) ?? ranked[0];
       const runnerUp = ranked.find((o) => o.key !== chosen.key) ?? ranked[1];
       const edge = chosen.v - (runnerUp?.v ?? chosen.v);
@@ -4689,31 +4737,31 @@ export function GuidedPlan({ onSeeDetails }: { onSeeDetails: () => void }) {
         <div>
           <h2 className="text-xl font-bold leading-snug">{heading}</h2>
           <p className="mt-1 text-[13px] text-foreground/65">
-            Two sources fund your spending: <strong>guaranteed income</strong>{" "}(Social Security &amp; pension — arrives no
-            matter what) and <strong>your savings</strong>. Here&apos;s the split for {year}, and exactly which accounts the
+            Two sources fund your spending: <strong>income that arrives on its own</strong>{" "}(Social Security, pension
+            and the like) and <strong>your savings</strong>. Here&apos;s the split for {year}, and exactly which accounts the
             savings draw comes from.
           </p>
           <div className="mt-4">
             <StackedBar
               segments={[
-                { value: guaranteed, className: "bg-ss", label: "Guaranteed income" },
+                { value: guaranteed, className: "bg-ss", label: "Income" },
                 { value: fromSavings, className: "bg-taxable", label: "From your savings" },
               ].filter((s) => s.value > 0.5)}
             />
             <div className="mt-1 flex justify-between text-[11px] text-foreground/65">
-              <span>{pct}% guaranteed income</span>
+              <span>{pct}% income</span>
               <span>{100 - pct}% from your savings</span>
             </div>
             <div className="mt-3 space-y-1 text-[13px]">
-              <Row label="Guaranteed income — Social Security &amp; pension" value={money(guaranteed)} tone="ss" bold />
+              <Row label="Income that arrives on its own" value={<M t="spending">{money(guaranteed)}</M>} tone="ss" bold />
               {guaranteed > 0.5 ? (
-                gItems.map((g) => <Row key={g.label} label={`…${g.label}`} value={money(g.value)} sub />)
+                gItems.map((g) => <Row key={g.label} label={`…${g.label}`} value={<M t={g.label === "Social Security" ? "ss" : "spending"}>{money(g.value)}</M>} sub />)
               ) : (
                 <Row label="…not yet — Social Security hasn't started" value="$0" sub />
               )}
               <div className="my-1 border-t border-border/60" />
-              <Row label="From your savings" value={money(fromSavings)} tone="taxable" bold />
-              {divIntIncome > 0.5 && (
+              <Row label="From your savings" value={<M t="spending">{money(fromSavings)}</M>} tone="taxable" bold />
+              {spentDivInt > 0.5 && (
                 <>
                   <Row label="…Dividends &amp; interest your accounts paid out (no selling)" value={money(divIntIncome)} sub />
                   <div className="pl-2">
@@ -4727,12 +4775,15 @@ export function GuidedPlan({ onSeeDetails }: { onSeeDetails: () => void }) {
                   </div>
                 </>
               )}
-              <Row label={divIntIncome > 0.5 ? "…Sold or withdrawn from your accounts" : "…Sold or withdrawn from your accounts"} value={money(totalDraw)} sub />
+              <Row label="…Sold or withdrawn from your accounts" value={<M t="withdrawals">{money(totalDraw)}</M>} sub />
+              <div className="my-1 border-t border-border/60" />
+              <Row label="Less income tax on it" value={<>− <M t="tax">{money(plan.tax.totalTax - plan.conversionTax)}</M></>} />
+              <Row label="Yours to spend" value={<M t="spending">{money(Math.min(plan.netCash, spending))}</M>} bold />
+              {plan.netCash - spending > 0.5 && <Row label="Left over, saved for you" value={<M t="spending">{money(plan.netCash - spending)}</M>} />}
             </div>
             <p className="mt-1 text-[10px] leading-snug text-foreground/65">
               &ldquo;Your savings&rdquo; means everything you&apos;ve saved — pre-tax (IRA/401k), taxable (cash &amp;
-              brokerage), and Roth combined. Dividends &amp; interest are the yield those accounts pay out (often reinvested);
-              the steps below show which accounts this year&apos;s <em>sold/withdrawn</em> draw comes from.
+              brokerage), and Roth combined. {divIntIncome > 0.5 && spentDivInt < 0.5 && <>Your {money(divIntIncome)} of dividends &amp; interest stays invested, so it isn&apos;t counted here. </>}The steps below show which accounts this year&apos;s <em>sold/withdrawn</em> draw comes from.
             </p>
           </div>
 
@@ -4746,8 +4797,8 @@ export function GuidedPlan({ onSeeDetails }: { onSeeDetails: () => void }) {
             <>
               {portfolioTotal > 0 && (
                 <p className={`mt-3 rounded-xl px-3 py-2 text-[13px] leading-relaxed bg-${wrTone}/[0.07] text-foreground/80`}>
-                  💡 The <strong>{money(totalDraw)}</strong> you pull is about{" "}
-                  <strong className={`text-${wrTone}`}>{wrPct}%</strong> of your <strong>{money(portfolioTotal)}</strong> in savings.{" "}
+                  💡 The <strong><M t="withdrawals">{money(totalDraw)}</M></strong> you pull is about{" "}
+                  <strong className={`text-${wrTone}`}>{wrPct}%</strong> of your <strong><M t="savings">{money(portfolioTotal)}</M></strong> in savings.{" "}
                   {withdrawalRate <= 0.045
                     ? "That's at or below the ~4–4.5% pace planners treat as sustainable for a long retirement — a comfortable draw."
                     : withdrawalRate <= 0.06
@@ -4757,8 +4808,8 @@ export function GuidedPlan({ onSeeDetails }: { onSeeDetails: () => void }) {
               )}
               {pendingSS > 0.5 && Number.isFinite(nextClaimAge) && (
                 <p className="mt-2 rounded-xl bg-primary/5 px-3 py-2 text-[13px] leading-relaxed text-foreground/75">
-                  📅 This is the heavy-lifting phase: <strong>Social Security hasn&apos;t started yet</strong>. Once you claim
-                  at {nextClaimAge}, about <strong>{money(pendingSS)}/yr</strong>{" "}more becomes guaranteed income — so
+                  📅 This is the heavy-lifting phase: <strong>{guaranteed > 0.5 && ssNow > 0.5 ? "not all of your Social Security has started" : <>Social Security hasn&apos;t started yet</>}</strong>. Once it does
+                  ({[ssSelfClaimed || futureSelfSS < 0.5 ? null : `${spouseHere ? `${household.self.label || "you"} at` : "at"} ${household.self.ssClaimAge}`, ssSpouseClaimed || futureSpouseSS < 0.5 ? null : `${household.spouse.label || "your spouse"} at ${household.spouse.ssClaimAge}`].filter(Boolean).join(", ")}), about <strong>{money(pendingSS)}/yr</strong>{" "}more becomes guaranteed income — so
                   you&apos;ll pull noticeably less from your accounts, and these early years are the most you&apos;ll lean on them.
                 </p>
               )}
@@ -4770,8 +4821,7 @@ export function GuidedPlan({ onSeeDetails }: { onSeeDetails: () => void }) {
             <div className="mt-5 border-t border-border pt-4">
               <h3 className="text-base font-bold leading-snug">Where that {money(totalDraw)} comes from — in this order</h3>
               <p className="mt-1 text-[13px] text-foreground/65">
-                Take what&apos;s required first, then the source your numbers show keeps the most money after every tax —
-                saving tax-free Roth for last.
+                What&apos;s required comes first, then your plan&apos;s withdrawal order, with tax-free Roth saved for last.
               </p>
               <ol className="mt-4 space-y-2">
                 {items.map((it, i) => (
@@ -4780,7 +4830,7 @@ export function GuidedPlan({ onSeeDetails }: { onSeeDetails: () => void }) {
                     <div className="min-w-0 flex-1">
                       <div className="flex items-baseline justify-between gap-2">
                         <span className="font-semibold">{it.label}</span>
-                        <span className="tabular shrink-0 font-bold">{money(it.amount)}</span>
+                        <span className="tabular shrink-0 font-bold"><M t={it.rmd ? "rmd" : "withdrawals"}>{money(it.amount)}</M></span>
                       </div>
                       <p className="mt-0.5 text-[12px] leading-snug text-foreground/65">{it.why}</p>
                     </div>
@@ -4798,7 +4848,7 @@ export function GuidedPlan({ onSeeDetails }: { onSeeDetails: () => void }) {
               {/* The rollover is SEPARATE money movement, not spending — connect the two. */}
               {conversion > 0.5 && (
                 <p className="mt-2 rounded-xl bg-roth/[0.08] px-3 py-2 text-[12px] leading-relaxed text-foreground/75">
-                  🔄 Separately, you&apos;ll move about <strong>{money(conversion)}</strong>{" "}from pre-tax into your Roth
+                  🔄 Separately, you&apos;ll move about <strong><M t="conversion">{money(conversion)}</M></strong>{" "}from pre-tax into your Roth
                   (the conversion you confirmed). That&apos;s <em>not</em> spending, and it isn&apos;t in the list above.{" "}
                   {fundingSummary(conversion, plan.conversionFunding, taxSourceChosenFor(settings, year))}{" "}
                   <button onClick={() => goKey("convtax")} className="press font-semibold text-primary underline-offset-2 hover:underline">
@@ -4825,7 +4875,7 @@ export function GuidedPlan({ onSeeDetails }: { onSeeDetails: () => void }) {
                             {o.name}
                           </span>
                           <span className={`tabular ${o.key === chosen.key ? "font-bold text-gain" : "text-foreground/65"}`}>
-                            {moneyCompact(o.v)} left
+                            <M b={drawMath}>{moneyCompact(o.v)}</M> left
                           </span>
                         </div>
                       ))}
@@ -4863,7 +4913,7 @@ export function GuidedPlan({ onSeeDetails }: { onSeeDetails: () => void }) {
                   <p className="text-[12px] leading-relaxed text-foreground/70">
                     On a side-by-side of the three orders (counted conservatively, without relying on the step-up),{" "}
                     <strong>{ranked[0].name.toLowerCase()}</strong> keeps about{" "}
-                    <strong>{moneyCompact(ranked[0].v - chosen.v)}</strong> more than{" "}
+                    <strong><M b={drawMath}>{moneyCompact(ranked[0].v - chosen.v)}</M></strong> more than{" "}
                     <strong>{chosen.name.toLowerCase()}</strong>, which your plan uses.{" "}
                     {!onRec ? (
                       <>That&apos;s because this isn&apos;t the plan recommended for your goal ({isDecided(settings, "plan") || settings.planCustomized ? "you chose it" : "you haven't chosen a plan yet"}); the goal step shows the recommendation.</>
@@ -4964,11 +5014,11 @@ export function GuidedPlan({ onSeeDetails }: { onSeeDetails: () => void }) {
                 <div className="mt-2 grid grid-cols-2 gap-2 text-[12px]">
                   <div className="rounded-xl border border-border bg-background/60 p-2 text-center">
                     <div className="text-[10px] uppercase tracking-wide text-foreground/65">Federal</div>
-                    <div className="tabular text-sm font-bold text-tax">{moneyCompact(shown.federalTax)}</div>
+                    <div className="tabular text-sm font-bold text-tax"><M t="tax">{moneyCompact(shown.federalTax)}</M></div>
                   </div>
                   <div className="rounded-xl border border-border bg-background/60 p-2 text-center">
                     <div className="text-[10px] uppercase tracking-wide text-foreground/65">{isIL ? "Illinois" : "State"} (4.95%)</div>
-                    <div className="tabular text-sm font-bold text-tax">{moneyCompact(shown.stateTax)}</div>
+                    <div className="tabular text-sm font-bold text-tax"><M t="tax">{moneyCompact(shown.stateTax)}</M></div>
                   </div>
                 </div>
                 <DesktopOnly>{fedZero ? (
@@ -5153,10 +5203,10 @@ export function GuidedPlan({ onSeeDetails }: { onSeeDetails: () => void }) {
                     <span className="block text-[10px] leading-tight text-foreground/65">{r.hint}</span>
                   </span>
                   <span className={`tabular text-right font-semibold ${r.p.endingEstateAfterTax >= mostKept - 1 ? "text-gain" : "text-foreground/70"}`}>
-                    {moneyCompact(r.p.endingEstateAfterTax)}
+                    <M b={rollMath}>{moneyCompact(r.p.endingEstateAfterTax)}</M>
                   </span>
                   <span className={`tabular text-right font-semibold ${r.p.peakRmd >= biggestRmd - 1 ? "text-tax/80" : "text-foreground/70"}`}>
-                    {moneyCompact(r.p.peakRmd)}
+                    <M b={rollMath}>{moneyCompact(r.p.peakRmd)}</M>
                   </span>
                 </div>
               ))}
@@ -5290,7 +5340,7 @@ export function GuidedPlan({ onSeeDetails }: { onSeeDetails: () => void }) {
                 <AnimatedNumber value={pct * 100} format={(n) => `${Math.round(n)}%`} />
               </div>
               <p className="mx-auto mt-1 max-w-sm text-[13px] leading-relaxed text-foreground/65">
-                In <strong>{oddsText(pct, confidence?.runs)}</strong> — crashes and slumps
+                In <strong><M b={() => oddsBreakdown({ frac: pct, runs: confidence?.runs ?? 0, endAge: settings.endAge, spending: household.annualSpending })}>{oddsText(pct, confidence?.runs)}</M></strong> — crashes and slumps
                 included — your money lasts to age {settings.endAge}.
                 {pct < 0.7 ? " A little less spending or a later Social Security claim can move this a lot." : ""}
               </p>
@@ -5318,6 +5368,7 @@ export function GuidedPlan({ onSeeDetails }: { onSeeDetails: () => void }) {
                     <span className="min-w-0 flex-1 font-medium text-foreground/85">
                       {m.title}
                       {m.deadline === "Dec 31" && <span className="ml-1.5 whitespace-nowrap text-[11px] font-semibold text-tax">by Dec 31</span>}
+                      {(m.accounts?.length ?? 0) > 0 && <AccountAmounts rows={m.accounts!} className="font-normal" />}
                     </span>
                   </li>
                 ))}
@@ -5398,6 +5449,33 @@ export function GuidedPlan({ onSeeDetails }: { onSeeDetails: () => void }) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
+  // Every step ends with the math behind what it shows.
+  const stepMath = (key: string): Topic[] => {
+    const rmds: Topic[] = hasPretax ? ["rmdYears"] : [];
+    const rolls: Topic[] = proj.totalConverted > 0.5 ? ["conversionYears"] : [];
+    const roll: Topic[] = plan.conversion > 0.5 ? ["conversion"] : [];
+    const owed: Topic[] = rmd > 0.5 ? ["rmd"] : [];
+    const map: Record<string, Topic[]> = {
+      accounts: ["savings", ...rmds],
+      aboutyou: ["ss", ...rmds],
+      longevity: ["estate", ...rmds],
+      work: ["spending", "tax"],
+      ssclaim: ["ss", "spending"],
+      otherincome: ["spending", "tax"],
+      dividends: ["tax", "accounts"],
+      goal: ["estate", "lifetimeTax", ...rolls],
+      markets: ["accounts", "estate"],
+      spend: ["spending", "withdrawals", "tax", "medicare", "estate"],
+      rollconfirm: [...roll, ...rolls, ...rmds, "medicareYears", "lifetimeTax"],
+      convtax: [...roll, "tax", ...rolls],
+      pretaxorder: ["withdrawals", ...owed, ...roll, ...rmds, ...rolls],
+      savingsorder: ["withdrawals", "accounts", "lifetimeTax"],
+      taxpay: ["tax"],
+      fund: ["spending", "withdrawals", ...owed, ...roll, "tax", "accounts"],
+      done: ["withdrawals", ...owed, ...roll, "tax", ...rmds, ...rolls, "estate"],
+    };
+    return map[key] ?? [];
+  };
   return (
     <Card className="overflow-hidden">
       <div className="lg:flex lg:items-start lg:gap-5">
@@ -5477,7 +5555,12 @@ export function GuidedPlan({ onSeeDetails }: { onSeeDetails: () => void }) {
 
           {/* animated step body — re-keyed so the directional slide replays each step */}
           <div key={current.key} className={`mt-1 min-h-[360px] ${dir === "back" ? "step-back" : "step-fwd"}`}>
-            {current.render()}
+            <MathScope household={household} projection={proj} plan={plan}>
+              {current.render()}
+              {stepMath(current.key).length > 0 && (
+                <MathBar topics={stepMath(current.key)} label="See the full math, by person and account:" className="mt-4 border-t border-border/60 pt-3" />
+              )}
+            </MathScope>
           </div>
 
           {/* nav */}
@@ -5485,7 +5568,7 @@ export function GuidedPlan({ onSeeDetails }: { onSeeDetails: () => void }) {
             <button
               onClick={() => go(safeStep - 1)}
               disabled={safeStep === 0}
-              className="press rounded-xl px-4 py-2 text-sm font-medium text-foreground/65 disabled:opacity-30"
+              className="press shrink-0 whitespace-nowrap rounded-xl px-2 py-2 text-sm font-medium text-foreground/65 disabled:opacity-30 lg:px-4"
             >
               ← Back
             </button>
@@ -5502,7 +5585,7 @@ export function GuidedPlan({ onSeeDetails }: { onSeeDetails: () => void }) {
               // The finale carries its own big "See exactly what to do" button.
               <span className="w-[88px]" aria-hidden />
             ) : (
-              <button onClick={() => go(safeStep + 1)} className="press rounded-xl bg-primary px-5 py-2 text-sm font-semibold text-white">
+              <button onClick={() => go(safeStep + 1)} className="press shrink-0 whitespace-nowrap rounded-xl bg-primary px-5 py-2 text-sm font-semibold text-white">
                 Next →
               </button>
             )}

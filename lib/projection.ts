@@ -14,6 +14,7 @@ import { Account, Household, bucketOf, splitTaxableDraw, taxableOrderFor, Taxabl
 import { planYear, StrategyId, BracketTarget, YearPlan, ConversionTaxSource, ConversionTaxPick, ConversionFunding, ConversionParam, RmdDetail, pretaxTakes } from "./optimizer";
 import { adjustedAnnualBenefit, fullRetirementAge, earningsTestEndYear, arfAdjustedClaimAge, ssBenefitFactor, survivorBenefitFactor, SURVIVOR_MIN_AGE } from "./socialSecurity";
 import { dividendBreakdown, bucketGrowthFactor } from "./dividends";
+import { recordAccounts, YearDetail } from "./yearDetail";
 
 export interface ProjectionAssumptions {
   strategy: StrategyId;
@@ -195,6 +196,9 @@ export interface ProjectionRow {
   endTotal: number;
   shortfall: boolean;
   math: YearMath;
+  /** Account by account, for the "see the math" pop-ups. Left out of the
+   *  thousands of simulated-market runs, which only need the totals. */
+  detail?: YearDetail;
 }
 
 export interface ProjectionResult {
@@ -700,7 +704,10 @@ export function projectLifetime(household: Household, assumptions: ProjectionRes
         ? assumptions.conversionTaxByYear[String(year)].accounts
         : assumptions.conversionTaxAccounts,
     });
+    const priorMagi = magiByYear.get(year - 2) ?? null;
     magiByYear.set(year, plan.tax.magi);
+    const record = returnFor ? null : recordAccounts(h);
+    const people = { self: h.self, spouse: h.spouse };
     for (const e of plan.earningsTest) monthsWithheld[e.who] += e.monthsWithheldEquivalent;
 
     // Apply withdrawals. pretax draw includes the RMD.
@@ -713,12 +720,14 @@ export function projectLifetime(household: Household, assumptions: ProjectionRes
     drawFromBucket(h.accounts, "taxable", plan.withdrawals.taxable, tOrder);
     if (useDivModel && brokBeforeDraw > 0) shareFraction *= brokBalNow() / brokBeforeDraw;
     drawFromBucket(h.accounts, "roth", plan.withdrawals.roth);
+    record?.mark("withdrawn");
 
     // Roll pre-tax → Roth, paying its tax the way the user chose. Shrinks future RMDs.
     let conversionBy = { self: 0, spouse: 0 };
     if (plan.conversion > 0) {
       conversionBy = applyConversion(h, plan);
       totalConverted += plan.conversion;
+      record?.mark("converted");
     }
 
     // The Medicare IRMAA premium is a real out-of-pocket cash cost this year — it
@@ -756,6 +765,7 @@ export function projectLifetime(household: Household, assumptions: ProjectionRes
     if (plan.rmd > 0) peakRmdMarginal = Math.max(peakRmdMarginal, plan.tax.marginalOrdinaryRate);
     peakMarginalRate = Math.max(peakMarginalRate, plan.tax.marginalOrdinaryRate);
 
+    record?.mark("saved");
     const beforeGrowth = totalNow();
     growAll(h.accounts, returnFor ? returnFor(year - startYear) : returnRate);
     // In "spend" mode the brokerage's dividends/interest were received as cash this
@@ -810,6 +820,7 @@ export function projectLifetime(household: Household, assumptions: ProjectionRes
       }
     }
 
+    record?.mark("growth");
     const endTotal = h.accounts.reduce((s, a) => s + a.balance, 0);
 
     rows.push({
@@ -872,6 +883,20 @@ export function projectLifetime(household: Household, assumptions: ProjectionRes
           taxable: bucketNow("taxable"),
         },
       },
+      detail: record
+        ? {
+            year,
+            plan,
+            accounts: record.done(plan),
+            people,
+            couple: !isSingle,
+            deceased: isSurvivorYear ? olderWho : null,
+            state: h.state,
+            dividendsSpent: assumptions.dividendMode === "spend",
+            magiTwoYearsAgo: priorMagi,
+            grown: true,
+          }
+        : undefined,
     });
 
     if (plan.shortfall > 1 && !depleted) depleted = true;
@@ -959,3 +984,34 @@ export function projectLifetime(household: Household, assumptions: ProjectionRes
 
 // Alias kept readable in the function signature above.
 type ProjectionResultInput = ProjectionAssumptions;
+
+/** The same account-by-account record for a year planned on its own (this year's
+ *  plan, before any growth). */
+export function yearDetailOf(household: Household, plan: YearPlan, opts: { dividendsSpent: boolean }): YearDetail {
+  const h = cloneHousehold(household);
+  const record = recordAccounts(h);
+  const order = taxableOrderFor(h, plan.year);
+  drawPretax(h, plan.year, plan.withdrawals.pretax, plan.rmdDetails);
+  drawFromBucket(h.accounts, "taxable", plan.withdrawals.taxable, order);
+  drawFromBucket(h.accounts, "roth", plan.withdrawals.roth);
+  record.mark("withdrawn");
+  applyConversion(h, plan);
+  record.mark("converted");
+  const left = plan.netCash - plan.spendingTarget;
+  const premium = plan.tax.irmaa.householdAnnual;
+  if (left > premium) reinvestSurplus(h.accounts, left - premium, h.surplusTo ?? SURPLUS_TO_UNCHOSEN);
+  else drawFromBucket(h.accounts, "taxable", premium - Math.max(0, left), order);
+  record.mark("saved");
+  return {
+    year: plan.year,
+    plan,
+    accounts: record.done(plan),
+    people: { self: household.self, spouse: household.spouse },
+    couple: spouseIsReal(household),
+    deceased: null,
+    state: household.state,
+    dividendsSpent: opts.dividendsSpent,
+    magiTwoYearsAgo: household.priorMagi?.twoYearsAgo || null,
+    grown: false,
+  };
+}

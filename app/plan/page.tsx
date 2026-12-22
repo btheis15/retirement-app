@@ -4,6 +4,8 @@ import { useMemo, useState, useEffect, ReactNode } from "react";
 import Link from "next/link";
 import { useStore } from "@/components/HouseholdProvider";
 import { YearTable } from "@/components/YearTable";
+import { AccountAmounts, M, MathBar, MathScope } from "@/components/MathPopup";
+import { compareBreakdown, oddsBreakdown } from "@/lib/breakdown";
 import { Card, PageTitle, SectionTitle, Pill, Stat, Disclaimer, Callout, Explainer, Info, StackedBar, PageSkeleton, Collapsible, AdjustLink } from "@/components/ui";
 import { Donut, Legend, AnimatedNumber } from "@/components/charts";
 import { STRATEGY_META, StrategyId, BracketTarget } from "@/lib/optimizer";
@@ -364,6 +366,7 @@ export default function PlanPage() {
     .map((who) => {
       const p = household[who];
       return {
+        who,
         name: p.label || (who === "self" ? "You" : "Spouse"),
         age: p.ssClaimAge,
         monthly: adjustedAnnualBenefit(p.socialSecurityAnnual, p.birthYear, p.ssClaimAge) / 12,
@@ -378,7 +381,10 @@ export default function PlanPage() {
 
   const answers = buildAnswers(household, settings, year);
 
+  const convMath = () => compareBreakdown("With and without Roth conversions", [{ label: "With conversions", proj: convImpact!.withConv }, { label: "Without", proj: convImpact!.noConv }], settings.heirTaxRate);
+
   return (
+    <MathScope household={household} projection={activeProj} plan={planConv}>
     <div>
       <PageTitle title={`What to do in ${year}`} subtitle="Your plan, step by step — then the why, and the detail if you want it." />
       <DecisionsCard year={year} className="mt-3" />
@@ -425,11 +431,11 @@ export default function PlanPage() {
       {mode === "own" && new Date().getMonth() >= 9 && (plan.rmd > 0.5 || thisYearConversion > 0.5) && (
         <Callout tone="warn" icon="🍂" title={`Year-end check — due December 31`} className="mt-3">
           {plan.rmd > 0.5 && (
-            <>Your household RMD of <strong>{money(plan.rmd)}</strong> must be fully withdrawn by Dec 31 (a 25% excise
+            <>{spouseIsReal(household) ? "Your household's RMDs" : "Your RMD"} of <strong><M t="rmd">{money(plan.rmd)}</M></strong> must be fully withdrawn by Dec 31 (a 25% excise
             tax applies to any shortfall). </>
           )}
           {thisYearConversion > 0.5 && (
-            <>The <strong>{money(thisYearConversion)}</strong> Roth conversion also counts only if completed by Dec 31 —
+            <>The <strong><M t="conversion">{money(thisYearConversion)}</M></strong> Roth conversion also counts only if completed by Dec 31 —
             and it was sized on projected numbers, so in December re-open the{" "}
             <AdjustLink step="rollconfirm" label="conversion step" /> to true it up against your actual year-end
             income before executing. </>
@@ -522,6 +528,7 @@ export default function PlanPage() {
       {/* ---------- 1. WHAT TO DO — the custodian-ready list (lib/checklist):
            named accounts, amounts, deadlines, in the engine's exact draw order. ---------- */}
       <SectionTitle hint="in this order">What to do</SectionTitle>
+      <MathBar topics={["withdrawals", ...(planConv.rmd > 0.5 ? (["rmd"] as const) : []), ...(planConv.conversion > 0.5 ? (["conversion"] as const) : []), "tax", "accounts", "conversionYears"]} className="mb-2" />
       <TodoList
         items={todoItems}
         year={year}
@@ -599,13 +606,13 @@ export default function PlanPage() {
               </>
             }
           >
-            Moving about <strong>{moneyCompact(convImpact.avgAnnualConversion)}/yr</strong> through{" "}
+            Moving about <strong><M t="conversionYears">{moneyCompact(convImpact.avgAnnualConversion)}/yr</M></strong> through{" "}
             {convImpact.windowEndYear} shrinks your biggest future required withdrawal from{" "}
-            <strong className="text-tax">{moneyCompact(convImpact.peakRmdBaseline)}</strong> to{" "}
-            <strong className="text-gain">{moneyCompact(convImpact.peakRmdWithConversions)}</strong>
+            <strong className="text-tax"><M b={convMath}>{moneyCompact(convImpact.peakRmdBaseline)}</M></strong> to{" "}
+            <strong className="text-gain"><M b={convMath}>{moneyCompact(convImpact.peakRmdWithConversions)}</M></strong>
             {convImpact.estateGain > 0 ? (
               <>
-                {" "}— and leaves your family about <strong className="text-gain">{moneyCompact(convImpact.estateGain)}</strong>{" "}more after every tax.
+                {" "}— and leaves your family about <strong className="text-gain"><M b={convMath}>{moneyCompact(convImpact.estateGain)}</M></strong>{" "}more after every tax.
               </>
             ) : (
               <>, trading a little lifetime tax for much lower late-life taxable income.</>
@@ -621,7 +628,7 @@ export default function PlanPage() {
           >
             {ssCards.map((c, i) => (
               <span key={c.name} className="block">
-                <strong>{c.name}</strong> claims at {c.age} — about <strong>{money(Math.round(c.monthly))}/mo</strong>
+                <strong>{c.name}</strong> claims at {c.age} — about <strong><M t="ss" who={spouseIsReal(household) ? c.who : "both"}>{money(Math.round(c.monthly))}/mo</M></strong>
                 {c.started ? " (already started)" : `, from ${c.year}`}
                 {i === ssCards.length - 1 ? "." : ";"}
               </span>
@@ -652,7 +659,7 @@ export default function PlanPage() {
               </>
             }
           >
-            This year&apos;s income (MAGI) of <strong>{moneyCompact(irmaaStatus.magi)}</strong> sets your{" "}
+            This year&apos;s income (MAGI) of <strong><M t="medicare">{moneyCompact(irmaaStatus.magi)}</M></strong> sets your{" "}
             {irmaaStatus.billingYear} premium{irmaaStatus.enrolleesAtBilling > 1 ? "s" : ""}
             {irmaaStatus.inSurcharge ? (
               <>
@@ -696,6 +703,7 @@ export default function PlanPage() {
         </Collapsible>
 
         <Collapsible title="Where this year's money comes from" summary={`Income + withdrawals − tax = ${money(plan.spendingTarget)} to spend`} defaultOpenDesktop={false}>
+      <MathScope household={household} plan={plan} note={thisYearConversion > 0.5 ? "Spending only, before the Roth conversion and its tax." : undefined}>
       <div>
         {fundingSegs.length > 0 ? (
           <>
@@ -715,19 +723,19 @@ export default function PlanPage() {
         <div className="mt-3 space-y-1 border-t border-border pt-3 text-[13px]">
           <div className="flex justify-between">
             <span className="text-foreground/65">Guaranteed income (SS, pension, dividends, interest)</span>
-            <span className="tabular font-medium text-ss">{money(guaranteed)}</span>
+            <span className="tabular font-medium text-ss"><M t="spending">{money(guaranteed)}</M></span>
           </div>
           <div className="flex justify-between">
             <span className="text-foreground/65">Withdrawals from accounts</span>
-            <span className="tabular font-medium text-taxable">{money(totalDraw)}</span>
+            <span className="tabular font-medium text-taxable"><M t="withdrawals">{money(totalDraw)}</M></span>
           </div>
           <div className="flex justify-between border-t border-border/60 pt-1">
             <span className="text-foreground/65">Total income</span>
-            <span className="tabular">{money(plan.grossInflow)}</span>
+            <span className="tabular"><M t="spending">{money(plan.grossInflow)}</M></span>
           </div>
           <div className="flex justify-between">
             <span className="text-foreground/65">− Tax (federal + {plan.tax.state.state === "IL" ? "Illinois" : "state"})</span>
-            <span className="tabular text-tax">− {money(plan.tax.totalTax)}</span>
+            <span className="tabular text-tax">− <M t="tax">{money(plan.tax.totalTax)}</M></span>
           </div>
           {leftover > 0.5 ? (
             <>
@@ -735,21 +743,21 @@ export default function PlanPage() {
                   leftover explicitly so income − tax = spending + leftover ties out. */}
               <div className="flex justify-between border-t border-border/60 pt-1 font-semibold">
                 <span>= After-tax cash</span>
-                <span className="tabular">{money(afterTaxCash)}</span>
+                <span className="tabular"><M t="spending">{money(afterTaxCash)}</M></span>
               </div>
               <div className="flex justify-between pl-3">
                 <span className="text-foreground/65">→ Your spending</span>
-                <span className="tabular">{money(plan.spendingTarget)}</span>
+                <span className="tabular"><M t="spending">{money(plan.spendingTarget)}</M></span>
               </div>
               <div className="flex justify-between pl-3">
                 <span className="text-foreground/65">→ Left over — stays in your accounts</span>
-                <span className="tabular text-gain">{money(leftover)}</span>
+                <span className="tabular text-gain"><M t="spending">{money(leftover)}</M></span>
               </div>
             </>
           ) : (
             <div className="flex justify-between font-semibold">
               <span>= Yours to spend</span>
-              <span className="tabular">{money(plan.spendingTarget)}</span>
+              <span className="tabular"><M t="spending">{money(plan.spendingTarget)}</M></span>
             </div>
           )}
         </div>
@@ -771,7 +779,7 @@ export default function PlanPage() {
         )}
         {thisYearConversionTax > 0.5 && (
           <p className="mt-2 text-[11px] leading-snug text-foreground/65">
-            The Roth conversion adds <strong>{money(thisYearConversionTax)}</strong>{" "}of tax on top of this table. It
+            The Roth conversion adds <strong><MathScope household={household} projection={activeProj} plan={planConv}><M t="conversion">{money(thisYearConversionTax)}</M></MathScope></strong>{" "}of tax on top of this table. It
             isn&apos;t paid from the spending money above.{" "}
             {fundingSummary(planConv.conversion, planConv.conversionFunding, taxSourceChosenFor(settings, year))}{" "}
             <Link href="/?step=convtax" className="font-semibold text-primary underline-offset-2 hover:underline">
@@ -790,10 +798,11 @@ export default function PlanPage() {
         )}
         {ssPending.length > 0 && (
           <p className="mt-3 rounded-xl bg-ss/5 px-3 py-2 text-[12px] text-foreground/65">
-            ⏳ {ssPending.join("; ")} — until then, withdrawals cover more (see &quot;when to claim&quot; below).
+            ⏳ {ssPending.join("; ")}{" "}— until then, withdrawals cover more (see &quot;when to claim&quot; below).
           </p>
         )}
       </div>
+      </MathScope>
         </Collapsible>
 
         <div id="years" className="scroll-mt-4">
@@ -808,7 +817,7 @@ export default function PlanPage() {
 
         {convImpact && (
           <Collapsible title="Roth conversion plan" summary="How much, for how long, and what it's worth" defaultOpenDesktop={false}>
-            <RolloverPlanCard conv={convImpact} />
+            <MathScope household={household} projection={convImpact.withConv}><RolloverPlanCard conv={convImpact} /></MathScope>
           </Collapsible>
         )}
 
@@ -887,7 +896,7 @@ export default function PlanPage() {
           </>
         ) : (
           <p className="text-sm text-foreground/70">
-            Your Social Security, pension, dividends{plan.rmd > 0 ? " and required RMD" : ""} already cover
+            Your Social Security, pension, dividends{plan.rmd > 0 ? " and required RMD" : ""}{" "}already cover
             this year&apos;s spending — no extra withdrawals needed.
           </p>
         )}
@@ -899,20 +908,21 @@ export default function PlanPage() {
         Your <em>effective</em>{" "}rate is your average across all income. Your <em>marginal</em>{" "}rate is what
         the very next dollar would be taxed at.
       </Explainer>
+      <MathScope household={household} plan={plan} note={thisYearConversion > 0.5 ? "Spending only, before the Roth conversion and its tax." : undefined}>
       <Card>
         <div className="grid grid-cols-2 gap-y-4">
-          <Stat label="After-tax spending" value={money(plan.spendingTarget)} />
-          <Stat label="Est. tax (fed + IL)" tone="tax" value={<AnimatedNumber value={plan.tax.totalTax} />} />
+          <Stat label="After-tax spending" value={<M t="spending">{money(plan.spendingTarget)}</M>} />
+          <Stat label="Est. tax (fed + IL)" tone="tax" value={<M t="tax"><AnimatedNumber value={plan.tax.totalTax} /></M>} />
           <Stat label="Effective rate" value={percent(plan.tax.effectiveRate)} />
           <Stat label="Marginal rate" value={percent(plan.tax.marginalOrdinaryRate, 0)} />
         </div>
         <div className="mt-4 flex flex-wrap gap-2">
-          {plan.rmd > 0 && <Pill tone="deferred">RMD {money(plan.rmd)}</Pill>}
+          {plan.rmd > 0 && <Pill tone="deferred">RMD <M t="rmd">{money(plan.rmd)}</M></Pill>}
           <Pill tone="ss">
             SS taxable {plan.fixed.socialSecurity > 0 ? percent(plan.tax.taxableSocialSecurity / plan.fixed.socialSecurity, 0) : "0%"}
           </Pill>
           <Pill tone="taxable">Investment-gains tax {percent(plan.tax.capitalGainsRate, 0)}</Pill>
-          {plan.tax.niit > 0 && <Pill tone="tax">Extra 3.8% tax {money(plan.tax.niit)}</Pill>}
+          {plan.tax.niit > 0 && <Pill tone="tax">Extra 3.8% tax <M t="tax">{money(plan.tax.niit)}</M></Pill>}
           <Pill tone={plan.tax.irmaa.perPerson > 0 ? "tax" : "gain"}>{plan.tax.irmaa.label}</Pill>
         </div>
         <Info q="Effective vs. marginal rate — what's the difference?" sources={[SOURCES.brackets2026]}>
@@ -932,7 +942,7 @@ export default function PlanPage() {
         </Info>
         {plan.tax.irmaa.perPerson > 0 && (
           <Info q="Should I be afraid of this IRMAA surcharge?" sources={[SOURCES.irmaa]}>
-            You&apos;re in an IRMAA tier — about <strong>{money(plan.tax.irmaa.householdAnnual)}/yr</strong>{" "}in extra
+            You&apos;re in an IRMAA tier — about <strong><M t="medicare">{money(plan.tax.irmaa.householdAnnual)}/yr</M></strong>{" "}in extra
             Medicare premiums for the couple, two years out. It feels scary because it&apos;s a cliff, but it&apos;s a
             relatively small, fixed cost. Avoiding it is only worth it if dodging income now doesn&apos;t cost you more
             in growth or bigger forced taxes later. If your goal is the biggest nest egg, check the{" "}
@@ -941,6 +951,7 @@ export default function PlanPage() {
           </Info>
         )}
       </Card>
+      </MathScope>
 
       {/* ---------- Full income picture ---------- */}
       <SectionTitle>Full income picture</SectionTitle>
@@ -966,25 +977,25 @@ export default function PlanPage() {
           )}
           {inc.conversion > 0.5 && (
             <>
-              {" "}This includes the {money(inc.conversion)} Roth conversion, so the tax below is the year&apos;s full
+              {" "}This includes the {money(inc.conversion)}{" "}Roth conversion, so the tax below is the year&apos;s full
               bill (the funding table above covers only the spending side).
             </>
           )}
         </p>
         <div className="mt-4 space-y-1.5 border-t border-border pt-3 text-[13px]">
-          <Row label="Adjusted gross income (AGI)" value={money(planConv.tax.agi)} />
-          <Row label="Taxable Social Security" value={money(planConv.tax.taxableSocialSecurity)} />
-          <Row label="Deductions" value={`− ${money(planConv.tax.deductions)}`} />
-          <Row label="Taxable income" value={money(planConv.tax.taxableIncome)} bold />
-          <Row label="Ordinary income tax" value={money(planConv.tax.ordinaryTax)} />
-          <Row label="Capital gains tax" value={money(planConv.tax.capitalGainsTax)} />
+          <Row label="Adjusted gross income (AGI)" value={<M t="tax">{money(planConv.tax.agi)}</M>} />
+          <Row label="Taxable Social Security" value={<M t="tax">{money(planConv.tax.taxableSocialSecurity)}</M>} />
+          <Row label="Deductions" value={<>− <M t="tax">{money(planConv.tax.deductions)}</M></>} />
+          <Row label="Taxable income" value={<M t="tax">{money(planConv.tax.taxableIncome)}</M>} bold />
+          <Row label="Ordinary income tax" value={<M t="tax">{money(planConv.tax.ordinaryTax)}</M>} />
+          <Row label="Capital gains tax" value={<M t="tax">{money(planConv.tax.capitalGainsTax)}</M>} />
           {planConv.tax.niit > 0 && <Row label="Net investment income tax" value={money(planConv.tax.niit)} />}
-          <Row label="Federal tax" value={money(planConv.tax.federalTax)} />
-          <Row label={`${planConv.tax.state.stateName} state tax (${percent(planConv.tax.state.rate, 2)})`} value={money(planConv.tax.stateTax)} />
+          <Row label="Federal tax" value={<M t="tax">{money(planConv.tax.federalTax)}</M>} />
+          <Row label={`${planConv.tax.state.stateName} state tax (${percent(planConv.tax.state.rate, 2)})`} value={<M t="tax">{money(planConv.tax.stateTax)}</M>} />
           {(planConv.conversionFunding?.penalty ?? 0) > 0.5 && (
             <Row label="Early-withdrawal penalty (under 59½)" value={money(planConv.conversionFunding!.penalty)} />
           )}
-          <Row label="Total tax (federal + state)" value={money(planConv.tax.totalTax)} bold tone="tax" />
+          <Row label="Total tax (federal + state)" value={<M t="tax">{money(planConv.tax.totalTax)}</M>} bold tone="tax" />
         </div>
         {planConv.tax.state.state === "IL" && (
           <p className="mt-3 rounded-xl bg-gain/5 px-3 py-2 text-[12px] text-foreground/65">
@@ -1133,6 +1144,7 @@ export default function PlanPage() {
         <Disclaimer />
       </div>
     </div>
+    </MathScope>
   );
 }
 
@@ -1331,7 +1343,7 @@ function SsTiming({
 }
 
 /** Small metric tile used inside the robo-advisor callouts. */
-function MiniStat({ label, value, tone }: { label: string; value: string; tone?: "gain" | "tax" | "deferred" }) {
+function MiniStat({ label, value, tone }: { label: string; value: ReactNode; tone?: "gain" | "tax" | "deferred" }) {
   const color =
     tone === "gain" ? "text-gain" : tone === "tax" ? "text-tax" : tone === "deferred" ? "text-deferred" : "text-foreground";
   return (
@@ -1461,7 +1473,7 @@ function GoalAndRecommendation() {
         </p>
         {confidence && (
           <p className="-mt-0.5 mb-1 text-[12px] text-foreground/65">
-            In <strong>{oddsText(confidence.successPct, confidence.runs)}</strong>, this plan holds for life.
+            In <strong><M b={() => oddsBreakdown({ frac: confidence.successPct, runs: confidence.runs, endAge: settings.endAge, spending: household.annualSpending })}>{oddsText(confidence.successPct, confidence.runs)}</M></strong>, this plan holds for life.
           </p>
         )}
         <p className="mt-1">{rationale}</p>
@@ -1564,7 +1576,7 @@ function LookingAhead() {
   if (years.length === 0) return null;
 
   return (
-    <>
+    <MathScope household={household} projection={proj}>
       <Explainer>
         What to actually do each year, so you can plan around it{settings.useConversions ? ", including the Roth conversions" : ""}.
         It re-runs whenever you change your goal, spending, or assumptions.
@@ -1576,7 +1588,7 @@ function LookingAhead() {
               <span className="font-semibold">
                 {y.year} <span className="text-foreground/65">· age {y.selfAge}{y.spouseAge != null ? `/${y.spouseAge}` : ""}</span>
               </span>
-              <span className="tabular text-[12px] text-foreground/65">est. tax {moneyCompact(y.tax)}</span>
+              <span className="tabular text-[12px] text-foreground/65">est. tax <M t="tax" year={y.year}>{moneyCompact(y.tax)}</M></span>
             </div>
             {y.events.length > 0 && (
               <div className="mt-1.5 flex flex-wrap gap-1">
@@ -1594,7 +1606,10 @@ function LookingAhead() {
                     className="mt-1.5 h-1.5 w-1.5 shrink-0 rounded-full"
                     style={{ background: actionColor(a.kind) }}
                   />
-                  <span className="text-foreground/75">{a.text}</span>
+                  <span className="min-w-0 flex-1 text-foreground/75">
+                    {a.text}
+                    {(a.accounts?.length ?? 0) > 0 && <AccountAmounts rows={a.accounts!} />}
+                  </span>
                 </li>
               ))}
             </ul>
@@ -1607,7 +1622,7 @@ function LookingAhead() {
       >
         See balances over time and the odds in the Forecast tab →
       </Link>
-    </>
+    </MathScope>
   );
 }
 
@@ -1647,6 +1662,7 @@ function RolloverPlanCard({ conv }: { conv: ConversionImpact }) {
   const year = new Date().getFullYear();
   const thisYearPick = conversionPickFor(settings, year);
 
+  const convMath = () => compareBreakdown("With and without Roth conversions", [{ label: "With conversions", proj: conv.withConv }, { label: "Without", proj: conv.noConv }], settings.heirTaxRate);
   return (
     <>
       <Explainer>
@@ -1666,11 +1682,11 @@ function RolloverPlanCard({ conv }: { conv: ConversionImpact }) {
         }
       >
         <p>
-          Rolling about <strong>{money(conv.avgAnnualConversion)}/yr</strong> across {conv.windowYears} year
-          {conv.windowYears === 1 ? "" : "s"} (through <strong>{conv.windowEndYear}</strong>, ≈{money(conv.totalConverted)}{" "}in
+          Rolling about <strong><M t="conversionYears">{money(conv.avgAnnualConversion)}/yr</M></strong> across {conv.windowYears} year
+          {conv.windowYears === 1 ? "" : "s"} (through <strong>{conv.windowEndYear}</strong>, ≈<M t="conversionYears">{money(conv.totalConverted)}</M>{" "}in
           total — this year&apos;s amount is in the step list above) cuts your worst-year RMD from{" "}
-          <strong className="text-tax">{money(conv.peakRmdBaseline)}</strong> down to{" "}
-          <strong className="text-gain">{money(conv.peakRmdWithConversions)}</strong>.
+          <strong className="text-tax"><M b={convMath}>{money(conv.peakRmdBaseline)}</M></strong> down to{" "}
+          <strong className="text-gain"><M b={convMath}>{money(conv.peakRmdWithConversions)}</M></strong>.
         </p>
         {(household.state ?? "IL") === "IL" && (
           <p className="mt-2 rounded-lg bg-gain/10 px-2.5 py-1.5 text-[12px] text-gain">
@@ -1679,15 +1695,15 @@ function RolloverPlanCard({ conv }: { conv: ConversionImpact }) {
           </p>
         )}
         <div className="mt-3 grid grid-cols-3 gap-2">
-          <MiniStat label="Peak RMD cut" value={moneyCompact(conv.peakRmdReduction)} tone="gain" />
+          <MiniStat label="Peak RMD cut" value={<M b={convMath}>{moneyCompact(conv.peakRmdReduction)}</M>} tone="gain" />
           <MiniStat
             label={helps ? "After-tax gain" : "After-tax change"}
-            value={(helps ? "+" : "") + moneyCompact(conv.estateGain)}
+            value={<M b={convMath}>{(helps ? "+" : "") + moneyCompact(conv.estateGain)}</M>}
             tone={helps ? "gain" : "tax"}
           />
           <MiniStat
             label="Lifetime tax"
-            value={(conv.lifetimeTaxDelta >= 0 ? "+" : "−") + moneyCompact(Math.abs(conv.lifetimeTaxDelta))}
+            value={<M b={convMath}>{(conv.lifetimeTaxDelta >= 0 ? "+" : "−") + moneyCompact(Math.abs(conv.lifetimeTaxDelta))}</M>}
             tone={conv.lifetimeTaxDelta <= 0 ? "gain" : "tax"}
           />
         </div>

@@ -16,6 +16,7 @@ import type { PairedResult } from "@/lib/compareMonteCarlo";
 import { planAssumptions } from "@/lib/scenarioLab";
 import { YearTable } from "@/components/YearTable";
 import { Card, Collapsible, Info, Callout, SectionTitle, Explainer } from "@/components/ui";
+import { M, MathScope } from "@/components/MathPopup";
 import { money, moneyCompact, percent } from "@/lib/format";
 import { SOURCES } from "@/lib/sources";
 
@@ -254,15 +255,17 @@ export function ScenarioLab({
               {scenarios.map((s) => {
                 const p = s.projection;
                 return (
-                  <tr key={s.id} className="border-b border-border/50">
+                  <MathScope key={s.id} household={household} projection={p} note={`Plan: ${s.label}`}>
+                  <tr className="border-b border-border/50">
                     <td className="px-2 py-1.5 text-left text-foreground/70">{s.label}</td>
-                    <td className="px-2 py-1.5 font-semibold text-gain">{moneyCompact(p.endingEstateAfterTax)}</td>
-                    <td className="px-2 py-1.5 text-tax">{moneyCompact(p.lifetimeTax)}</td>
-                    <td className="px-2 py-1.5 text-foreground/70">{p.lifetimeIrmaa > 0 ? moneyCompact(p.lifetimeIrmaa) : "—"}</td>
-                    <td className="px-2 py-1.5 text-foreground/70">{p.peakRmd > 0 ? moneyCompact(p.peakRmd) : "$0"}</td>
+                    <td className="px-2 py-1.5 font-semibold text-gain"><M t="estate">{moneyCompact(p.endingEstateAfterTax)}</M></td>
+                    <td className="px-2 py-1.5 text-tax"><M t="lifetimeTax">{moneyCompact(p.lifetimeTax)}</M></td>
+                    <td className="px-2 py-1.5 text-foreground/70">{p.lifetimeIrmaa > 0 ? <M t="medicareYears">{moneyCompact(p.lifetimeIrmaa)}</M> : "—"}</td>
+                    <td className="px-2 py-1.5 text-foreground/70">{p.peakRmd > 0 ? <M t="rmdYears">{moneyCompact(p.peakRmd)}</M> : "$0"}</td>
                     <td className="px-2 py-1.5 text-foreground/70">{pctWhole(p.peakMarginalRate)}</td>
-                    <td className="px-2 py-1.5 text-roth">{p.totalConverted > 0 ? moneyCompact(p.totalConverted) : "—"}</td>
+                    <td className="px-2 py-1.5 text-roth">{p.totalConverted > 0 ? <M t="conversionYears">{moneyCompact(p.totalConverted)}</M> : "—"}</td>
                   </tr>
+                  </MathScope>
                 );
               })}
             </tbody>

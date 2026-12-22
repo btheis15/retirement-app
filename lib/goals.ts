@@ -332,8 +332,12 @@ export function recommendPlan(
   const hasSS = household.self.socialSecurityAnnual > 0 || (!isSingle && household.spouse.socialSecurityAnnual > 0);
   let claimAdvice: ClaimAdvice | null = null;
   if (optimizeClaimAge && hasSS) {
-    const claimAges = (birthYear: number, current: number) =>
-      uniqNums([62, Math.round(fullRetirementAge(birthYear)), 70, current].filter((a) => a >= 62 && a <= 70));
+    // Someone already collecting has nothing left to choose, and nobody can claim
+    // at an age that has gone by.
+    const claimAges = (birthYear: number, current: number) => {
+      const age = new Date().getFullYear() - birthYear;
+      return age >= current ? [current] : uniqNums([62, Math.round(fullRetirementAge(birthYear)), 70, current].filter((a) => a >= Math.max(62, age) && a <= 70));
+    };
     const selfAges = household.self.socialSecurityAnnual > 0 ? claimAges(household.self.birthYear, household.self.ssClaimAge) : [household.self.ssClaimAge];
     const spouseAges =
       !isSingle && household.spouse.socialSecurityAnnual > 0

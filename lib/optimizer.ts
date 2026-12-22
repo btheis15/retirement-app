@@ -326,6 +326,7 @@ export interface YearPlan {
     pension: number;
     /** Household gross wages this year (0 once everyone has stopped working). */
     wages: number;
+    wagesBy: { self: number; spouse: number };
     /** Other income streams this year (annuity + rental + other, nominal). */
     otherIncome: number;
     dividends: number;
@@ -381,6 +382,11 @@ export interface YearPlan {
   /** Filing status used this year (so callers like the opportunity detector
    *  pick the right brackets/IRMAA tiers). */
   filingStatus: FilingStatus;
+  /** People 65 or older this year (extra deductions, Medicare). */
+  num65Plus: number;
+  /** The income Medicare's surcharge was looked up on (two years earlier when
+   *  known, else this year's without the conversion). */
+  irmaaIncome: number;
   notes: string[];
 }
 
@@ -1130,6 +1136,7 @@ export function planYear(household: Household, params: PlanParams): YearPlan {
       socialSecurityBy: { self: etSelf.payable, spouse: etSpouse.payable },
       pension: household.pensionAnnual,
       wages,
+      wagesBy: { self: wagesSelf, spouse: wagesSpouse },
       otherIncome: streams.total,
       dividends: household.brokerageDividendsAnnual,
       ordinaryDividends: household.ordinaryDividendsAnnual ?? 0,
@@ -1166,6 +1173,8 @@ export function planYear(household: Household, params: PlanParams): YearPlan {
     conversionFunding,
     inflationFactor: params.inflationFactor ?? 1,
     filingStatus,
+    num65Plus,
+    irmaaIncome: params.irmaaMagi ?? finalEval.tax.magi,
     notes,
   };
 }

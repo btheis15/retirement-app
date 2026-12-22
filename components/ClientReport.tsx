@@ -15,6 +15,7 @@ import { PlannerSettings, taxPlanFor, taxSourceChosenFor } from "@/lib/defaults"
 import { MonteCarloResult } from "@/lib/monteCarlo";
 import { ReportData } from "@/lib/report";
 import { ReviewSnapshot, SnapshotChange } from "@/lib/quarterly";
+import { accountSchedule } from "@/lib/breakdown";
 import { money, moneyCompact, percent, oddsText } from "@/lib/format";
 import { AllocationBar, BalancesChart, OutcomeFan, REPORT_COLORS } from "@/components/ReportCharts";
 import { irmaaRoomPhrase } from "@/lib/irmaaStatus";
@@ -282,6 +283,8 @@ export function ClientReport({
     "Appendix B — Assumptions, methods & disclosures",
     "Appendix C — Key terms",
   ];
+  // Which account pays each RMD, and how much to roll over from each, every year.
+  const schedules = (["converted", "rmd"] as const).map((f) => accountSchedule(f, d, household, "both")).filter((x) => x != null);
   let sec = 0;
   const nextSec = () => ++sec;
 
@@ -1188,6 +1191,19 @@ export function ClientReport({
             <span key="e" style={{ color: r.shortfall ? "#b3361f" : undefined }}>{moneyCompact(r.endTotal)}</span>,
           ])}
         />
+        {schedules.map((p) => (
+          <div key={p.title}>
+            <H3>{p.title}</H3>
+            <Table
+              compact
+              head={p.table!.head}
+              align={p.table!.head.map((_, i) => (i === 0 ? "l" : "r"))}
+              rows={p.table!.rows.map((r) => r.map((c) => (typeof c === "number" ? (c > 0.5 ? money(c) : "—") : c)))}
+              foot={p.table!.total!.map((c) => (typeof c === "number" ? money(c) : c))}
+            />
+            {p.note && <p className="mt-1 text-[10.5px] leading-snug text-[#5b6b70]">{p.note}</p>}
+          </div>
+        ))}
         <H3>How each year&apos;s RMDs and tax are figured</H3>
         <Table
           compact

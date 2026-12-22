@@ -121,6 +121,9 @@ export interface ConversionImpact {
   /** The trade-off in words, and why the active plan does what it does when that
    *  gives up money on this projection (lib/recommendationWhy). */
   tradeoff: { verdict: "more" | "same" | "less"; text: string; why: string | null };
+  /** The two forecasts being compared, for the math behind these. */
+  withConv: ProjectionResult;
+  noConv: ProjectionResult;
 }
 export function conversionImpact(
   household: Household,
@@ -141,6 +144,8 @@ export function conversionImpact(
   const convYears = withConv.rows.filter((r) => r.conversion > 0.5);
   if (withConv.totalConverted < 5_000) return null;
   return {
+    withConv,
+    noConv,
     pretaxShare,
     totalConverted: withConv.totalConverted,
     avgAnnualConversion: convYears.length ? withConv.totalConverted / convYears.length : 0,

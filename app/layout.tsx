@@ -2,6 +2,7 @@ import type { Metadata, Viewport } from "next";
 import "./globals.css";
 import { TabBar } from "@/components/TabBar";
 import { HouseholdProvider } from "@/components/HouseholdProvider";
+import { MathProvider } from "@/components/MathPopup";
 import { PricesProvider } from "@/components/PricesProvider";
 import { SplashScreen } from "@/components/SplashScreen";
 import { TextSize } from "@/components/TextSize";
@@ -45,6 +46,7 @@ export default function RootLayout({ children }: Readonly<{ children: React.Reac
         <div className="top-band" aria-hidden="true" />
         <HouseholdProvider>
           <PricesProvider>
+          <MathProvider>
             {/* Offset for the desktop sidebar; phone has a bottom bar instead. */}
             <div className="lg:pl-56">
               <main
@@ -65,6 +67,7 @@ export default function RootLayout({ children }: Readonly<{ children: React.Reac
             {/* Launch splash: server-rendered, so it's on screen from the first
                 paint while the app hydrates underneath. */}
             <SplashScreen />
+          </MathProvider>
           </PricesProvider>
         </HouseholdProvider>
       </body>

@@ -513,3 +513,25 @@ body {
 @media print {
   .splash { display: none !important; }
 }
+
+/* A number that opens its full math. Looks like the number it is, with a dotted
+   underline to say it can be clicked; a taller tap area than the text. */
+.math-num {
+  position: relative;
+  display: inline;
+  font: inherit;
+  letter-spacing: inherit;
+  color: inherit;
+  text-align: inherit;
+  cursor: pointer;
+  text-decoration: underline dotted 1px;
+  text-decoration-color: color-mix(in srgb, currentColor 55%, transparent);
+  text-underline-offset: 3px;
+}
+.math-num::after { content: ""; position: absolute; inset: -6px -3px; }
+.math-num:hover { text-decoration-style: solid; }
+@media print { .math-num { text-decoration: none; } }
+/* In dense tables every number opens its math, so the underline waits for hover. */
+.math-num.quiet { text-decoration-color: transparent; }
+.math-num.quiet:hover, .math-num.quiet:focus-visible { text-decoration-color: currentColor; }
+.math-num.quiet::after { inset: -4px -8px; }

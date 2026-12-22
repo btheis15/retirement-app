@@ -11,7 +11,7 @@
  */
 
 import { Fragment, ReactNode, useEffect, useMemo, useState } from "react";
-import { Household, spouseIsReal } from "@/lib/accounts";
+import { ACCOUNT_KIND_META, Household, spouseIsReal } from "@/lib/accounts";
 import { conversionPicksOf } from "@/lib/defaults";
 import { money, moneyCompact, percent } from "@/lib/format";
 import { activeAssumptions } from "@/lib/planContext";
@@ -19,11 +19,16 @@ import { projectLifetime, ProjectionResult, ProjectionRow } from "@/lib/projecti
 import { perYearCSV } from "@/lib/scenarioLab";
 import { clearYearEdits, hasYearEdits, NO_YEAR_EDITS, setConversionOthers, setConversionYears, setPretaxYears, yearEditsPhrase } from "@/lib/yearEdits";
 import { useStore } from "@/components/HouseholdProvider";
+import { M, MathScope, SeeMath } from "@/components/MathPopup";
+import { Topic, TOPIC_LABEL } from "@/lib/breakdown";
+import type { AccountYear } from "@/lib/yearDetail";
 import { useIsDesktop } from "@/components/ui";
 
 type Who = "self" | "spouse";
-type Group = "rmd" | "income" | "tax" | "balances";
+type View = "both" | Who;
+type Group = "accounts" | "rmd" | "income" | "tax" | "balances";
 const GROUPS: { id: Group; label: string }[] = [
+  { id: "accounts", label: "Which accounts" },
   { id: "rmd", label: "RMD math" },
   { id: "income", label: "Income" },
   { id: "tax", label: "Tax math" },
@@ -38,6 +43,11 @@ interface Col {
   hint: string;
   tone?: string;
   cell: (r: ProjectionRow, d: number) => ReactNode;
+  /** The pop-up that explains this column (and whose part, if one person's). */
+  topic?: Topic;
+  who?: Who;
+  /** Whose account the column is, shown above its name. */
+  owner?: string;
 }
 
 const dash = (n: number, d: number) => (Math.abs(n) > 0.5 ? moneyCompact(n * d) : "—");
@@ -72,6 +82,9 @@ export function YearTable({
   const people: Who[] = couple ? ["self", "spouse"] : ["self"];
   const name = (w: Who) => household[w].label || (w === "self" ? "You" : "Spouse");
   const [open, setOpen] = useState<number | null>(null);
+  // Everyone together, or one spouse's own accounts and amounts.
+  const [viewPick, setView] = useState<View>("both");
+  const view: View = couple ? viewPick : "both";
 
   // Which column groups are showing. Remembered on this device for every table.
   const [saved, setSaved] = useState<Group[] | null>(null);
@@ -83,7 +96,7 @@ export function YearTable({
       /* default columns */
     }
   }, []);
-  const groups = saved ?? (isDesktop ? (["rmd"] as Group[]) : []);
+  const groups = saved ?? (isDesktop ? (["accounts"] as Group[]) : []);
   const chooseGroups = (g: Group[]) => {
     setSaved(g);
     try {
@@ -112,33 +125,57 @@ export function YearTable({
   const income = (r: ProjectionRow) =>
     r.socialSecurity + r.math.pension + r.wages + r.otherIncome + (r.math.investmentIncomeSpent ? r.math.dividends + r.math.interest : 0);
 
-  const rmdCols: Col[] = people.flatMap((w) => [
-    { id: `bal-${w}`, label: `${name(w)}'s IRA/401k`, hint: `${name(w)}'s own pre-tax balance, which their RMD is figured on`, cell: (r, d) => dash(owner(r, w)?.pretaxBalance ?? 0, d) },
-    { id: `div-${w}`, label: "÷ divisor", hint: `The IRS divisor for ${name(w)}'s age (none before their RMD age)`, cell: (r) => (owner(r, w)?.factor ? owner(r, w)!.factor.toFixed(1) : "—") },
-    { id: `rmd-${w}`, label: `= ${name(w)}'s RMD`, hint: `The least ${name(w)} must withdraw from their own accounts`, tone: "text-deferred", cell: (r, d) => dash(owner(r, w)?.amount ?? 0, d) },
+  // One column per account that is ever rolled over (or owes an RMD), with whose it is.
+  const mine = (r: ProjectionRow, w: Who) => r.detail?.accounts.filter((a) => a.owner === w) ?? [];
+  const add = (xs: AccountYear[], f: (a: AccountYear) => number) => xs.reduce((n, a) => n + f(a), 0);
+  const accountCols = (field: "rmd" | "roll"): Col[] => {
+    const amount = (a: AccountYear) => (field === "rmd" ? a.rmd : Math.max(0, -a.converted));
+    const found = new Map<string, { label: string; owner: Who }>();
+    for (const r of rows)
+      for (const a of r.detail?.accounts ?? [])
+        if (a.bucket === "pretax" && amount(a) > 0.5 && (view === "both" || a.owner === view) && !found.has(a.id))
+          found.set(a.id, { label: a.label || ACCOUNT_KIND_META[a.kind].label, owner: household.accounts.find((x) => x.id === a.id)?.owner ?? a.owner });
+    return [...found]
+      // In one spouse's view, their own accounts come before any they inherit.
+      .sort((a, b) => (a[1].owner === b[1].owner ? 0 : a[1].owner === (view === "both" ? "self" : view) ? -1 : 1))
+      .map(([id, x]): Col => ({
+        id: `${field}-${id}`,
+        label: x.label,
+        owner: !couple ? undefined : view === "both" || x.owner === view ? name(x.owner) : `Inherited from ${name(x.owner)}`,
+        hint: field === "rmd" ? `The RMD figured on ${x.label}` : `Roll over this much from ${x.label} to ${couple ? `${name(x.owner)}'s` : "your"} Roth`,
+        tone: field === "rmd" ? "text-deferred" : "text-roth",
+        topic: field === "rmd" ? "rmd" : "conversion",
+        cell: (r, d) => { const a = r.detail?.accounts.find((q) => q.id === id); return dash(a && (view === "both" || a.owner === view) ? amount(a) : 0, d); },
+      }));
+  };
+
+  const rmdCols: Col[] = people.filter((w) => view === "both" || w === view).flatMap((w): Col[] => [
+    { id: `bal-${w}`, label: `${name(w)}'s IRA/401k`, hint: `${name(w)}'s own pre-tax balance, which their RMD is figured on`, topic: "rmd", who: w, cell: (r, d) => dash(owner(r, w)?.pretaxBalance ?? 0, d) },
+    { id: `div-${w}`, label: "÷ divisor", hint: `The IRS divisor for ${name(w)}'s age (none before their RMD age)`, topic: "rmd", who: w, cell: (r) => (owner(r, w)?.factor ? owner(r, w)!.factor.toFixed(1) : "—") },
+    { id: `rmd-${w}`, label: `= ${name(w)}'s RMD`, hint: `The least ${name(w)} must withdraw from their own accounts`, tone: "text-deferred", topic: "rmd", who: w, cell: (r, d) => dash(owner(r, w)?.amount ?? 0, d) },
   ]);
   const incomeCols: Col[] = [
-    ...people.map((w): Col => ({ id: `ss-${w}`, label: `${couple ? `${name(w)}'s ` : ""}Social Security`, hint: "Checks that arrive this year", tone: "text-ss", cell: (r, d) => dash(r.math.ssBy[w], d) })),
-    { id: "pension", label: "Pension", hint: "Pension income", cell: (r, d) => dash(r.math.pension, d) },
-    { id: "work", label: "Work & other", hint: "Wages, rental, annuity and other income", cell: (r, d) => dash(r.wages + r.otherIncome, d) },
-    { id: "div", label: "Dividends & int.", hint: "Dividends, fund distributions and interest: taxed every year, and spent only if you chose to spend them", cell: (r, d) => dash(r.math.dividends + r.math.interest, d) },
+    ...people.map((w): Col => ({ id: `ss-${w}`, label: `${couple ? `${name(w)}'s ` : ""}Social Security`, hint: "Checks that arrive this year", tone: "text-ss", topic: "ss", who: w, cell: (r, d) => dash(r.math.ssBy[w], d) })),
+    { id: "pension", label: "Pension", hint: "Pension income", topic: "spending", cell: (r, d) => dash(r.math.pension, d) },
+    { id: "work", label: "Work & other", hint: "Wages, rental, annuity and other income", topic: "spending", cell: (r, d) => dash(r.wages + r.otherIncome, d) },
+    { id: "div", label: "Dividends & int.", hint: "Dividends, fund distributions and interest: taxed every year, and spent only if you chose to spend them", topic: "tax", cell: (r, d) => dash(r.math.dividends + r.math.interest, d) },
   ];
   const taxCols: Col[] = [
-    { id: "agi", label: "Income (AGI)", hint: "Adjusted gross income, conversion included", cell: (r, d) => dash(r.math.agi, d) },
-    { id: "ded", label: "− deductions", hint: "Standard deduction plus the 65+ amounts", cell: (r, d) => dash(r.math.deductions, d) },
-    { id: "ti", label: "= taxable", hint: "Taxable income", cell: (r, d) => dash(r.math.taxableIncome, d) },
-    { id: "rate", label: "Top bracket", hint: "The highest federal bracket your ordinary income reaches", cell: (r) => percent(r.marginalRate, 0) },
-    { id: "fed", label: "Federal", hint: "Federal income tax", tone: "text-tax", cell: (r, d) => dash(r.math.federalTax, d) },
-    { id: "state", label: "State", hint: "State income tax", tone: "text-tax", cell: (r, d) => dash(r.math.stateTax, d) },
-    { id: "ctax", label: "From conversion", hint: "How much of the year's tax the Roth conversion causes", tone: "text-tax", cell: (r, d) => dash(r.math.conversionTax, d) },
-    { id: "irmaa", label: "Medicare extra", hint: "Medicare (IRMAA) surcharge, set by income two years earlier", cell: (r, d) => dash(r.irmaa, d) },
+    { id: "agi", label: "Income (AGI)", hint: "Adjusted gross income, conversion included", topic: "tax", cell: (r, d) => dash(r.math.agi, d) },
+    { id: "ded", label: "− deductions", hint: "Standard deduction plus the 65+ amounts", topic: "tax", cell: (r, d) => dash(r.math.deductions, d) },
+    { id: "ti", label: "= taxable", hint: "Taxable income", topic: "tax", cell: (r, d) => dash(r.math.taxableIncome, d) },
+    { id: "rate", label: "Top bracket", hint: "The highest federal bracket your ordinary income reaches", topic: "tax", cell: (r) => percent(r.marginalRate, 0) },
+    { id: "fed", label: "Federal", hint: "Federal income tax", tone: "text-tax", topic: "tax", cell: (r, d) => dash(r.math.federalTax, d) },
+    { id: "state", label: "State", hint: "State income tax", tone: "text-tax", topic: "tax", cell: (r, d) => dash(r.math.stateTax, d) },
+    { id: "ctax", label: "From conversion", hint: "How much of the year's tax the Roth conversion causes", tone: "text-tax", topic: "conversion", cell: (r, d) => dash(r.math.conversionTax, d) },
+    { id: "irmaa", label: "Medicare extra", hint: "Medicare (IRMAA) surcharge, set by income two years earlier", topic: "medicare", cell: (r, d) => dash(r.irmaa, d) },
   ];
   const balanceCols: Col[] = [
-    { id: "s", label: "Start", hint: "All accounts at the start of the year", cell: (r, d) => dash(r.startBalances.total, d) },
-    { id: "g", label: "+ growth", hint: "Investment growth and interest during the year", tone: "text-gain", cell: (r, d) => dash(r.math.growth, d) },
-    { id: "ep", label: "End pre-tax", hint: "IRA/401k at year-end", tone: "text-deferred", cell: (r, d) => dash(r.math.endBuckets.pretax, d) },
-    { id: "er", label: "End Roth", hint: "Roth at year-end", tone: "text-roth", cell: (r, d) => dash(r.math.endBuckets.roth, d) },
-    { id: "et", label: "End taxable", hint: "Cash and brokerage at year-end", tone: "text-taxable", cell: (r, d) => dash(r.math.endBuckets.taxable, d) },
+    { id: "s", label: "Start", hint: "All accounts at the start of the year", topic: "accounts", cell: (r, d) => dash(r.startBalances.total, d) },
+    { id: "g", label: "+ growth", hint: "Investment growth and interest during the year", tone: "text-gain", topic: "accounts", cell: (r, d) => dash(r.math.growth, d) },
+    { id: "ep", label: "End pre-tax", hint: "IRA/401k at year-end", tone: "text-deferred", topic: "accounts", cell: (r, d) => dash(r.math.endBuckets.pretax, d) },
+    { id: "er", label: "End Roth", hint: "Roth at year-end", tone: "text-roth", topic: "accounts", cell: (r, d) => dash(r.math.endBuckets.roth, d) },
+    { id: "et", label: "End taxable", hint: "Cash and brokerage at year-end", tone: "text-taxable", topic: "accounts", cell: (r, d) => dash(r.math.endBuckets.taxable, d) },
   ];
 
   const pretaxCell = (r: ProjectionRow, d: number) => {
@@ -169,21 +206,49 @@ export function YearTable({
     );
   };
 
-  const sections: { id: string; label: string; cols: Col[] }[] = [
+  type Section = { id: string; label: string; cols: Col[] };
+  const roll = accountCols("roll");
+  const perAccount: Section[] = on("accounts")
+    ? [
+        ...(roll.length ? [{ id: "aroll", label: "Roll over from each account", cols: roll }] : []),
+        ...[accountCols("rmd")].filter((c) => c.length).map((cols) => ({ id: "armd", label: "RMD from each account", cols })),
+      ]
+    : [];
+  const personSections = (w: Who): Section[] => [
     { id: "conv", label: "Rollover", cols: [
-      { id: "conv", label: editable ? "IRA → Roth ✎" : "IRA → Roth", hint: "Converted from pre-tax to Roth: moved, not spent", tone: "text-roth", cell: convCell },
+      { id: "conv", label: "IRA → Roth", hint: `Converted from ${name(w)}'s own accounts to ${name(w)}'s own Roth`, tone: "text-roth", topic: "conversion", who: w, cell: (r, d) => dash(r.math.conversionBy[w], d) },
     ] },
+    ...perAccount,
+    { id: "out", label: `From ${name(w)}'s accounts`, cols: [
+      { id: "rmd", label: "RMD minimum", hint: `The least ${name(w)} must take`, tone: "text-deferred", topic: "rmd", who: w, cell: (r, d) => dash(add(mine(r, w), (a) => a.rmd), d) },
+      { id: "pre", label: "IRA/401k", hint: "Total from pre-tax accounts, RMD included", tone: "text-deferred", topic: "withdrawals", who: w, cell: (r, d) => dash(r.math.pretaxBy[w], d) },
+      { id: "txb", label: "Cash & broker.", hint: "Taken from savings and brokerage", tone: "text-taxable", topic: "withdrawals", who: w, cell: (r, d) => dash(add(mine(r, w).filter((a) => a.bucket === "taxable"), (a) => a.withdrawn), d) },
+      { id: "rth", label: "Roth", hint: "Taken from Roth, tax-free", tone: "text-roth", topic: "withdrawals", who: w, cell: (r, d) => dash(add(mine(r, w).filter((a) => a.bucket === "roth"), (a) => a.withdrawn), d) },
+    ] },
+    { id: "need", label: `${name(w)}'s year`, cols: [
+      { id: "ss", label: "Social Security", hint: "Checks that arrive this year", tone: "text-ss", topic: "ss", who: w, cell: (r, d) => dash(r.math.ssBy[w], d) },
+      { id: "bs", label: "Start", hint: `${name(w)}'s accounts at the start of the year`, topic: "accounts", who: w, cell: (r, d) => dash(add(mine(r, w), (a) => a.start), d) },
+      { id: "bg", label: "+ growth", hint: "Investment growth and interest", tone: "text-gain", topic: "accounts", who: w, cell: (r, d) => dash(add(mine(r, w), (a) => a.growth), d) },
+      { id: "be", label: "Left at end", hint: `${name(w)}'s accounts at year-end`, topic: "accounts", who: w, cell: (r, d) => <span className="font-semibold">{dash(add(mine(r, w), (a) => a.end), d)}</span> },
+    ] },
+    ...(on("rmd") ? [{ id: "rmd", label: "RMD math", cols: rmdCols }] : []),
+  ];
+  const sections: Section[] = view !== "both" ? personSections(view) : [
+    { id: "conv", label: "Rollover", cols: [
+      { id: "conv", label: editable ? "IRA → Roth ✎" : "IRA → Roth", hint: "Converted from pre-tax to Roth: moved, not spent", tone: "text-roth", topic: "conversion", cell: convCell },
+    ] },
+    ...perAccount,
     { id: "out", label: "Withdrawals", cols: [
-      { id: "rmd", label: "RMD minimum", hint: "The least you must take from pre-tax accounts (already inside the IRA column)", tone: "text-deferred", cell: (r, d) => dash(r.rmd, d) },
-      { id: "pre", label: editable ? "IRA/401k ✎" : "IRA/401k", hint: "Total taken from pre-tax accounts, RMD included", tone: "text-deferred", cell: pretaxCell },
-      { id: "txb", label: "Cash & broker.", hint: "Taken from savings and brokerage", tone: "text-taxable", cell: (r, d) => dash(r.fromTaxable, d) },
-      { id: "rth", label: "Roth", hint: "Taken from Roth, tax-free", tone: "text-roth", cell: (r, d) => dash(r.fromRoth, d) },
+      { id: "rmd", label: "RMD minimum", hint: "The least you must take from pre-tax accounts (already inside the IRA column)", tone: "text-deferred", topic: "rmd", cell: (r, d) => dash(r.rmd, d) },
+      { id: "pre", label: editable ? "IRA/401k ✎" : "IRA/401k", hint: "Total taken from pre-tax accounts, RMD included", tone: "text-deferred", topic: "withdrawals", cell: pretaxCell },
+      { id: "txb", label: "Cash & broker.", hint: "Taken from savings and brokerage", tone: "text-taxable", topic: "withdrawals", cell: (r, d) => dash(r.fromTaxable, d) },
+      { id: "rth", label: "Roth", hint: "Taken from Roth, tax-free", tone: "text-roth", topic: "withdrawals", cell: (r, d) => dash(r.fromRoth, d) },
     ] },
     { id: "need", label: "The year", cols: [
-      { id: "inc", label: "Income", hint: "Social Security, pension, work and other income", tone: "text-ss", cell: (r, d) => dash(income(r), d) },
-      { id: "spend", label: "Spending", hint: "What you plan to spend, after tax", cell: (r, d) => dash(r.spendingTarget, d) },
-      { id: "tax", label: "Total tax", hint: "The year's full income tax, conversion included", tone: "text-tax", cell: (r, d) => dash(r.tax, d) },
-      { id: "end", label: "Left at end", hint: "Everything left in all accounts at year-end", cell: (r, d) => <span className={r.shortfall ? "font-semibold text-tax" : "font-semibold"}>{moneyCompact(r.endTotal * d)}</span> },
+      { id: "inc", label: "Income", hint: "Social Security, pension, work and other income", tone: "text-ss", topic: "spending", cell: (r, d) => dash(income(r), d) },
+      { id: "spend", label: "Spending", hint: "What you plan to spend, after tax", topic: "spending", cell: (r, d) => dash(r.spendingTarget, d) },
+      { id: "tax", label: "Total tax", hint: "The year's full income tax, conversion included", tone: "text-tax", topic: "tax", cell: (r, d) => dash(r.tax, d) },
+      { id: "end", label: "Left at end", hint: "Everything left in all accounts at year-end", topic: "accounts", cell: (r, d) => <span className={r.shortfall ? "font-semibold text-tax" : "font-semibold"}>{moneyCompact(r.endTotal * d)}</span> },
     ] },
     ...(on("rmd") ? [{ id: "rmd", label: "RMD math (each person's own)", cols: rmdCols }] : []),
     ...(on("income") ? [{ id: "income", label: "Income", cols: incomeCols }] : []),
@@ -201,13 +266,38 @@ export function YearTable({
     a.click();
     setTimeout(() => URL.revokeObjectURL(url), 1500);
   };
+  // Every figure opens its math; the two you can type in open it from the year's row.
+  const cellOf = (c: Col, r: ProjectionRow, d: number) => {
+    const shown = c.cell(r, d);
+    if (!c.topic || shown === "—" || (editing && (c.id === "conv" || c.id === "pre"))) return shown;
+    return <M t={c.topic} year={r.year} who={c.who ?? view} className="quiet">{shown}</M>;
+  };
   const chip = (active: boolean) =>
     `press rounded-full border px-2.5 py-1 text-[12px] font-medium ${active ? "border-primary bg-primary/10 text-primary" : "border-border text-foreground/65"}`;
 
   if (!rows.length) return null;
+  const editing = editable && view === "both";
   return (
+    <MathScope household={household} projection={projection}>
     <div className={className}>
-      {editable && (
+      {couple && (
+        <div className="mb-2 flex flex-wrap items-center gap-2 text-[12px] text-foreground/70">
+          <div role="group" aria-label="Whose numbers" className="inline-flex rounded-xl bg-foreground/[0.06] p-0.5">
+            {(["both", "self", "spouse"] as View[]).map((v) => (
+              <button
+                key={v}
+                onClick={() => setView(v)}
+                aria-pressed={view === v}
+                className={`press rounded-[10px] px-3 py-1.5 text-[13px] font-semibold lg:py-1 ${view === v ? "bg-card text-primary shadow-sm" : "text-foreground/70"}`}
+              >
+                {v === "both" ? "Together" : name(v)}
+              </button>
+            ))}
+          </div>
+          {view !== "both" && <span>{editable ? `Only what's in ${name(view)}'s name. Choose Together to change an amount.` : `Only what's in ${name(view)}'s name.`}</span>}
+        </div>
+      )}
+      {editing && (
         <BulkEditor
           rows={rows}
           defl={defl}
@@ -218,7 +308,7 @@ export function YearTable({
           }}
         />
       )}
-      {editable && (
+      {editing && (
         <div className="mb-2 flex flex-wrap items-center gap-x-2 gap-y-1 text-[12px] text-foreground/70">
           <label className="flex items-center gap-1.5">
             Roth conversions in years I don&apos;t set:
@@ -253,7 +343,7 @@ export function YearTable({
         <button onClick={() => chooseGroups(all ? [] : GROUPS.map((g) => g.id))} aria-pressed={all} className={chip(all)}>
           {all ? "✓ All the math" : "Show all the math"}
         </button>
-        {GROUPS.map((g) => (
+        {GROUPS.filter((g) => view === "both" || g.id === "accounts" || g.id === "rmd").map((g) => (
           <button
             key={g.id}
             onClick={() => chooseGroups(on(g.id) ? groups.filter((x) => x !== g.id) : [...groups, g.id])}
@@ -289,7 +379,8 @@ export function YearTable({
                 <th className="sticky left-0 top-6 z-20 whitespace-nowrap border-b border-border bg-card px-2 py-1 text-left font-medium">Year · age</th>
                 {sections.flatMap((s) =>
                   s.cols.map((c, i) => (
-                    <th key={`${s.id}-${c.id}`} title={c.hint} className={`sticky top-6 z-10 whitespace-nowrap border-b border-border bg-card px-2 py-1 font-medium ${i === 0 ? "border-l border-l-border/60" : ""}`}>
+                    <th key={`${s.id}-${c.id}`} title={c.hint} className={`sticky top-6 z-10 whitespace-nowrap border-b align-bottom border-border bg-card px-2 py-1 font-medium ${i === 0 ? "border-l border-l-border/60" : ""}`}>
+                      {c.owner && <span className="block text-[10px] font-semibold text-foreground/80">{c.owner}</span>}
                       {c.label}
                     </th>
                   )),
@@ -321,7 +412,7 @@ export function YearTable({
                       {sections.flatMap((s) =>
                         s.cols.map((c, i) => (
                           <td key={`${s.id}-${c.id}`} className={`whitespace-nowrap border-b border-border/50 px-2 py-1 ${i === 0 ? "border-l border-l-border/60" : ""} ${c.tone ?? "text-foreground/75"} ${tint}`}>
-                            {c.cell(r, d)}
+                            {cellOf(c, r, d)}
                           </td>
                         )),
                       )}
@@ -343,15 +434,16 @@ export function YearTable({
         </div>
       </div>
       <p className="mt-1.5 text-[11px] leading-relaxed text-foreground/65">
-        {editable && (
+        {editing && (
           <>
             Click any <strong>IRA/401k</strong> or <strong>IRA → Roth</strong>{" "}amount to type your own (200k works too); clear it to go back to the plan&apos;s amount.
             An IRA withdrawal can&apos;t go below that year&apos;s RMD; anything you don&apos;t spend is saved.{" "}
           </>
         )}
-        Tap a year to see its math written out. Amounts are in {real ? "today's" : "future"} dollars.
+        Click any other number to see how it&apos;s figured, account by account, or a year to see its sums. Amounts are in {real ? "today's" : "future"} dollars.
       </p>
     </div>
+    </MathScope>
   );
 }
 
@@ -531,6 +623,12 @@ function YearMathPanel({ r, d, name, people }: { r: ProjectionRow; d: number; na
         })}
         {m.deceased && ` · ${name(m.deceased)} has passed away in this plan, and their accounts are ${name(m.deceased === "self" ? "spouse" : "self")}'s now`}
         . Filing {m.filingStatus === "mfj" ? "jointly" : "single"}.
+      </div>
+      <div className="mb-3 flex flex-wrap items-center gap-1.5">
+        <span className="text-[12px] text-foreground/70">Account by account:</span>
+        {(["rmd", "conversion", "withdrawals", "tax", "accounts"] as const).map((t) => (
+          <SeeMath key={t} t={t} year={r.year}>{TOPIC_LABEL[t]}</SeeMath>
+        ))}
       </div>
       <div className="grid gap-x-6 gap-y-3 md:grid-cols-2">
         <Sum

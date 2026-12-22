@@ -1,13 +1,15 @@
 "use client";
 
-import { useMemo, useState, useEffect } from "react";
+import { M, MathBar, MathScope } from "@/components/MathPopup";
+import { compareBreakdown, oddsBreakdown } from "@/lib/breakdown";
+import { ReactNode, useMemo, useState, useEffect } from "react";
 import Link from "next/link";
 import { TAX_SOURCE_META } from "@/lib/conversionTaxText";
 import { useStore } from "@/components/HouseholdProvider";
 import { adjustedAnnualBenefit } from "@/lib/socialSecurity";
 import { YearTable } from "@/components/YearTable";
 import { Card, PageTitle, SectionTitle, Stat, Pill, Disclaimer, Callout, Explainer, Info, PageSkeleton, DesktopOnly, Collapsible, AdjustLink } from "@/components/ui";
-import { StackedArea, Bars, CompareBars, AnimatedNumber, FanChart } from "@/components/charts";
+import { StackedArea, Bars, CompareBars, AnimatedNumber, FanChart, useChartWidth } from "@/components/charts";
 import { projectLifetime } from "@/lib/projection";
 import { detectMilestones } from "@/lib/milestones";
 import { activeAssumptions, conversionImpact } from "@/lib/planContext";
@@ -26,6 +28,7 @@ import { SurvivorCard } from "@/components/SurvivorCard";
 import { safeSpendFor } from "@/components/spendingOdds";
 import { money, moneyCompact, percent } from "@/lib/format";
 import { HEX } from "@/lib/palette";
+import { rmdStartAge } from "@/lib/tax/constants";
 import { SOURCES } from "@/lib/sources";
 
 /** Monte-Carlo run count for the headline confidence check. */
@@ -209,7 +212,23 @@ export default function ProjectionPage() {
   const firstRmd = rows.find((r) => r.rmd > 0);
   const peakRmd = rows.reduce((m, r) => Math.max(m, r.rmd), 0);
 
+  const convMath = () => compareBreakdown("With and without Roth conversions", [{ label: "With conversions", proj: conv!.withConv }, { label: "Without", proj: conv!.noConv }], settings.heirTaxRate);
+  const orderMath = () => compareBreakdown("Pre-tax first or brokerage first", [{ label: "Pre-tax first", proj: smart }, { label: "Brokerage first", proj: conventional }], settings.heirTaxRate);
+  // Each spouse's RMDs start in their own year, so say so for each.
+  const rmdWho = (["self", "spouse"] as const)
+    .map((w) => {
+      const own = rows.filter((x) => x.rmdByOwner.some((d) => d.owner === w && d.amount > 0.5));
+      if (!own.length) return null;
+      const at = (x: (typeof rows)[number]) => x.rmdByOwner.find((d) => d.owner === w)!.amount;
+      const p = household[w];
+      const age = own[0].year - p.birthYear;
+      const top = own.reduce((m, x) => (at(x) > at(m) ? x : m));
+      return { w, name: p.label || (w === "self" ? "You" : "Spouse"), year: own[0].year, age, started: own[0].year === startYr && age > rmdStartAge(p.birthYear), first: at(own[0]), peak: at(top), peakYear: top.year };
+    })
+    .filter((x) => x != null);
+
   return (
+    <MathScope household={household} projection={chosen}>
     <div>
       <PageTitle title="Lifetime forecast" subtitle="Will your money last, and how much can you safely spend?" />
 
@@ -217,17 +236,17 @@ export default function ProjectionPage() {
       <SectionTitle hint={STRATEGY_META[settings.strategy].label}>If you follow this plan</SectionTitle>
       <Card>
         <div className="grid grid-cols-3 gap-y-4">
-          <Stat label="Lifetime tax (fed + IL)" tone="tax" value={<AnimatedNumber value={lifetimeTaxDisp} format={moneyCompact} />} />
+          <Stat label="Lifetime tax (fed + IL)" tone="tax" value={<M t="lifetimeTax"><AnimatedNumber value={lifetimeTaxDisp} format={moneyCompact} /></M>} />
           <Stat
             label={`After-tax estate at ${settings.endAge}`}
             tone="gain"
-            value={<AnimatedNumber value={endingAfterTaxDisp} format={moneyCompact} />}
+            value={<M t="estate"><AnimatedNumber value={endingAfterTaxDisp} format={moneyCompact} /></M>}
             sub={`${moneyCompact(endingGrossDisp)} before deferred tax`}
           />
           <Stat
             label="Plan confidence"
             tone={!mc ? "default" : mc.successPct >= 0.8 ? "gain" : mc.successPct >= 0.6 ? "default" : "tax"}
-            value={mc ? `${Math.round(mc.successPct * 100)}%` : "···"}
+            value={mc ? <M b={() => oddsBreakdown({ frac: mc.successPct, runs: mc.runs, endAge: settings.endAge, spending: household.annualSpending })}>{`${Math.round(mc.successPct * 100)}%`}</M> : "···"}
             sub={mc ? `${Math.round(mc.successCI[0] * 100)}–${Math.round(mc.successCI[1] * 100)}% likely range` : "calculating…"}
           />
         </div>
@@ -417,7 +436,7 @@ export default function ProjectionPage() {
         <Info q="Why percentiles instead of “average ± standard deviation”?" sources={[]}>
           <p className="mb-1.5">
             The randomness <em>input</em> is your portfolio&apos;s volatility — a standard deviation (~{percent(rm.volatility, 0)} a
-            year here) applied to a {percent(rm.expected, 1)} expected return, drawn lognormally so a year can&apos;t lose
+            year here) applied to a {percent(rm.expected, 1)}{" "}expected return, drawn lognormally so a year can&apos;t lose
             more than 100%.
           </p>
           <p className="mb-1.5">
@@ -618,12 +637,23 @@ export default function ProjectionPage() {
       {/* RMD ramp */}
       <SectionTitle>Required minimum distributions</SectionTitle>
       {firstRmd ? (
-        <Callout tone="info" icon="📌" title={`RMDs begin in ${firstRmd.year} (age ${firstRmd.selfAge})`}>
-          Your first required withdrawal is about <strong>{money(firstRmd.rmd)}</strong>, rising to roughly{" "}
-          <strong>{money(peakRmd)}</strong> at the peak as the IRS divisor shrinks. RMDs are taxed as ordinary
-          income whether you need the cash or not. <strong>The plan always takes at least the RMD</strong>{" "}(it
-          comes out first), so you&apos;ll never under-withdraw — the year-by-year table below shows the pre-tax
-          column meeting or exceeding it.
+        <Callout
+          tone="info"
+          icon="📌"
+          title={rmdWho.map((x) => (rmdWho.length === 1 && !spouseIsReal(household) ? (x.started ? "You're already taking RMDs" : `RMDs begin in ${x.year} (age ${x.age})`) : `${x.name}: ${x.started ? "already taking RMDs" : `RMDs begin in ${x.year} (age ${x.age})`}`)).join(" · ")}
+        >
+          {rmdWho.map((x) => (
+            <span key={x.w} className="block">
+              {rmdWho.length > 1 || spouseIsReal(household) ? `${x.name}'s` : "Your"} {x.started ? `${x.year} RMD` : "first RMD"} is about{" "}
+              <strong><M t="rmd" year={x.year} who={x.w}>{money(x.first)}</M></strong>
+              {x.peak > x.first + 1 && <>, and the largest is about <strong><M t="rmd" year={x.peakYear} who={x.w}>{money(x.peak)}</M></strong> in {x.peakYear}</>}.
+            </span>
+          ))}
+          <span className="mt-1.5 block">
+            Each account has its own RMD, figured from its own balance and its owner&apos;s age, and one spouse&apos;s RMD can never come out of the
+            other&apos;s accounts. RMDs are taxed as ordinary income whether you need the cash or not. <strong>The plan always takes at least the RMD.</strong>
+          </span>
+          <MathBar topics={["rmd", "rmdYears"]} label="By account:" className="mt-2" />
         </Callout>
       ) : (
         <Callout tone="good" icon="🌱" title="No RMDs within this horizon">
@@ -685,7 +715,7 @@ export default function ProjectionPage() {
             <div className="font-semibold">Conversion plan {settings.useConversions ? "on" : "off"}</div>
             <p className="text-[12px] text-foreground/65">
               {settings.useConversions
-                ? `Rolls about ${moneyCompact(conv.avgAnnualConversion)}/yr through ${conv.windowEndYear} (${moneyCompact(conv.totalConverted)} total).`
+                ? <>Rolls about <M t="conversionYears">{moneyCompact(conv.avgAnnualConversion)}/yr</M> through {conv.windowEndYear} (<M t="conversionYears">{moneyCompact(conv.totalConverted)}</M> total).</>
                 : `No Roth conversions in the current plan. Turned on, it would roll about ${moneyCompact(conv.avgAnnualConversion)}/yr (${moneyCompact(conv.totalConverted)} total).`}
             </p>
             {settings.useConversions && (
@@ -711,17 +741,18 @@ export default function ProjectionPage() {
             { label: "With conversions", value: conv.peakRmdWithConversions, color: conv.peakRmdWithConversions < conv.peakRmdBaseline ? HEX.gain : HEX.tax },
           ]}
           format={(n) => money(n)}
+          math={convMath}
         />
         <div className="mt-5 grid grid-cols-3 gap-2">
-          <MiniBox label="Rolled to Roth" value={moneyCompact(conv.totalConverted)} tone="roth" />
+          <MiniBox label="Rolled to Roth" value={<M b={convMath}>{moneyCompact(conv.totalConverted)}</M>} tone="roth" />
           <MiniBox
             label="After-tax wealth"
-            value={(conv.estateGain >= 0 ? "+" : "−") + moneyCompact(Math.abs(conv.estateGain))}
+            value={<M b={convMath}>{(conv.estateGain >= 0 ? "+" : "−") + moneyCompact(Math.abs(conv.estateGain))}</M>}
             tone={conv.estateGain >= 0 ? "gain" : "tax"}
           />
           <MiniBox
             label="Lifetime tax"
-            value={(conv.lifetimeTaxDelta >= 0 ? "+" : "−") + moneyCompact(Math.abs(conv.lifetimeTaxDelta))}
+            value={<M b={convMath}>{(conv.lifetimeTaxDelta >= 0 ? "+" : "−") + moneyCompact(Math.abs(conv.lifetimeTaxDelta))}</M>}
             tone={conv.lifetimeTaxDelta <= 0 ? "gain" : "tax"}
           />
         </div>
@@ -744,6 +775,7 @@ export default function ProjectionPage() {
             { label: "Brokerage-first (conventional)", value: real ? conventional.lifetimeTaxReal : conventional.lifetimeTax, color: savings >= 0 ? HEX.tax : HEX.gain },
           ]}
           format={(n) => money(n)}
+          math={orderMath}
         />
         <p className="mb-2 mt-5 text-[13px] text-foreground/70">After-tax estate left at age {settings.endAge}:</p>
         <CompareBars
@@ -752,6 +784,7 @@ export default function ProjectionPage() {
             { label: "Brokerage-first (conventional)", value: real ? conventional.endingEstateAfterTaxReal : conventional.endingEstateAfterTax, color: estateGain >= 0 ? HEX.taxable : HEX.gain },
           ]}
           format={(n) => money(n)}
+          math={orderMath}
         />
         {(() => {
           // Say who wins on each measure, from the numbers above, and which one
@@ -808,6 +841,7 @@ export default function ProjectionPage() {
         <Disclaimer />
       </div>
     </div>
+    </MathScope>
   );
 }
 
@@ -823,7 +857,7 @@ function toneBorder(tone: "info" | "warn" | "good"): string {
   return tone === "warn" ? "border-l-tax" : tone === "good" ? "border-l-gain" : "border-l-ss";
 }
 
-function MiniBox({ label, value, tone }: { label: string; value: string; tone?: "gain" | "tax" | "roth" }) {
+function MiniBox({ label, value, tone }: { label: string; value: ReactNode; tone?: "gain" | "tax" | "roth" }) {
   const color =
     tone === "gain" ? "text-gain" : tone === "tax" ? "text-tax" : tone === "roth" ? "text-roth" : "text-foreground";
   return (
@@ -950,6 +984,7 @@ function LongevityCard({
   real: boolean;
 }) {
   void real;
+  const [box, W] = useChartWidth(320);
   const thisYear = new Date().getFullYear();
   const selfAge = thisYear - household.self.birthYear;
   const hasSpouse = !!household.spouse && household.spouse.birthYear > 1900;
@@ -967,7 +1002,7 @@ function LongevityCard({
   const leSpouse = spouseInfo ? lifeExpectancy(spouseAge!, paramsFor(settings.spouseSex)) : null;
 
   // Chart geometry: x = self age across the curve, y = probability 0..1.
-  const W = 320, H = 120, padL = 6, padR = 6, padT = 8, padB = 16;
+  const H = 170, padL = 10, padR = 10, padT = 8, padB = 20;
   const a0 = curve[0].age, a1 = curve[curve.length - 1].age;
   const xOf = (age: number) => padL + ((age - a0) / (a1 - a0)) * (W - padL - padR);
   const yOf = (p: number) => padT + (1 - p) * (H - padT - padB);
@@ -1009,10 +1044,11 @@ function LongevityCard({
 
       {/* Survival curve */}
       <div className="mt-3 rounded-xl border border-border bg-background/40 p-2">
+        <div ref={box}>
         <svg viewBox={`0 0 ${W} ${H}`} className="w-full" role="img" aria-label={`Survival probability by ${household.self.label || "your"} age`}>
           {/* 10% tail reference line */}
           <line x1={padL} y1={y10} x2={W - padR} y2={y10} stroke={HEX.tax} strokeDasharray="3 3" strokeOpacity={0.5} />
-          <text x={padL + 1} y={y10 - 2} fontSize="8" fill={HEX.tax} fillOpacity={0.8}>10% still alive</text>
+          <text x={padL + 1} y={y10 - 4} fontSize="11" fill={HEX.tax} fillOpacity={0.8}>10% still alive</text>
           {/* either-alive area + lines */}
           <path d={eitherArea} fill={HEX.primary} fillOpacity={0.1} />
           {spouseInfo && <path d={lineFor("self")} fill="none" stroke={HEX.ss} strokeWidth={1.2} strokeOpacity={0.7} />}
@@ -1020,16 +1056,17 @@ function LongevityCard({
           <path d={lineFor("either")} fill="none" stroke={HEX.primary} strokeWidth={2} />
           {/* chosen plan-to age marker */}
           <line x1={endX} y1={padT} x2={endX} y2={H - padB} stroke={HEX.accent} strokeWidth={1.5} />
-          <text x={endX} y={padT + 6} fontSize="8" fill={HEX.accent} textAnchor={endX > W / 2 ? "end" : "start"}>
+          <text x={endX} y={padT + 9} fontSize="11" fill={HEX.accent} textAnchor={endX > W / 2 ? "end" : "start"}>
             plan to {settings.endAge}
           </text>
           {/* x-axis age ticks */}
           {[a0, 80, 90, 100, a1].filter((v, i, arr) => arr.indexOf(v) === i && v >= a0 && v <= a1).map((age) => (
-            <text key={age} x={xOf(age)} y={H - 4} fontSize="8" fill="currentColor" fillOpacity={0.45} textAnchor="middle">
+            <text key={age} x={xOf(age)} y={H - 4} fontSize="11" fill="currentColor" fillOpacity={0.65} textAnchor="middle">
               {age}
             </text>
           ))}
         </svg>
+        </div>
         <div className="mt-1 flex flex-wrap gap-x-4 gap-y-1 px-1 text-[10px]">
           <Key color={HEX.primary} label={spouseInfo ? "Either of you alive" : "Alive"} />
           {spouseInfo && <Key color={HEX.ss} label={`${household.self.label || "You"} alive`} />}

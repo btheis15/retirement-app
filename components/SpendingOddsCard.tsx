@@ -3,6 +3,8 @@
 import { useEffect, useState } from "react";
 import { KeepBalanceBlock } from "@/components/KeepBalance";
 import { Info, AdjustLink } from "@/components/ui";
+import { M } from "@/components/MathPopup";
+import { oddsBreakdown } from "@/lib/breakdown";
 import { activeAssumptions } from "@/lib/planContext";
 import { computeMonteCarlo } from "@/lib/mcClient";
 import { returnModel } from "@/lib/returns";
@@ -113,6 +115,8 @@ export function SpendingOddsCard({
   const gap = safe != null ? safe - base : 0;
   const startTotal = household.accounts.reduce((s, a) => s + a.balance, 0);
   const endReal = atPlan?.endingWealthReal.p50;
+  const oddsAt = (yearly: number) => () =>
+    oddsBreakdown({ frac: pctAt.get(yearly) ?? 0, runs: 1000, endAge: settings.endAge, spending: yearly });
   const upTo = atLeast ? "at least" : "up to";
 
   return (
@@ -120,7 +124,7 @@ export function SpendingOddsCard({
       {safe != null ? (
         <>
           <h2 className="text-[19px] font-semibold leading-snug text-foreground">
-            You can safely spend {upTo} {money(safe)} a year ({money(safe / 12)} a month), {who}
+            You can safely spend {upTo} <M b={oddsAt(safe)}>{money(safe)} a year</M> ({money(safe / 12)} a month), {who}
           </h2>
           <p className="mt-1 text-[15px] leading-snug">
             &ldquo;Safely&rdquo; means your money still lasts to age {settings.endAge}{" "}in at least 900 of 1,000 simulated markets (90%)
@@ -189,7 +193,7 @@ export function SpendingOddsCard({
                   <div className="mt-1.5 flex flex-wrap items-center gap-x-3 gap-y-1">
                     <DotArray n={n} />
                     <span>
-                      Lasts to age {settings.endAge} in <strong>{oddsText(pct)}</strong>
+                      Lasts to age {settings.endAge} in <strong><M b={oddsAt(yearly)}>{oddsText(pct)}</M></strong>
                       <span className="text-foreground/65"> — {tone(pct)}</span>
                     </span>
                   </div>

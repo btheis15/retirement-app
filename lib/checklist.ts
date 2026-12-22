@@ -16,6 +16,7 @@ import { Account, Household, bucketOf, pretaxOrderChosen, pretaxOrderFor, splitT
 import { YearPlan, pretaxTakes } from "./optimizer";
 import { money } from "./format";
 import { TAX_SOURCE_META, conversionSteps } from "./conversionTaxText";
+import { rmdPool, rmdPoolText } from "./yearDetail";
 
 export interface ChecklistItem {
   /** Emoji-ish grouping for tone/icon. */
@@ -30,6 +31,10 @@ export interface ChecklistItem {
    *  when the pre-tax withdrawals still to come are too small), and the
    *  estimated-payment dates and amount each. */
   withholdPct?: number;
+  /** Whose item it is, when it belongs to one spouse. */
+  who?: "self" | "spouse";
+  /** Exactly which accounts, whose, and how much each (adds to `amount`). */
+  accounts?: { label: string; owner: string; amount: number; note?: string }[];
   estimates?: { due: string[]; each: number };
 }
 
@@ -75,6 +80,7 @@ export function buildChecklist(
     withdrawn?: number;
   },
 ): ChecklistItem[] {
+  const spouseIsReal = household.spouse.birthYear > 1900;
   const items: ChecklistItem[] = [];
   const accounts = household.accounts;
   const pretax = accounts.filter((a) => bucketOf(a.kind) === "pretax" && a.balance > 0);
@@ -85,18 +91,24 @@ export function buildChecklist(
   // 1) RMDs — per person, from that person's OWN accounts (legal requirement).
   for (const d of plan.rmdDetails.filter((x) => x.amount > 0.5)) {
     const name = d.owner === "spouse" ? household.spouse.label || "Spouse" : household.self.label || "You";
-    const own = pretax.filter((a) => a.owner === d.owner);
-    const split = proRata(own, d.amount);
+    // A single person's accounts can still be marked as the placeholder spouse's.
+    const own = pretax.filter((a) => a.owner === d.owner || (!spouseIsReal && d.owner === "self"));
+    const split = own.map((account) => ({ account, take: d.factor > 0 ? account.balance / d.factor : 0 })).filter((x) => x.take > 0.5);
+    const their = name === "You" ? "your" : "their";
+    const iras = split.filter((x) => rmdPool(x.account) === "ira").length;
+    const alone = split.filter((x) => rmdPool(x.account) === "own").length;
     items.push({
       kind: "rmd",
       amount: d.amount,
       deadline: "Dec 31",
-      title: `Take ${name}'s required RMD: ${money(d.amount)}`,
+      title: `Take ${name === "You" ? "your" : `${name}'s`} required RMD: ${money(d.amount)}`,
+      who: spouseIsReal ? d.owner : undefined,
+      accounts: split.map((x) => ({ label: x.account.label || x.account.kind, owner: name, amount: x.take, note: split.length > 1 ? rmdPoolText(x.account, own, name) : undefined })),
       detail:
         (split.length > 1
-          ? `From ${name === "You" ? "your" : "their"} own pre-tax accounts — any mix works, e.g. ${list(
+          ? `From ${their} own pre-tax accounts: ${list(
               split.map((s) => `${money(Math.round(s.take))} from ${acctName(household, s.account)}`),
-            )}. `
+            )}. ${iras > 1 ? "The IRAs' amounts can all come from any one of those IRAs. " : ""}${alone ? `A 401(k), 457(b) or TSP has to pay out its own amount. ` : ""}`
           : split.length === 1
             ? `From ${acctName(household, split[0].account)}. `
             : "") +
@@ -112,13 +124,14 @@ export function buildChecklist(
     accounts,
     pretaxTakes(household, accounts, plan.rmd, plan.rmdDetails, plan.year),
   );
+  const nameOf = (w: "self" | "spouse") => (w === "spouse" ? household.spouse.label || "Your spouse" : household.self.label || "You");
+  const listed = (takes: { account: Account; take: number }[]) =>
+    takes.map((x) => ({ label: x.account.label || x.account.kind, owner: x.account.owner === "spouse" && spouseIsReal ? nameOf("spouse") : nameOf("self"), amount: x.take }));
   const voluntaryPretax = Math.max(0, plan.withdrawals.pretax - plan.rmd);
   const voluntaryTakes = pretaxTakes(household, afterRmd, voluntaryPretax, [], plan.year);
   const afterWithdraw = less(afterRmd, voluntaryTakes);
   // Why those accounts: the user's own choice for the year (or, until they
   // make one, that it's split by balance and where to choose).
-  const spouseIsReal = household.spouse.birthYear > 1900;
-  const nameOf = (w: "self" | "spouse") => (w === "spouse" ? household.spouse.label || "Your spouse" : household.self.label || "You");
   const owners = new Set(pretax.map((a) => (a.owner === "spouse" && spouseIsReal ? "spouse" : "self")));
   const order = pretaxOrderFor(household, plan.year);
   const orderChosen = pretaxOrderChosen(household, plan.year);
@@ -141,7 +154,8 @@ export function buildChecklist(
     items.push({
       kind: "withdraw",
       amount: voluntaryPretax,
-      title: `Withdraw ${money(voluntaryPretax)} more from pre-tax (IRA / 401k)`,
+      accounts: listed(voluntaryTakes),
+      title: `Withdraw ${money(voluntaryPretax)} ${items.some((i) => i.kind === "rmd") ? "more " : ""}from pre-tax (IRA / 401k)`,
       detail:
         (split.length
           ? `${list(split.map((s) => `${money(Math.round(s.take))} from ${acctName(household, s.account)}`))}. `
@@ -212,6 +226,7 @@ export function buildChecklist(
     items.push({
       kind: "convert",
       amount: plan.conversion,
+      accounts: listed(pretaxTakes(household, afterWithdraw, plan.conversion, [], plan.year)),
       deadline: "Dec 31",
       title: `Convert ${money(plan.conversion)} from pre-tax to Roth${
         f ? (f.withheld > 0.5 ? ` — have ${money(f.withheld)} of it sent to the IRS for tax (withholding)` : " — choose no tax withholding") : ""

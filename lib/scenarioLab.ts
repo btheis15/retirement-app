@@ -159,6 +159,11 @@ export function perYearCSV(scenarios: Pick<Scenario, "label" | "projection">[]):
     "conversion_from_self", "conversion_from_spouse", "conversion_tax_from_savings_or_withheld", "leftover_saved", "medicare_from_savings",
     "growth", "end_pretax", "end_roth", "end_taxable",
   ];
+  // Then every account: its RMD, what's taken, what's rolled over, its year-end balance.
+  const accounts = new Map<string, string>();
+  for (const s of scenarios) for (const r of s.projection.rows) for (const a of r.detail?.accounts ?? [])
+    if (!accounts.has(a.id)) accounts.set(a.id, `${r.detail!.couple ? `${r.detail!.people[a.owner].label || a.owner}: ` : ""}${a.label || a.kind}`);
+  for (const label of accounts.values()) header.push(`${label} - RMD`, `${label} - withdrawn`, `${label} - converted or tax paid`, `${label} - year-end balance`);
   const rows: string[] = [];
   for (const s of scenarios) {
     for (const r of s.projection.rows) {
@@ -177,6 +182,10 @@ export function perYearCSV(scenarios: Pick<Scenario, "label" | "projection">[]):
           r.math.agi, r.math.deductions, r.math.taxableIncome, r.math.federalTax, r.math.stateTax, r.math.conversionTax, r.math.ficaTax,
           r.math.conversionBy.self, r.math.conversionBy.spouse, r.math.conversionTaxPaid, r.leftoverSaved, r.math.premiumFromSavings,
           r.math.growth, r.math.endBuckets.pretax, r.math.endBuckets.roth, r.math.endBuckets.taxable].map(Math.round),
+        ...[...accounts.keys()].flatMap((id) => {
+          const a = r.detail?.accounts.find((x) => x.id === id);
+          return [a?.rmd ?? 0, a?.withdrawn ?? 0, a?.converted ?? 0, a?.end ?? 0].map(Math.round);
+        }),
       ]));
     }
   }

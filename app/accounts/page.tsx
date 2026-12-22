@@ -1,6 +1,9 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { M, MathBar, MathScope } from "@/components/MathPopup";
+import { projectLifetime } from "@/lib/projection";
+import { activeAssumptions } from "@/lib/planContext";
 import { PlansCard } from "@/components/PlanSwitcher";
 import { useStore } from "@/components/HouseholdProvider";
 import { Card, PageTitle, SectionTitle, Pill, Disclaimer, AdjustLink } from "@/components/ui";
@@ -58,13 +61,15 @@ function fmtAge(years: number): string {
 }
 
 export default function AccountsPage() {
-  const { ready, mode, household, updateHousehold, upsertAccount, removeAccount, setMode, newExample, resetOwn } = useStore();
+  const { ready, mode, household, settings, updateHousehold, upsertAccount, removeAccount, setMode, newExample, resetOwn } = useStore();
   const [editing, setEditing] = useState<Account | null>(null);
   // Which import flow is open: "__new__" = the multi-account file flow, an
   // account id = "update this account from a fresh CSV".
   const [importing, setImporting] = useState<string | null>(null);
   // "± Adjust" — record a real withdrawal/deposit/move so balances track reality.
   const [adjusting, setAdjusting] = useState<AdjustPrefill | null>(null);
+
+  const proj = useMemo(() => (ready ? projectLifetime(household, activeAssumptions(settings)) : null), [ready, household, settings]);
 
   if (!ready) return <div className="h-screen" />;
 
@@ -78,6 +83,7 @@ export default function AccountsPage() {
   const num = (v: string) => Math.max(0, Number(v.replace(/[^0-9.]/g, "")) || 0);
 
   return (
+    <MathScope household={household} projection={proj}>
     <div>
       <PageTitle title="Your accounts" subtitle="All inputs stay on your device — nothing is uploaded." />
 
@@ -325,13 +331,14 @@ export default function AccountsPage() {
             return (
               <span key={w}>
                 {i > 0 && " · "}
-                <strong>{nameOf(w)}</strong>: {moneyCompact(own.total)} ({moneyCompact(own.pretax)} pre-tax, RMDs from age{" "}
+                <strong>{nameOf(w)}</strong>: <M t="savings" who={w}>{moneyCompact(own.total)}</M> ({moneyCompact(own.pretax)} pre-tax, RMDs from age{" "}
                 {rmdStartAge(household[w].birthYear)})
               </span>
             );
           })}
         </p>
       )}
+      {household.accounts.length > 0 && <MathBar topics={["savings", "rmdYears", "conversionYears", "accounts"]} label="What each account owes and does:" className="mb-2" />}
       <div className="space-y-2">
         {household.accounts.map((a) => (
           <AccountRow
@@ -398,6 +405,7 @@ export default function AccountsPage() {
         />
       )}
     </div>
+    </MathScope>
   );
 }
 

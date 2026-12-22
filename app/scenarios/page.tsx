@@ -18,6 +18,8 @@ import { hasYearEdits, NO_YEAR_EDITS, yearEditsPhrase } from "@/lib/yearEdits";
 import { projectLifetime } from "@/lib/projection";
 import { activeAssumptions } from "@/lib/planContext";
 import { ReturnMethodInfo } from "@/components/ReturnMethodInfo";
+import { M, MathScope } from "@/components/MathPopup";
+import { compareBreakdown } from "@/lib/breakdown";
 import { money, moneyCompact, percent } from "@/lib/format";
 import { HEX } from "@/lib/palette";
 import { SOURCES } from "@/lib/sources";
@@ -113,6 +115,7 @@ export default function ScenariosPage() {
     : [];
   const whyFor = (label: string) => whyNotes.find((n) => n.label === label);
 
+  const allMath = () => compareBreakdown("Your options, side by side", ranked.map((p) => ({ label: p.label, proj: p.projection })), settings.heirTaxRate);
   const goalMeta = GOAL_META[settings.goal];
 
   return (
@@ -211,7 +214,7 @@ export default function ScenariosPage() {
       <SectionTitle>The bottom line</SectionTitle>
       <Callout tone="good" icon="🏆" title="Most money left after tax">
         Of the options we compared, <strong>{mostWealth.label}</strong> leaves the most — about{" "}
-        <strong>{money(mostWealth.netWealth)}</strong> after tax at age {settings.endAge}
+        <strong><M b={allMath}>{money(mostWealth.netWealth)}</M></strong> after tax at age {settings.endAge}
         {mostWealth.id !== lowestTax.id ? <>. It isn&apos;t the lowest-tax option, but it comes out ahead.</> : <>, and it&apos;s also the lowest-tax option here.</>}
         {mostWealth.id !== "recommended" && recCard && (
           <span className="mt-1.5 block">
@@ -227,6 +230,7 @@ export default function ScenariosPage() {
         <CompareBars
           items={ranked.map((p) => ({ label: p.label, value: p.netWealth, color: p.id === mostWealth.id ? HEX.gain : HEX.taxable }))}
           format={(n) => money(n)}
+          math={allMath}
         />
         <Info q="How is &quot;after-tax money left&quot; calculated?">
           A pre-tax dollar still owes income tax when withdrawn, so to compare fairly we discount leftover pre-tax by your
@@ -243,6 +247,7 @@ export default function ScenariosPage() {
         <CompareBars
           items={ranked.map((p) => ({ label: p.label, value: p.lifetimeTax, color: p.id === lowestTax.id ? HEX.gain : HEX.tax }))}
           format={(n) => money(n)}
+          math={allMath}
         />
       </Card>
 
@@ -254,7 +259,8 @@ export default function ScenariosPage() {
           const isActive = p.id === "yours" || cardIsYours(p.config);
           const isRec = p.id === "recommended";
           return (
-            <Card as="div" key={p.id} className={isActive ? "border-primary/40 bg-primary/[0.03]" : ""}>
+            <MathScope key={p.id} household={household} projection={p.projection} note={`Plan: ${p.label}`}>
+            <Card as="div" className={isActive ? "border-primary/40 bg-primary/[0.03]" : ""}>
               <div className="flex items-start justify-between gap-2">
                 <div className="min-w-0">
                   <div className="font-semibold">{p.label}</div>
@@ -281,13 +287,13 @@ export default function ScenariosPage() {
               <div className="mt-3 grid grid-cols-2 gap-2">
                 <div className="rounded-xl border border-border bg-background/60 p-2">
                   <div className="text-[11px] text-foreground/65">After-tax money left</div>
-                  <div className="tabular text-[13px] font-semibold text-gain">{money(p.netWealth)}</div>
+                  <div className="tabular text-[13px] font-semibold text-gain"><M t="estate">{money(p.netWealth)}</M></div>
                   <div className="text-[10px] text-foreground/65">at age {settings.endAge}</div>
                 </div>
                 <div className="rounded-xl border border-border bg-background/60 p-2">
                   <div className="text-[11px] text-foreground/65">Lifetime tax</div>
-                  <div className="tabular text-[13px] font-semibold text-tax">{money(p.lifetimeTax)}</div>
-                  <div className="text-[10px] text-foreground/65">peak RMD {moneyCompact(p.projection.peakRmd)}</div>
+                  <div className="tabular text-[13px] font-semibold text-tax"><M t="lifetimeTax">{money(p.lifetimeTax)}</M></div>
+                  <div className="text-[10px] text-foreground/65">peak RMD <M t="rmdYears">{moneyCompact(p.projection.peakRmd)}</M></div>
                 </div>
               </div>
               <button
@@ -313,6 +319,7 @@ export default function ScenariosPage() {
                 {isActive && chosen ? "✓ Your plan" : isActive ? "Use this plan (the numbers assume it now)" : "Use this plan"}
               </button>
             </Card>
+            </MathScope>
           );
         })}
       </div>
