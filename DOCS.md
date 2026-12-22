@@ -58,11 +58,11 @@ After the questions, the app answers in a fixed order: **here's what to do → h
 
 ### The "no surprise decisions" rule
 
-Every decision the user is actually allowed to make has a corresponding **Setup step**. The walkthrough is the complete enumeration of the levers — spending, withdrawal strategy, Roth rollover/conversion amount, claim timing — so a user can never discover, deep in some settings panel, a consequential choice the guided flow never mentioned. Conversely, exploratory levers are kept from masquerading as commitments: in [`HouseholdProvider`](components/HouseholdProvider.tsx), dragging the spending dial on the built-in example is treated as a "what if I spent this much?" lever (`demoSpending`) that changes the example **in place** rather than silently forking the example into "your own data." Editing any real input does fork demo → own, but that is a deliberate, visible transition — not a surprise.
+Every decision the user is actually allowed to make has a corresponding **Setup step**. The walkthrough is the complete enumeration of the levers — spending, withdrawal strategy, Roth rollover/conversion amount, claim timing — so a user can never discover, deep in some settings panel, a consequential choice the guided flow never mentioned. Conversely, exploratory levers are kept from masquerading as commitments: in [`HouseholdProvider`](components/HouseholdProvider.tsx), changing the people, spending or retirement year on the built-in example is a "what if?" lever (`demoOverrides`) that changes the example **in place**. Entering real account balances on it starts a plan of the user's own from the example; plans they already have are never touched.
 
 ### Mobile vs. desktop content split
 
-The app is **mobile-first** ([`app/layout.tsx`](app/layout.tsx): `max-w-md` on phone, widening to `max-w-4xl`/`xl:max-w-5xl` with an `lg:pl-56` sidebar offset on desktop; bottom `TabBar` on phone, sidebar on desktop). The split is not just layout — it's a **content** decision:
+The app is **mobile-first** ([`app/layout.tsx`](app/layout.tsx): `max-w-md` on phone, widening to `max-w-5xl`/`xl:max-w-6xl`/`2xl:max-w-7xl` with an `lg:pl-56` sidebar offset on desktop; bottom `TabBar` on phone, sidebar on desktop). The split is not just layout — it's a **content** decision:
 
 - **Mobile shows "what it is"** — the decisions, the numbers, and **one visual** per step. Enough to act.
 - **Desktop adds the "why"** — the evidence, the bracket math, the explanatory prose. This extra reasoning is gated behind a `DesktopOnly` wrapper (imported from [`components/ui`](components/ui.tsx) and used throughout `GuidedPlan.tsx`), so the same step renders lean on a phone and fully-explained on a wide screen.
@@ -73,7 +73,9 @@ This is how both audiences are served from one codebase: the phone gives the ret
 
 Muted secondary text is held to `text-foreground/65` or stronger (≈4.5:1 contrast or better), and `AdjustLink` targets are 40px tall with 14px text so "Adjust →" is easy to tap on a phone.
 
-The **"Aa" control** (`components/TextSize.tsx`) offers Standard / Larger / Largest, applied as CSS `zoom` of 1 / 1.12 / 1.25. The choice is stored in localStorage `rto-text-size`, and a pre-paint inline script in `app/layout.tsx` applies it before first paint so the page never flashes at the wrong size. Printing resets zoom to 1, so PDFs and printed reports are unaffected.
+The desktop default is compact: from 1024px wide the rem root is 15px (17px on phones), so titles, body text and spacing come down while the px-sized small print stays readable.
+
+The **"Text size" control** (`components/TextSize.tsx`; in the desktop sidebar, a floating "Aa" on phones) offers Smaller / Standard / Larger / Largest / Extra large, applied as CSS `zoom` of 0.92 / 1 / 1.12 / 1.25 / 1.4. The choice is stored in localStorage `rto-text-size`, and a pre-paint inline script in `app/layout.tsx` applies it before first paint so the page never flashes at the wrong size. Printing resets zoom to 1, so PDFs and printed reports are unaffected.
 
 Jargon is explained where it appears. `lib/glossary.ts` holds 18 defined terms, rendered by `components/Term.tsx` as a tap-to-define popover (opened by tap, not hover-only, so it works on phones). The full list is at [`/learn#glossary`](app/learn).
 
@@ -83,7 +85,7 @@ Opening the app shows a brief branded splash (`components/SplashScreen.tsx`, key
 
 ### No backend — everything is client-side
 
-There is **no server**. The app is a static-export PWA (Next.js 16 App Router + React 19 + TypeScript, Tailwind v4, dependency-free SVG charts), deployed to Vercel; every route builds static. All state — the household, accounts/holdings, and planner settings — lives in the browser via the `HouseholdProvider` React context, persisted to **localStorage** under the `rto-*` keys (`rto-mode`, `rto-own-household`, `rto-settings`, `rto-demo-seed`). The store runs in one of two modes: a read-only built-in **~$5M example** (`demo`, deterministic per seed, re-rollable via `newExample`) and the user's **own** data. Nothing is uploaded; the only network calls send ticker *symbols* (never amounts) to refresh live prices and dividends, and those refreshes only ever touch the user's own holdings, never the static example. Backups are explicit file import/export (`loadOwn`). The privacy posture — your numbers never leave your device — is itself part of the design contract.
+There is **no server**. The app is a static-export PWA (Next.js 16 App Router + React 19 + TypeScript, Tailwind v4, dependency-free SVG charts), deployed to Vercel; every route builds static. All state — the household, accounts/holdings, and planner settings — lives in the browser via the `HouseholdProvider` React context, persisted to **localStorage** under the `rto-*` keys (see "The client store" below). On screen is either the built-in **~$5M example** (`demo`, deterministic per seed, re-rollable via `newExample`) or one of any number of the user's **own** plans. Nothing is uploaded; the only network calls send ticker *symbols* (never amounts) to refresh live prices and dividends, and those refreshes only ever touch the user's own holdings, never the static example. Backups are explicit file import/export (`loadOwn`). The privacy posture — your numbers never leave your device — is itself part of the design contract.
 
 ---
 
@@ -114,12 +116,25 @@ The codebase is deliberately split so the modeling can be read, audited, and uni
 
 #### The client store (`components/HouseholdProvider.tsx`)
 
-The single source of truth for user data. It exposes a `useStore()` hook and persists to four `localStorage` keys: `rto-mode`, `rto-own-household`, `rto-settings`, `rto-demo-seed`. Key design points:
+The single source of truth for user data, exposed as `useStore()`. The user can keep any number of plans, each with its own household, settings, choices and freshness dates. Storage: `rto-plans` (the list and which one is active), `rto-plan:<id>` (one plan), `rto-demo-settings`, `rto-demo-seed` and `rto-mode`. A save from when there was one plan (`rto-own-household`, `rto-settings`, `rto-meta`) is read once into a plan called "My plan" and then left alone. Key design points:
 
-- **Two modes.** `"demo"` shows a built-in example (the classic fixed ~$5M "Robert & Linda" household from `lib/demo.ts`, or a re-rollable randomized one keyed by `demoSeed`); `"own"` shows the user's real numbers. Hydration happens in a post-mount `useEffect` to avoid SSR mismatch (`ready` gates first paint).
-- **The demo is read-only.** Editing while in demo mode silently forks into `"own"` mode (`editApply`) so the example stays pristine — *except* dragging the spending dial alone, which is treated as an exploratory "what if" lever and mutates the example in place via `demoSpending` (no fork).
+- **Plans never affect each other.** `planKey` (`"demo"` or the plan's id) names the plan on screen; anything stored per plan (review history, last visit) is keyed by it. The example has its own settings too. The picker is in the desktop sidebar and at the top of every page on phones; create, copy, rename and delete live on the Accounts tab (`components/PlanSwitcher.tsx`). Picking a plan remounts the page, so half-finished edits never carry across.
+- **The example stays intact.** Editing its accounts starts a plan of the user's own from it (filling the first plan if that is still empty, else adding a new one). Loading a backup file works the same way and never overwrites a plan that has accounts. A backup file holds the one plan on screen.
+- **Two modes.** `mode` is `"demo"` or `"own"`. Hydration happens in a post-mount `useEffect` to avoid SSR mismatch (`ready` gates first paint).
 - **Stable `household` reference.** The current household is `useMemo`'d so the heavy engines (Monte Carlo, projections) don't needlessly rerun on every settings change.
 - **Privacy-preserving live data.** `applyLivePrices` / `applyLiveDividends` re-value holdings from market feeds but no-op in demo mode and skip user-hand-edited (`dividendManual`) holdings; only symbols were ever sent to fetch them.
+
+### The year-by-year table, and setting years by hand
+
+`components/YearTable.tsx` is the one year-by-year table. It is editable on the Forecast tab, the Plan tab and the walkthrough's conversion step, and read-only on the Compare tab. It always shows each year's rollover, withdrawals, income, spending, tax and ending balance; column groups add the RMD math (each person's own balance ÷ own divisor), income by person, the tax math, and balances and growth. Opening a year writes its math out as sums. All of it comes from `ProjectionRow.math`, which the engine fills in; `scripts/_audit_year_edits.mts` checks that every sum adds up.
+
+- **What can be set.** Any year's Roth conversion (`settings.conversionPicks`) and total pre-tax withdrawal (`settings.pretaxPicks`), one year at a time or a range at once. Amounts are stored in that year's own dollars. `conversionOthers` says what the years not set do: follow the plan, or convert nothing.
+- **One write path.** Every edit goes through `lib/yearEdits.ts` into settings, and `lib/planContext.ts` turns settings into the assumptions every page runs, so an edit in one view shows up in all of them. The walkthrough's conversion slider writes the same setting for this year.
+- **Limits.** A withdrawal below the year's RMD is raised to it, and nothing can exceed what's in the accounts. Whatever isn't spent or paid in tax is saved. The 10% early-withdrawal penalty on voluntary IRA withdrawals before 59½ is not modeled (it is for conversion tax withheld).
+
+### Each spouse's own money
+
+Accounts belong to one person. RMDs are figured per person from their own pre-tax balance, birth year and divisor; Social Security from each person's own record and claim age; and the under-59½ penalty on withheld conversion tax from the age of whoever's IRA is converted. After the first death the survivor owns everything, files single, and keeps the larger Social Security check (from 60 at the earliest, reduced before full retirement age). Not modeled: the 50% spousal benefit, and the joint-life RMD table for a sole beneficiary spouse more than 10 years younger.
 
 ### The Monte-Carlo Web Worker
 

@@ -220,7 +220,7 @@ export function PaceCard({ pace, incomeNote, bare = false }: { pace: YearPace; i
       {/* Roth conversion: a deadline task, not a monthly chore */}
       {pace.conversion > 0.5 && (
         <p className="mt-3 rounded-xl bg-roth/5 px-3 py-2 text-[12px] leading-snug text-foreground/70">
-          🔁 <strong>Roth conversion this year: {money(Math.round(pace.conversion))}.</strong> It counts for {pace.year} as
+          🔁 <strong>Roth conversion this year: {money(Math.round(pace.conversion))}.</strong> It counts for {pace.year}{" "}as
           long as it&apos;s done by <strong>December 31</strong> — one transfer or a few chunks over the remaining {leftTxt}{" "}
           both work.
         </p>
@@ -287,7 +287,7 @@ export function PaceCard({ pace, incomeNote, bare = false }: { pace: YearPace; i
           Pick the month it is (it starts on today&apos;s). Everything is counted from the start of that month: what&apos;s
           left of the year&apos;s plan, spread over the months that are left. Nothing assumes you set money aside before
           then. If you&apos;ve already withdrawn money or paid tax this year (withholding or estimates), enter it and only
-          the rest is shown. These amounts are kept for {pace.year} only and start fresh in January. A steady monthly
+          the rest is shown. These amounts are kept for {pace.year}{" "}only and start fresh in January. A steady monthly
           pace is a guide, not a rule — it&apos;s the December 31 totals that matter for taxes, RMDs and conversions.
         </p>
       </Info>

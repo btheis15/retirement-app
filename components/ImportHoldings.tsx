@@ -286,7 +286,7 @@ export function ImportHoldingsSheet({ targetAccount, onClose }: { targetAccount?
             <div className="mt-4 space-y-1">
               <Info q="How do I download this from Fidelity?" sources={[SOURCES.fidelityPositions]}>
                 Log in on a computer → <strong>Accounts &amp; Trade → Portfolio</strong> → the <strong>Positions</strong>{" "}
-                tab → the small <strong>download icon</strong> at the top right of the positions table. It saves a CSV of
+                tab → the small <strong>download icon</strong>{" "}at the top right of the positions table. It saves a CSV of
                 every account — open that file here. (One file can carry all your Fidelity accounts; we&apos;ll sort them
                 out.)
               </Info>
@@ -362,7 +362,7 @@ export function ImportHoldingsSheet({ targetAccount, onClose }: { targetAccount?
               {money(groups.reduce((s, g) => s + g.det.totalValue, 0))}
             </h2>
             <p className="mt-1 text-[12px] text-foreground/65">
-              From your {result.brokerLabel} file. Uncheck anything you don&apos;t want; pick where each account&apos;s
+              From your {result.brokerLabel}{" "}file. Uncheck anything you don&apos;t want; pick where each account&apos;s
               holdings should land.
             </p>
             {result.warnings.map((w) => (

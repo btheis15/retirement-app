@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
+import { PlansCard } from "@/components/PlanSwitcher";
 import { useStore } from "@/components/HouseholdProvider";
 import { Card, PageTitle, SectionTitle, Pill, Disclaimer, AdjustLink } from "@/components/ui";
 import { money, moneyCompact } from "@/lib/format";
@@ -18,6 +19,7 @@ import {
   defaultRetirementYear,
   wageForYear,
   otherIncomeForYear,
+  spouseIsReal,
 } from "@/lib/accounts";
 import { holdingDps, holdingDivGrowth, dividendKind, holdingDividendKind, holdingLtCapGainDistPerShare, holdingStCapGainDistPerShare } from "@/lib/dividends";
 import { ImportHoldingsSheet } from "@/components/ImportHoldings";
@@ -66,6 +68,10 @@ export default function AccountsPage() {
 
   if (!ready) return <div className="h-screen" />;
 
+  const couple = spouseIsReal(household);
+  const nameOf = (w: "self" | "spouse") => household[w].label || (w === "self" ? "You" : "Spouse");
+  const illinois = (household.state ?? "IL") === "IL";
+
   const buckets = sumBuckets(household.accounts);
   const thisYear = new Date().getFullYear();
 
@@ -78,8 +84,8 @@ export default function AccountsPage() {
       {mode === "demo" && (
         <Card className="border-accent/30 bg-accent/5">
           <p className="text-sm text-foreground/75">
-            You&apos;re viewing a <strong>{moneyCompact(buckets.total)} sample household</strong>. Editing anything
-            will start your own plan (the example stays intact).
+            You&apos;re viewing a <strong>{moneyCompact(buckets.total)} sample household</strong>. Changing its accounts
+            starts a plan of your own from it (the example and your other plans stay as they are).
           </p>
           <p className="mt-1 text-[12px] text-foreground/65">
             🎲 <strong>New example</strong> rolls a fresh random household ($5M–$10M) — a different account mix,
@@ -96,18 +102,24 @@ export default function AccountsPage() {
               onClick={() => setMode("own")}
               className="press rounded-xl bg-primary px-4 py-2 text-sm font-semibold text-white"
             >
-              Start my own (blank)
+              Use my own numbers
             </button>
           </div>
         </Card>
       )}
 
+      <PlansCard />
+
       {/* Live portfolio value (shows once you have holdings with tickers) */}
       <PortfolioCard />
 
       {/* People */}
-      <SectionTitle>Household (filing jointly)</SectionTitle>
-      {(["self", "spouse"] as const).map((who) => {
+      <div className="flex items-end justify-between gap-2">
+        <SectionTitle>{couple ? "Household (filing jointly)" : "Household (filing single)"}</SectionTitle>
+        <span className="mb-1"><AdjustLink step="aboutyou" label={couple ? "Change" : "Add a spouse"} /></span>
+      </div>
+      <div className={couple ? "lg:grid lg:grid-cols-2 lg:gap-3" : ""}>
+      {(couple ? (["self", "spouse"] as const) : (["self"] as const)).map((who) => {
         const p = household[who];
         return (
           <Card key={who} className="mb-3">
@@ -194,13 +206,14 @@ export default function AccountsPage() {
                   {money(p.work.annualWages)}/yr{p.work.selfEmployed ? " (self-employed)" : ""} through{" "}
                   {p.work.lastWorkMonth && p.work.lastWorkMonth < 12 ? `month ${p.work.lastWorkMonth} of ` : ""}
                   {p.work.lastWorkYear ?? household.retirementYear ?? thisYear}. Covers spending first; taxed like a
-                  paycheck (Illinois included).
+                  paycheck{illinois ? " (Illinois included)" : ""}.
                 </p>
               )}
             </Field>
           </Card>
         );
       })}
+      </div>
 
       <Card className="mb-3">
         <Field label="Year you plan to start retirement">
@@ -213,7 +226,7 @@ export default function AccountsPage() {
             onChange={(v) => updateHousehold({ retirementYear: v })}
           />
           <p className="mt-1 text-[11px] text-foreground/65">
-            You&apos;d be age {(household.retirementYear ?? defaultRetirementYear(household.self.birthYear)) - household.self.birthYear} that
+            You&apos;d be age {(household.retirementYear ?? defaultRetirementYear(household.self.birthYear)) - household.self.birthYear}{" "}that
             year. If you&apos;re still working, your pay runs through this year unless you set an exact stop date in the
             walkthrough&apos;s Income chapter. The year-by-year projection starts now — working years are years with a paycheck.
           </p>
@@ -261,7 +274,7 @@ export default function AccountsPage() {
           <MoneyInput value={household.ltCapGainDistributionsAnnual ?? 0} onChange={(v) => updateHousehold({ ltCapGainDistributionsAnnual: v })} />
           <p className="mt-1 text-[11px] text-foreground/65">
             Realized <strong>long-term</strong> gains mutual funds pass through each year (taxable even when reinvested),
-            taxed at the <strong>preferential capital-gains rate</strong>. <strong>Not dividends</strong> — this is the
+            taxed at the <strong>preferential capital-gains rate</strong>. <strong>Not dividends</strong>{" "}— this is the
             bulk of a fund&apos;s big year-end payout. Auto-filled from your fund holdings as a smoothed multi-year average
             (they swing a lot). ETFs and individual stocks rarely have these.
           </p>
@@ -287,20 +300,44 @@ export default function AccountsPage() {
         <div className="mt-3 flex items-start gap-2 rounded-xl bg-gain/5 px-3 py-2 text-[12px] text-foreground/70">
           <span>📍</span>
           <span>
-            <strong>State: Illinois.</strong> Illinois doesn&apos;t tax retirement income — your withdrawals, RMDs,
-            Roth conversions, pension, and Social Security are state-tax-free; only investment income is taxed at the
-            flat 4.95%. <span className="text-foreground/65">(More states coming.)</span>
+            {illinois ? (
+              <>
+                <strong>State: Illinois.</strong>{" "}Illinois doesn&apos;t tax retirement income — your withdrawals, RMDs,
+                Roth conversions, pension, and Social Security are state-tax-free; only investment income is taxed at the
+                flat 4.95%. <span className="text-foreground/65">(More states coming.)</span>
+              </>
+            ) : (
+              <>
+                <strong>State: other.</strong>{" "}No state income tax is counted in this plan.
+              </>
+            )}
           </span>
         </div>
       </Card>
 
       {/* Accounts */}
       <SectionTitle hint={money(buckets.total)}>Accounts</SectionTitle>
+      {couple && household.accounts.length > 0 && (
+        <p className="-mt-1 mb-2 text-[12px] leading-relaxed text-foreground/65">
+          Each account belongs to one person, and its RMDs run on that person&apos;s age.{" "}
+          {(["self", "spouse"] as const).map((w, i) => {
+            const own = sumBuckets(household.accounts.filter((a) => a.owner === w));
+            return (
+              <span key={w}>
+                {i > 0 && " · "}
+                <strong>{nameOf(w)}</strong>: {moneyCompact(own.total)} ({moneyCompact(own.pretax)} pre-tax, RMDs from age{" "}
+                {rmdStartAge(household[w].birthYear)})
+              </span>
+            );
+          })}
+        </p>
+      )}
       <div className="space-y-2">
         {household.accounts.map((a) => (
           <AccountRow
             key={a.id}
             account={a}
+            ownerName={couple ? nameOf(a.owner) : undefined}
             onEdit={() => setEditing(a)}
             onRemove={() => removeAccount(a.id)}
             onUpdateCsv={() => setImporting(a.id)}
@@ -366,12 +403,14 @@ export default function AccountsPage() {
 
 function AccountRow({
   account: a,
+  ownerName,
   onEdit,
   onRemove,
   onUpdateCsv,
   onAdjust,
 }: {
   account: Account;
+  ownerName?: string;
   onEdit: () => void;
   onRemove: () => void;
   onUpdateCsv: () => void;
@@ -392,6 +431,7 @@ function AccountRow({
             <span className="truncate font-medium">{a.label}</span>
           </div>
           <div className="mt-1 flex flex-wrap items-center gap-1.5">
+            {ownerName && <Pill>{ownerName}</Pill>}
             <Pill tone={bucketTone(a.kind)}>{meta.label}</Pill>
             {meta.hasRmd && <Pill tone="deferred">RMDs apply</Pill>}
             {!meta.hasRmd && bucketOf(a.kind) === "roth" && <Pill tone="roth">No RMDs</Pill>}
@@ -480,6 +520,7 @@ function AccountEditor({
   onClose: () => void;
   onSave: (a: Account) => void;
 }) {
+  const { household } = useStore();
   const [draft, setDraft] = useState<Account>(account);
   const meta = ACCOUNT_KIND_META[draft.kind];
   const isTaxable = bucketOf(draft.kind) === "taxable";
@@ -525,21 +566,21 @@ function AccountEditor({
           <input className={INPUT} value={draft.label} placeholder="e.g. Fidelity Rollover" onChange={(e) => setDraft({ ...draft, label: e.target.value })} />
         </Field>
 
-        <Field label="Owner" className="mt-3">
+        {spouseIsReal(household) && <Field label="Owner (their age sets its RMDs)" className="mt-3">
           <div className="flex gap-2">
             {(["self", "spouse"] as const).map((o) => (
               <button
                 key={o}
                 onClick={() => setDraft({ ...draft, owner: o })}
-                className={`press flex-1 rounded-xl border py-2 text-sm capitalize ${
+                className={`press flex-1 rounded-xl border py-2 text-sm ${
                   draft.owner === o ? "border-primary bg-primary/10 font-semibold text-primary" : "border-border"
                 }`}
               >
-                {o}
+                {household[o].label || (o === "self" ? "You" : "Spouse")}
               </button>
             ))}
           </div>
-        </Field>
+        </Field>}
 
         {/* Holdings (skip for plain cash/savings accounts) */}
         {!cash && (
@@ -1031,7 +1072,7 @@ function HoldingsEditor({
                       </div>
                       <p className="mt-1 text-[10px] leading-snug text-foreground/65">
                         The market feed can&apos;t tell short-term from long-term, so the auto estimate goes to{" "}
-                        <strong>long-term</strong> (preferential rate) — the usual case. If your fund&apos;s distribution
+                        <strong>long-term</strong>{" "}(preferential rate) — the usual case. If your fund&apos;s distribution
                         page lists a short-term amount, put its per-share figure in the short-term box (taxed as ordinary
                         income).
                       </p>

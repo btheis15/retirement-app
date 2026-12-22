@@ -14,6 +14,7 @@ import {
 import { computePaired } from "@/lib/mcClient";
 import type { PairedResult } from "@/lib/compareMonteCarlo";
 import { planAssumptions } from "@/lib/scenarioLab";
+import { YearTable } from "@/components/YearTable";
 import { Card, Collapsible, Info, Callout, SectionTitle, Explainer } from "@/components/ui";
 import { money, moneyCompact, percent } from "@/lib/format";
 import { SOURCES } from "@/lib/sources";
@@ -219,7 +220,7 @@ export function ScenarioLab({
         )}
         <Info q="How are these odds computed — is it the same simulations for both?" sources={[SOURCES.monteCarlo]}>
           Yes — this is the key to a fair comparison. We generate 1,000 random market-and-inflation futures{" "}
-          <em>once</em>, then run <em>both</em> plans through the <strong>exact same</strong> 1,000 futures (called
+          <em>once</em>, then run <em>both</em> plans through the <strong>exact same</strong>{" "}1,000 futures (called
           &ldquo;common random numbers&rdquo;). In each future we compare the after-tax money each plan leaves and tally
           the winner. Because both plans face an identical market every time, the win rate reflects the <em>plans</em>,
           not which one happened to get luckier draws. We compare after-tax estate in today&apos;s dollars, and report
@@ -279,45 +280,7 @@ export function ScenarioLab({
             {scenarios.map((s) => <option key={s.id} value={s.id}>{s.label}</option>)}
           </select>
         </div>
-        <Card className="mt-1 overflow-x-auto p-0">
-          <table className="w-full text-right text-[11.5px]">
-            <thead className="text-foreground/65">
-              <tr className="border-b border-border">
-                <th className="px-2 py-2 text-left">Yr / age</th>
-                <th className="px-2 py-2">RMD</th>
-                <th className="px-2 py-2">Pre-tax</th>
-                <th className="px-2 py-2">Broker/cash</th>
-                <th className="px-2 py-2">Roth</th>
-                <th className="px-2 py-2">→Roth</th>
-                <th className="px-2 py-2">MAGI</th>
-                <th className="px-2 py-2">Rate</th>
-                <th className="px-2 py-2">Tax</th>
-                <th className="px-2 py-2">IRMAA</th>
-                <th className="px-2 py-2">End total</th>
-              </tr>
-            </thead>
-            <tbody className="tabular">
-              {detail.projection.rows.map((r) => (
-                <tr key={r.year} className={`border-b border-border/40 ${r.shortfall ? "bg-tax/[0.06]" : ""}`}>
-                  <td className="px-2 py-1 text-left text-foreground/65">{r.year} · {r.selfAge}</td>
-                  <td className={`px-2 py-1 ${r.rmd > 0 ? "font-semibold text-deferred" : "text-foreground/65"}`}>{r.rmd > 0 ? moneyCompact(r.rmd) : "—"}</td>
-                  <td className="px-2 py-1 text-deferred">{r.fromPretax > 0 ? moneyCompact(r.fromPretax) : "—"}</td>
-                  <td className="px-2 py-1 text-taxable">{r.fromTaxable > 0 ? moneyCompact(r.fromTaxable) : "—"}</td>
-                  <td className="px-2 py-1 text-roth">{r.fromRoth > 0 ? moneyCompact(r.fromRoth) : "—"}</td>
-                  <td className="px-2 py-1 text-roth">{r.conversion > 0 ? moneyCompact(r.conversion) : "—"}</td>
-                  <td className="px-2 py-1 text-foreground/65">{moneyCompact(r.magi)}</td>
-                  <td className="px-2 py-1 text-foreground/65">{pctWhole(r.marginalRate)}</td>
-                  <td className="px-2 py-1 text-tax">{moneyCompact(r.tax)}</td>
-                  <td className="px-2 py-1 text-foreground/65">{r.irmaa > 0 ? moneyCompact(r.irmaa) : "—"}</td>
-                  <td className="px-2 py-1 font-medium">{moneyCompact(r.endTotal)}</td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </Card>
-        <p className="mt-1 text-[10px] text-foreground/65">
-          Nominal (future) dollars. Pink rows are years the plan fell short of full spending.
-        </p>
+        <YearTable household={household} projection={detail.projection} editable={false} csvName={detail.id} className="mt-1" />
 
         {/* Downloads */}
         <div className="mt-3 flex flex-wrap gap-2">

@@ -3,6 +3,7 @@
 import { useMemo, useState, useEffect, ReactNode } from "react";
 import Link from "next/link";
 import { useStore } from "@/components/HouseholdProvider";
+import { YearTable } from "@/components/YearTable";
 import { Card, PageTitle, SectionTitle, Pill, Stat, Disclaimer, Callout, Explainer, Info, StackedBar, PageSkeleton, Collapsible, AdjustLink } from "@/components/ui";
 import { Donut, Legend, AnimatedNumber } from "@/components/charts";
 import { STRATEGY_META, StrategyId, BracketTarget } from "@/lib/optimizer";
@@ -36,8 +37,9 @@ import {
   ssChecksInYear,
   ssFirstCheckMonth,
 } from "@/lib/socialSecurity";
-import { ageInYear, bucketOf, Household, wageForYear, monthsWorkedInYear, taxableOrderFor } from "@/lib/accounts";
+import { ageInYear, bucketOf, Household, spouseIsReal, wageForYear, monthsWorkedInYear, taxableOrderFor } from "@/lib/accounts";
 import { conversionPickFor, convertFromSettings, GoalId, PlannerSettings, progressFor, survivorFromSettings, taxFutureSame, taxPlanFor, taxSourceChosenFor, taxPaymentFor, YearDecision } from "@/lib/defaults";
+import { NO_CONVERSION_EDITS } from "@/lib/yearEdits";
 import { MonteCarloResult } from "@/lib/monteCarlo";
 import { computeMonteCarlo } from "@/lib/mcClient";
 import { returnModel } from "@/lib/returns";
@@ -59,7 +61,7 @@ const STRATEGY_SHORT: Record<StrategyId, string> = {
 };
 
 export default function PlanPage() {
-  const { ready, mode, household, settings, updateSettings, meta, markReviewed, markBalancesCurrent } = useStore();
+  const { ready, mode, planKey, household, settings, updateSettings, meta, markReviewed, markBalancesCurrent } = useStore();
   const [showAdvanced, setShowAdvanced] = useState(false);
   // "Mark done" → prefilled AdjustSheet (the keep-in-sync loop): applying the
   // real-life transaction is what marks the step done.
@@ -100,7 +102,7 @@ export default function PlanPage() {
   const recommendedConversion = useMemo(() => {
     if (!settings.useConversions) return 0;
     if (!thisYearPick) return thisYearConversion;
-    return yearPlanFor(household, { ...settings, conversionPick: null }, year, { futureRate: activeProj.futureRate }).conversion;
+    return yearPlanFor(household, { ...settings, ...NO_CONVERSION_EDITS }, year, { futureRate: activeProj.futureRate }).conversion;
   }, [household, settings, thisYearPick, thisYearConversion, year, activeProj.futureRate]);
   const pretaxShareForCheckIn = useMemo(() => {
     const total = household.accounts.reduce((t, a) => t + a.balance, 0);
@@ -208,16 +210,13 @@ export default function PlanPage() {
   const [lastReview, setLastReview] = useState<ReviewSnapshot | null>(null);
   useEffect(() => {
     if (!ready) return;
-    const list = loadReviews(mode);
+    const list = loadReviews(planKey);
     setLastReview(list.length ? list[list.length - 1] : null);
-  }, [ready, mode]);
+  }, [ready, planKey]);
 
   const [confidence, setConfidence] = useState<MonteCarloResult | null>(null);
-  const confKey = JSON.stringify([
-    settings.strategy, settings.bracketTarget, settings.useConversions, settings.convertMode, settings.convertUntilAge,
-    settings.returnRate, settings.inflationRate, settings.endAge, settings.survivorModel, settings.firstDeathAge,
-    settings.heirTaxRate, settings.spendingStrategy, settings.dividendMode, settings.conversionTaxSource,
-  ]);
+  // Keyed on every assumption (not a hand-kept list), so any choice re-runs it.
+  const confKey = JSON.stringify(activeAssumptions(settings));
   useEffect(() => {
     if (!ready) return;
     let cancelled = false;
@@ -410,7 +409,7 @@ export default function PlanPage() {
       )}
       {mode === "own" && !checkInDue && planIsFromLastYear && (
         <Callout tone="info" icon="🗓️" title={`New tax year — re-check your ${year} plan`} className="mt-3">
-          The numbers on this page already use {year} rules, but your decisions (spending, this year&apos;s conversion,
+          The numbers on this page already use {year}{" "}rules, but your decisions (spending, this year&apos;s conversion,
           claim ages) were last confirmed in {new Date(meta.touchedAt!).getFullYear()}. Two minutes in the{" "}
           <Link href="/" className="font-semibold underline">walkthrough</Link>{" "}re-confirms them against the new
           brackets, this year&apos;s RMD, and a freshly sized conversion.{" "}
@@ -477,7 +476,8 @@ export default function PlanPage() {
       )}
 
       <SinceLastVisit
-        mode={mode}
+        key={planKey}
+        planKey={planKey}
         ready={ready}
         balance={household.accounts.reduce((t, a) => t + a.balance, 0)}
         withdrawal={planConv.withdrawals.pretax + planConv.withdrawals.taxable + planConv.withdrawals.roth}
@@ -643,7 +643,7 @@ export default function PlanPage() {
                 <p>
                   Medicare sets each year&apos;s premium from your income <strong>two years earlier</strong>{" "}— so a
                   first bill in retirement is often based on old <em>working</em> income. File Social Security&apos;s{" "}
-                  <strong>Form SSA-44</strong> (&ldquo;work stoppage&rdquo;) to have it re-figured on retirement income.
+                  <strong>Form SSA-44</strong>{" "}(&ldquo;work stoppage&rdquo;) to have it re-figured on retirement income.
                 </p>
                 <p className="mt-2">
                   The surcharge isn&apos;t a separate bill: it comes out of the Social Security check (or Medicare invoices
@@ -771,7 +771,7 @@ export default function PlanPage() {
         )}
         {thisYearConversionTax > 0.5 && (
           <p className="mt-2 text-[11px] leading-snug text-foreground/65">
-            The Roth conversion adds <strong>{money(thisYearConversionTax)}</strong> of tax on top of this table. It
+            The Roth conversion adds <strong>{money(thisYearConversionTax)}</strong>{" "}of tax on top of this table. It
             isn&apos;t paid from the spending money above.{" "}
             {fundingSummary(planConv.conversion, planConv.conversionFunding, taxSourceChosenFor(settings, year))}{" "}
             <Link href="/?step=convtax" className="font-semibold text-primary underline-offset-2 hover:underline">
@@ -795,6 +795,12 @@ export default function PlanPage() {
         )}
       </div>
         </Collapsible>
+
+        <div id="years" className="scroll-mt-4">
+          <Collapsible title="Year by year: all the math, and set your own amounts" summary="Roth conversions, RMDs, withdrawals and tax for every year. Change any year, or several at once" defaultOpenDesktop={false}>
+            <YearTable household={household} projection={activeProj} />
+          </Collapsible>
+        </div>
 
         <Collapsible title="Your next few years" summary="What to do each year, as the plan unfolds" defaultOpenDesktop={false}>
           <LookingAhead />
@@ -1162,9 +1168,10 @@ function SsTiming({
   year: number;
 }) {
   const { settings } = useStore();
-  const anyBenefit = household.self.socialSecurityAnnual > 0 || household.spouse.socialSecurityAnnual > 0;
+  const couple = spouseIsReal(household);
+  const anyBenefit = household.self.socialSecurityAnnual > 0 || (couple && household.spouse.socialSecurityAnnual > 0);
   const higher =
-    household.self.socialSecurityAnnual >= household.spouse.socialSecurityAnnual ? household.self : household.spouse;
+    !couple || household.self.socialSecurityAnnual >= household.spouse.socialSecurityAnnual ? household.self : household.spouse;
 
   return (
     <>
@@ -1567,7 +1574,7 @@ function LookingAhead() {
           <Card as="div" key={y.year} className={i === 0 ? "border-primary/40" : ""}>
             <div className="flex items-center justify-between">
               <span className="font-semibold">
-                {y.year} <span className="text-foreground/65">· age {y.selfAge}/{y.spouseAge}</span>
+                {y.year} <span className="text-foreground/65">· age {y.selfAge}{y.spouseAge != null ? `/${y.spouseAge}` : ""}</span>
               </span>
               <span className="tabular text-[12px] text-foreground/65">est. tax {moneyCompact(y.tax)}</span>
             </div>
@@ -1598,7 +1605,7 @@ function LookingAhead() {
         href="/projection"
         className="press mt-3 block rounded-xl border border-primary/30 bg-primary/5 px-4 py-3 text-center text-sm font-semibold text-primary"
       >
-        See the full year-by-year detail in the Forecast tab →
+        See balances over time and the odds in the Forecast tab →
       </Link>
     </>
   );
@@ -1707,7 +1714,8 @@ function RolloverPlanCard({ conv }: { conv: ConversionImpact }) {
                           ? `Your amount for ${year}: ${money(thisYearPick.amount)} · `
                           : ""
                     }${settings.convertMode === "recommended" ? "Recommended sizing" : `Fill the ${percent(settings.bracketTarget, 0)} bracket`}${thisYearPick ? " in later years" : ""} · through age ${settings.convertUntilAge}`
-                  : "You decide whether to roll pre-tax money to Roth in the walkthrough."}
+                  : "You decide whether to roll pre-tax money to Roth in the walkthrough."}{" "}
+                Set your own amounts for any years in the year-by-year table above.
               </div>
             </div>
             <AdjustLink step="rollconfirm" />

@@ -26,6 +26,7 @@ import { useDeferredValue, useEffect, useMemo, useState } from "react";
 import { Household } from "@/lib/accounts";
 import { DEFAULT_SETTINGS, PlannerSettings } from "@/lib/defaults";
 import { baseAssumptions } from "@/lib/planContext";
+import { hasYearEdits, NO_YEAR_EDITS } from "@/lib/yearEdits";
 import { Candidate, PlanInputs, recommendPlan, Recommendation } from "@/lib/goals";
 import { computeMostMoney } from "@/lib/mcClient";
 import { argmaxByMetric, MostMoneyStat } from "@/lib/recommendMonteCarlo";
@@ -198,7 +199,8 @@ export function useRecommendation(
 }
 
 /** Whether the active plan IS the recommendation for the user's goal (same
- *  withdrawal method, bracket, conversions and conversion window). */
+ *  withdrawal method, bracket, conversions and conversion window, and no years
+ *  set to the user's own amounts). */
 export function onRecommendedPlan(state: RecommendationState, settings: PlannerSettings): boolean {
   const rc = state.targetConfig;
   return (
@@ -206,6 +208,7 @@ export function onRecommendedPlan(state: RecommendationState, settings: PlannerS
     settings.bracketTarget === rc.bracketTarget &&
     settings.useConversions === rc.useConversions &&
     settings.convertMode === rc.convertMode &&
+    !hasYearEdits(settings) &&
     (!rc.useConversions || settings.convertUntilAge === state.targetWindow)
   );
 }
@@ -223,6 +226,9 @@ export function recommendedPlanPatch(state: RecommendationState, settings: Plann
     useConversions: rc.useConversions,
     convertMode: rc.convertMode,
     ...(rc.useConversions ? { convertUntilAge: state.targetWindow } : {}),
+    // The recommended plan is what its card shows, so any years set by hand go
+    // back to the plan's own amounts.
+    ...NO_YEAR_EDITS,
     planCustomized: false,
     decided: { ...settings.decided, plan: Date.now() },
   };

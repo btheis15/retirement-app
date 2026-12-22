@@ -22,6 +22,7 @@
  *
  * Run: npx tsx scripts/_audit_choice_flow.mts
  */
+import { hasYearEdits, setConversionYears, setPretaxYears } from "../lib/yearEdits";
 import { readFileSync } from "node:fs";
 import { activeAssumptions, baseAssumptions, buildPlanContext, yearPlanFor } from "../lib/planContext.ts";
 import { projectLifetime, type ProjectionResult } from "../lib/projection.ts";
@@ -97,7 +98,7 @@ async function consumers(h: Household, s: PlannerSettings) {
   return { a, proj, ctx, report, recScored, labProj, mcAssumptions };
 }
 
-const hasYearPick = (s: PlannerSettings) => s.conversionPick?.year === Y;
+const hasYearPick = (s: PlannerSettings) => hasYearEdits(s);
 
 async function testChoice(
   name: string,
@@ -153,11 +154,19 @@ await testChoice("Withdrawal order (strategy)", S({ strategy: "proportional" }),
 await testChoice("Bracket", S({ bracketTarget: 0.32, convertMode: "fillBracket" }), { reaches: "forecast" });
 await testChoice("No conversions", S({ useConversions: false }), { reaches: "forecast" });
 await testChoice("Conversion window", S({ convertUntilAge: 72 }), { reaches: "forecast" });
-await testChoice("This year's own conversion amount", S({ conversionPick: { year: Y, amount: 12_345 } }), {
+await testChoice("This year's own conversion amount", (h, s) => ({ h, s: { ...s, ...setConversionYears(s, { [Y]: 12_345 }) } }), {
   reaches: "both",
   todoMatch: /Convert \$12,345/,
   decisionId: `conversion:${Y}`,
 });
+await testChoice("This year's amount (saved by an older version)", S({ conversionPick: { year: Y, amount: 12_345 } }), {
+  reaches: "both",
+  todoMatch: /Convert \$12,345/,
+  decisionId: `conversion:${Y}`,
+});
+await testChoice("Own conversion amounts for several years", (h, s) => ({ h, s: { ...s, ...setConversionYears(s, { [Y + 1]: 200_000, [Y + 2]: 150_000, [Y + 4]: 0 }) } }), { reaches: "forecast" });
+await testChoice("Own IRA withdrawal for this year", (h, s) => ({ h, s: { ...s, ...setPretaxYears(s, { [Y]: 130_000 }) } }), { reaches: "both" });
+await testChoice("Own IRA withdrawals for later years", (h, s) => ({ h, s: { ...s, ...setPretaxYears(s, { [Y + 3]: 20_000, [Y + 4]: 300_000 }) } }), { reaches: "forecast" });
 await testChoice("Returns", S({ returnRate: 0.07 }), { reaches: "forecast", decisionId: "returns" });
 await testChoice("Inflation", S({ inflationRate: 0.035 }), { reaches: "forecast", decisionId: "inflation" });
 await testChoice("Plan length", S({ endAge: 100 }), { reaches: "forecast", decisionId: "endAge" });
@@ -233,7 +242,7 @@ await testChoice("State: another state", H({ state: "none" }), {
 {
   // A decision made on the example household is not the user's (store keeps them apart).
   const src = readFileSync(new URL("../components/HouseholdProvider.tsx", import.meta.url), "utf8");
-  check("demo-mode decisions are stored apart from the user's", /mode === "demo" && patch\.decided/.test(src) && /decided: settings\.decidedDemo/.test(src));
+  check("the example's settings (and decisions) are stored apart from the user's plans", /const settings = mode === "demo" \? demoSettings : active\.settings/.test(src) && /decided: undefined/.test(src));
 }
 {
   // No screen builds its own partial assumptions any more: every projection /

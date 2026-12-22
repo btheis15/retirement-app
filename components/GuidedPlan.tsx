@@ -16,6 +16,7 @@ import { useStore } from "@/components/HouseholdProvider";
 import { Card, Pill, Info, Callout, DesktopOnly, Collapsible } from "@/components/ui";
 import { SOURCES } from "@/lib/sources";
 import { StackedBar } from "@/components/ui";
+import { YearTable } from "@/components/YearTable";
 import { spendingSweep } from "@/lib/spendingSweep";
 import { spendImpact } from "@/lib/spendImpact";
 import { dividendBreakdown, dividendIncomeTrajectory } from "@/lib/dividends";
@@ -41,11 +42,12 @@ import { returnModel } from "@/lib/returns";
 import { buildReturnOptions, matchReturnChoice, describeMix } from "@/lib/returnOptions";
 import { ReturnMethodInfo } from "@/components/ReturnMethodInfo";
 import { YearField } from "@/components/inputs";
+import { NO_CONVERSION_EDITS, NO_YEAR_EDITS, setConversionYears } from "@/lib/yearEdits";
 import { conversionPickFor, convertFromSettings, decide, isDecided, GoalId, survivorFromSettings, SPEND_MAX, taxFutureSame, taxSourceChosenFor, taxPlanFor, taxPlanParams, ConversionTaxPlan, taxPaymentFor, TaxPaymentMethod, progressFor, SURVIVOR_SPENDING_FACTOR } from "@/lib/defaults";
 import { adjustedAnnualBenefit, fullRetirementAge, earningsTestWithholding, ssChecksInYear, ssFirstCheckMonth } from "@/lib/socialSecurity";
 import { useMarketPulse } from "@/components/MarketCheck";
 import { rmdStartAge } from "@/lib/tax/constants";
-import { bucketOf, ACCOUNT_KIND_META, TaxBucket, Household, Account, AccountKind, PretaxOrder, pretaxOrderFor, pretaxOrderChosen, TaxableOrder, taxableOrderFor, taxableOrderChosen, taxableOrderPhrase, splitTaxableDraw, SurplusTo, SURPLUS_TO_UNCHOSEN, defaultRetirementYear, wageForYear, monthsWorkedInYear, otherIncomeForYear, WorkIncome, OtherIncomeStream } from "@/lib/accounts";
+import { bucketOf, ACCOUNT_KIND_META, TaxBucket, Household, Account, AccountKind, PretaxOrder, pretaxOrderFor, pretaxOrderChosen, TaxableOrder, taxableOrderFor, taxableOrderChosen, taxableOrderPhrase, splitTaxableDraw, SurplusTo, SURPLUS_TO_UNCHOSEN, defaultRetirementYear, wageForYear, monthsWorkedInYear, otherIncomeForYear, spouseIsReal, WorkIncome, OtherIncomeStream } from "@/lib/accounts";
 import { money, moneyCompact, percent, oddsText } from "@/lib/format";
 
 const GOALS: GoalId[] = ["maxCapital", "lowestTax", "lowestRate"];
@@ -507,7 +509,7 @@ function WorkCard({ who, household, updateHousehold, year }: { who: "self" | "sp
             </div>
             <p className="mt-1 text-[11px] leading-snug text-foreground/65">
               Already retired this year? Pick the month you stopped — the plan counts the pay you{" "}
-              <strong>already earned</strong> in {year} (it&apos;s on this year&apos;s tax return either way).
+              <strong>already earned</strong> in {year}{" "}(it&apos;s on this year&apos;s tax return either way).
             </p>
           </div>
           <div className="grid grid-cols-2 gap-1.5">
@@ -679,12 +681,12 @@ function ClaimPicker({ who, household, updateHousehold, onDecide }: { who: "self
             {p.label || (who === "self" ? "you" : "your spouse")} would earn about{" "}
             {moneyCompact(wageAtClaim)} that year, Social Security would hold back roughly{" "}
             <strong>{moneyCompact(et.withheld)}</strong> of the {moneyCompact(et.payable + et.withheld)} benefit
-            under the <em>earnings test</em> — every year until full retirement age. It isn&apos;t lost (it
+            under the <em>earnings test</em>{" "}— every year until full retirement age. It isn&apos;t lost (it
             comes back later as a permanently larger check), but claiming this early while working rarely
             pays. The projection prices all of this in.
             <Info q="How the earnings test works" sources={[SOURCES.ssEarningsTest]}>
               Claim before your full retirement age while earning a paycheck and SSA withholds{" "}
-              <strong>$1 of benefits for every $2</strong> you earn over an annual allowance (about $24,480 in
+              <strong>$1 of benefits for every $2</strong>{" "}you earn over an annual allowance (about $24,480 in
               2026). In the calendar year you reach full retirement age the allowance jumps (about $65,160)
               and only $1 per $3 is withheld — and from your FRA month on there&apos;s no limit at all. In
               your first retirement year, a monthly rule protects the checks for the months after you stop.
@@ -789,13 +791,7 @@ export function GuidedPlan({ onSeeDetails }: { onSeeDetails: () => void }) {
     () =>
       settings.useConversions && thisYearPick == null
         ? plan
-        : planYear(household, {
-            ...yearPlanParams(household, settings, year),
-            conversion:
-              settings.convertMode === "fillBracket"
-                ? { mode: "fillBracket", toBracket: settings.bracketTarget }
-                : { mode: "recommended", futureRate: futureRateStable },
-          }),
+        : yearPlanFor(household, { ...settings, ...NO_CONVERSION_EDITS, useConversions: true }, year, { futureRate: futureRateStable }),
     [settings, thisYearPick, plan, household, futureRateStable, year],
   );
   // The conversion amount the user is looking at on the confirmation step: their
@@ -825,10 +821,10 @@ export function GuidedPlan({ onSeeDetails }: { onSeeDetails: () => void }) {
   useEffect(() => {
     if (localConv === savedCustomConv || localConv == null) return;
     const t = setTimeout(() => {
-      updateSettings({ useConversions: true, conversionPick: { year, amount: localConv }, planCustomized: true, ...decide(settings, `conversion:${year}`) });
+      updateSettings(setConversionYears(settings, { [year]: localConv }));
     }, 250);
     return () => clearTimeout(t);
-  }, [localConv, savedCustomConv, year, updateSettings]);
+  }, [localConv, savedCustomConv, year, updateSettings, settings]);
   // Same year WITH the conversion being shown (custom pick, or the recommendation).
   const planWithRoll = useMemo(
     () =>
@@ -1140,9 +1136,10 @@ export function GuidedPlan({ onSeeDetails }: { onSeeDetails: () => void }) {
   // Social Security not started yet? Show what becomes guaranteed once each spouse
   // claims, so a low-coverage year reads as "not yet" rather than "you're exposed".
   const ssSelfClaimed = plan.selfAge >= household.self.ssClaimAge;
-  const ssSpouseClaimed = plan.spouseAge >= household.spouse.ssClaimAge;
+  const spouseHere = spouseIsReal(household);
+  const ssSpouseClaimed = !spouseHere || plan.spouseAge >= household.spouse.ssClaimAge;
   const futureSelfSS = adjustedAnnualBenefit(household.self.socialSecurityAnnual, household.self.birthYear, household.self.ssClaimAge);
-  const futureSpouseSS = adjustedAnnualBenefit(household.spouse.socialSecurityAnnual, household.spouse.birthYear, household.spouse.ssClaimAge);
+  const futureSpouseSS = spouseHere ? adjustedAnnualBenefit(household.spouse.socialSecurityAnnual, household.spouse.birthYear, household.spouse.ssClaimAge) : 0;
   const pendingSS = (ssSelfClaimed ? 0 : futureSelfSS) + (ssSpouseClaimed ? 0 : futureSpouseSS);
   const nextClaimAge = Math.min(
     ssSelfClaimed ? Infinity : household.self.ssClaimAge,
@@ -1953,9 +1950,9 @@ export function GuidedPlan({ onSeeDetails }: { onSeeDetails: () => void }) {
               <p className="text-[13px] leading-relaxed text-foreground/65">
                 Medicare sets each year&apos;s premium from your income <strong>two years earlier</strong> — so your{" "}
                 {year} and {year + 1} premiums come from your {year - 2} and {year - 1} tax returns (often working
-                years, with higher income). Enter the rough <strong>AGI</strong> from those returns and the plan&apos;s
+                years, with higher income). Enter the rough <strong>AGI</strong>{" "}from those returns and the plan&apos;s
                 first two years show your real premiums. If they&apos;re high, remember{" "}
-                <strong>Form SSA-44</strong> (&ldquo;work stoppage&rdquo;) can get them re-figured on your new income.
+                <strong>Form SSA-44</strong>{" "}(&ldquo;work stoppage&rdquo;) can get them re-figured on your new income.
               </p>
               <div className="mt-2 grid grid-cols-2 gap-3">
                 <IncomeField
@@ -2006,7 +2003,7 @@ export function GuidedPlan({ onSeeDetails }: { onSeeDetails: () => void }) {
           <div>
             <h2 className="text-xl font-bold leading-snug">What happens to your dividends &amp; interest?</h2>
             <p className="mt-1 text-[13px] leading-relaxed text-foreground/65">
-              Your taxable investments pay out about <strong>{money(Math.round(taxableInvestmentIncome))}/yr</strong> in
+              Your taxable investments pay out about <strong>{money(Math.round(taxableInvestmentIncome))}/yr</strong>{" "}in
               dividends and interest. Most people leave it invested so it keeps compounding — or you can take it as cash
               to help fund your spending. Either way, it&apos;s taxed each year.
             </p>
@@ -2197,7 +2194,7 @@ export function GuidedPlan({ onSeeDetails }: { onSeeDetails: () => void }) {
             control exists only on a detail page. Overriding marks the plan custom. */}
         <Info q="Advanced: pick the withdrawal method yourself" className="mt-3">
           <p className="mb-2">
-            A &quot;method&quot; is the <em>order</em> money comes out of your accounts. Pick one here and it becomes
+            A &quot;method&quot; is the <em>order</em>{" "}money comes out of your accounts. Pick one here and it becomes
             your plan&apos;s method; it stays until you change it.
           </p>
           <div className="flex flex-wrap gap-2">
@@ -2317,6 +2314,7 @@ export function GuidedPlan({ onSeeDetails }: { onSeeDetails: () => void }) {
                             convertMode: f.config.convertMode,
                             convertUntilAge: rec.chosenConvertUntilAge,
                             planCustomized: true,
+                            ...NO_YEAR_EDITS,
                             ...decide(settings, "plan"),
                           })
                         }
@@ -2342,7 +2340,7 @@ export function GuidedPlan({ onSeeDetails }: { onSeeDetails: () => void }) {
               </>
             )}
             <p className="mt-3 rounded-xl bg-gain/[0.06] px-3 py-2 text-[12px] leading-relaxed text-foreground/70">
-              💡 The <strong>Recommended</strong> plan is the best under the measure you picked. Nothing is applied for
+              💡 The <strong>Recommended</strong>{" "}plan is the best under the measure you picked. Nothing is applied for
               you: tap the plan you want. Win-rate is the measure a planner would call &ldquo;most likely to leave you the
               most&rdquo;; median is the steadier choice; average chases upside.
             </p>
@@ -2525,7 +2523,7 @@ export function GuidedPlan({ onSeeDetails }: { onSeeDetails: () => void }) {
               )}
               <p className="mt-1">
                 That&apos;s money you saved to enjoy. You could spend about{" "}
-                <strong>{money(Math.floor(underRoom / 12 / 10) * 10)} more a month</strong> and still be safe. If
+                <strong>{money(Math.floor(underRoom / 12 / 10) * 10)} more a month</strong>{" "}and still be safe. If
                 leaving more to family is your goal, that&apos;s a fine choice too — this is just the extra room if you want it.
               </p>
             </div>
@@ -2919,9 +2917,9 @@ export function GuidedPlan({ onSeeDetails }: { onSeeDetails: () => void }) {
                     <Info q="How is this range figured?" sources={[SOURCES.monteCarlo, SOURCES.cma]}>
                       We replay your whole plan across {(confidence?.runs ?? 300).toLocaleString()} different market histories
                       (a &ldquo;Monte Carlo&rdquo; simulation). In each one, every year we roll the dice on stocks, bonds, cash,
-                      and inflation <em>together</em> — the way they actually move, so a 2022-style year where stocks and bonds
+                      and inflation <em>together</em>{" "}— the way they actually move, so a 2022-style year where stocks and bonds
                       fall while inflation spikes can happen — and we allow more big crashes and booms than a plain bell curve
-                      would (&ldquo;fat tails&rdquo;). Each year&apos;s spending is withdrawn <em>before</em> the market grows, so
+                      would (&ldquo;fat tails&rdquo;). Each year&apos;s spending is withdrawn <em>before</em>{" "}the market grows, so
                       a bad early stretch hurts the way it really would (sequence-of-returns risk). The shaded band is the
                       middle range (10th–90th percentile) of where you land; the dark line is the median. Returns use
                       forward-looking 2026 capital-market assumptions (≈7.9% stocks / 4.9% bonds, cross-checked across J.P.
@@ -3178,7 +3176,7 @@ export function GuidedPlan({ onSeeDetails }: { onSeeDetails: () => void }) {
                   <Callout tone="info" icon="✓" title="No conversion pays off — this year or later">
                     The plan checked every year through age <strong>{settings.convertUntilAge}</strong> and found none where
                     converting clearly wins: your taxable income never drops far enough below the{" "}
-                    <strong>{percent(peakRate, 0)}</strong> your future RMDs are taxed at to make paying the tax early worth
+                    <strong>{percent(peakRate, 0)}</strong>{" "}your future RMDs are taxed at to make paying the tax early worth
                     it. That&apos;s the right answer for your numbers — and the plan re-checks it each year, so
                     if a lower-income or down-market year opens up, it&apos;ll show you the conversion then, for you to decide.
                   </Callout>
@@ -3313,7 +3311,7 @@ export function GuidedPlan({ onSeeDetails }: { onSeeDetails: () => void }) {
                     <strong>{money(Math.round(planWithRoll.tax.magi))}</strong> — high enough to reach Medicare&apos;s{" "}
                     <strong>{tierName(after?.curLabel ?? "")}</strong> surcharge band, about <strong>+{money(irmaaJump)}/yr</strong>{" "}
                     {irmaaEnrollees > 1 ? "for both of you combined" : "for the one of you on Medicare then"} (billed two years
-                    out). You&apos;re <strong>not</strong> in that tier today — without the conversion you&apos;d owe no surcharge
+                    out). You&apos;re <strong>not</strong>{" "}in that tier today — without the conversion you&apos;d owe no surcharge
                     (the top row) — and you&apos;d pay it only in years you actually convert. The next step shows the full
                     bracket math.
                   </p>
@@ -3388,12 +3386,10 @@ export function GuidedPlan({ onSeeDetails }: { onSeeDetails: () => void }) {
                             setLocalConv(localConv ?? Math.round(recConvAmt / 1_000) * 1_000);
                           } else {
                             setLocalConv(null);
-                            updateSettings({
-                              useConversions: true,
-                              conversionPick: k === "skip" ? { year, amount: 0, skipped: true } : null,
-                              planCustomized: true,
-                              ...decide(settings, `conversion:${year}`),
-                            });
+                            // "Recommended" with conversions off turns the plan's
+                            // conversions on; skipping never does.
+                            const on = settings.useConversions ? settings : { ...settings, ...NO_CONVERSION_EDITS, useConversions: true };
+                            updateSettings(setConversionYears(k === "skip" ? settings : on, { [year]: k === "skip" ? 0 : "plan" }));
                           }
                         }}
                         className={`press rounded-xl border px-2 py-2 text-[13px] font-semibold ${
@@ -3432,14 +3428,24 @@ export function GuidedPlan({ onSeeDetails }: { onSeeDetails: () => void }) {
                   )}
                   {settings.useConversions && settings.convertUntilAge > (household.self ? year - household.self.birthYear : 0) && (
                     <p className="mt-1 text-[11px] leading-snug text-foreground/65">
-                      📅 This choice is for <strong>{year}</strong> only. Your plan assumes the recommended amount in later
-                      years (through age {settings.convertUntilAge}). Each new year this step starts fresh with that
-                      year&apos;s recommendation, so you can take it, pick your own amount, or skip again.
+                      📅 This choice is for <strong>{year}</strong>.{" "}
+                      {settings.conversionOthers === "none"
+                        ? "Later years convert only where you set an amount."
+                        : `Later years follow the plan's recommended amount (through age ${settings.convertUntilAge}) unless you set your own.`}{" "}
+                      Set as many years as you like in the table below.
                     </p>
                   )}
                 </div>
               </>
             )}
+
+            <Collapsible
+              title="Year by year: set your own amounts"
+              summary="See every year's math, and choose what to convert or withdraw in any of them"
+              className="mt-3"
+            >
+              <YearTable household={household} projection={proj} />
+            </Collapsible>
 
             {/* The two remaining levers, tucked in an expander so they don't crowd the
                 decision: how many years to keep converting, and the heir's tax rate. */}
@@ -3596,7 +3602,7 @@ export function GuidedPlan({ onSeeDetails }: { onSeeDetails: () => void }) {
         // The account picker: which cash and brokerage accounts may pay, in
         // order, and how much each. Unchecked = off-limits. Used for this year's
         // split and (separately) for a future-years method.
-        const availAfterSpend = taxableLeftAfterDraw(household.accounts, plan.withdrawals.taxable);
+        const availAfterSpend = taxableLeftAfterDraw(household.accounts, plan.withdrawals.taxable, taxableOrderFor(household, year));
         const picker = (
           list: ConversionTaxPick[],
           setList: (next: ConversionTaxPick[]) => void,
@@ -4683,7 +4689,7 @@ export function GuidedPlan({ onSeeDetails }: { onSeeDetails: () => void }) {
         <div>
           <h2 className="text-xl font-bold leading-snug">{heading}</h2>
           <p className="mt-1 text-[13px] text-foreground/65">
-            Two sources fund your spending: <strong>guaranteed income</strong> (Social Security &amp; pension — arrives no
+            Two sources fund your spending: <strong>guaranteed income</strong>{" "}(Social Security &amp; pension — arrives no
             matter what) and <strong>your savings</strong>. Here&apos;s the split for {year}, and exactly which accounts the
             savings draw comes from.
           </p>
@@ -4940,7 +4946,7 @@ export function GuidedPlan({ onSeeDetails }: { onSeeDetails: () => void }) {
                 })()}
                 <DesktopOnly>{lowTax ? (
                   <p className="mt-1 text-[13px] leading-relaxed text-foreground/65">
-                    Almost none of this year&apos;s <strong>{money(spending)}</strong> is taxable income — you funded it
+                    Almost none of this year&apos;s <strong>{money(spending)}</strong>{" "}is taxable income — you funded it
                     largely from money you&apos;ve already paid tax on (cash, brokerage basis — or gains taxed at the 0%
                     rate), and your {money(t.deductions)} standard deduction covers the rest. So the spending itself
                     costs only about <strong>{money(t.totalTax)}</strong> in tax.
@@ -5157,7 +5163,7 @@ export function GuidedPlan({ onSeeDetails }: { onSeeDetails: () => void }) {
             </div>
             <p className="mt-1.5 text-[10px] leading-relaxed text-foreground/65">
               &ldquo;Money you keep&rdquo; is your estate after all taxes — the tax still owed on any pre-tax left behind
-              (at your heirs&apos; assumed {percent(settings.heirTaxRate, 0)} rate) <em>and</em> the lifetime Medicare (IRMAA) premium surcharges your income
+              (at your heirs&apos; assumed {percent(settings.heirTaxRate, 0)} rate) <em>and</em>{" "}the lifetime Medicare (IRMAA) premium surcharges your income
               triggers. A taxable brokerage left to heirs gets a step-up in basis, so its gains pass tax-free.
               &ldquo;Biggest RMD&rdquo; is the largest single forced withdrawal you&apos;d ever face.
             </p>
@@ -5827,7 +5833,7 @@ function BracketLadder({
             </>
           ) : futureRate > 0 && endRow.rate >= futureRate - 1e-9 ? (
             <>
-              . That&apos;s at or above the <strong className="text-tax">{pctOf(futureRate)}%</strong> your future RMDs are
+              . That&apos;s at or above the <strong className="text-tax">{pctOf(futureRate)}%</strong>{" "}your future RMDs are
               expected to face, so the top slice costs more now than it&apos;s likely to save later
             </>
           ) : null}

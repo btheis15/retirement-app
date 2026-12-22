@@ -9,7 +9,8 @@
  *   - "cash" never sells brokerage; "withhold" pays nothing from savings;
  *     "accounts" only touches the accounts the user picked, in their order
  *   - savings / brokerage are used only up to what's left after spending
- *   - the 10% penalty only under 59½, and equal to 10% of what's withheld
+ *   - the 10% penalty only on what comes out of the IRA of someone under 59½, and
+ *     equal to 10% of that person's share of what's withheld
  *   - the YearPlan's conversionTax is that same total (the number every view shows)
  * And across the lifetime: paying from outside the IRA never leaves a smaller
  * Roth than withholding (it moves more money in).
@@ -62,9 +63,12 @@ for (const { label, hh } of archetypes()) {
       }
       if (Math.abs(f.byAccount.reduce((t: number, p: any) => t + p.amount, 0) - (f.fromCash + f.brokerageSale)) > 0.5)
         fail(`${tag}: per-account amounts don't add up`);
-      if (f.penalty > 0.5 && r.selfAge > 59) fail(`${tag}: penalty at age ${r.selfAge}`);
-      if (f.penalty > 0.5 && Math.abs(f.penalty - 0.1 * f.withheld) > 0.5) fail(`${tag}: penalty ${fmt(f.penalty)} ≠ 10% of withheld ${fmt(f.withheld)}`);
-      if (f.withheld > 0.5 && r.selfAge <= 59 && f.penalty < 0.5) fail(`${tag}: withheld under 59½ without the penalty`);
+      // Each spouse's IRA goes by its own owner's age.
+      const by = r.math.conversionBy;
+      const young = r.conversion > 0 ? ((r.selfAge <= 59 ? by.self : 0) + (r.spouseAge <= 59 ? by.spouse : 0)) / r.conversion : 0;
+      if (f.penalty > 0.5 && young <= 0) fail(`${tag}: penalty with nobody under 59½ converting`);
+      if (f.penalty > 0.5 && Math.abs(f.penalty - 0.1 * young * f.withheld) > 0.5) fail(`${tag}: penalty ${fmt(f.penalty)} ≠ 10% of the under-59½ share of withheld ${fmt(f.withheld)}`);
+      if (f.withheld > 50 && young > 0.1 && f.penalty < 0.5) fail(`${tag}: withheld under 59½ without the penalty`);
       if (f.gainTax < -0.5 || f.gainTax > f.brokerageSale * 0.5 + 0.5) fail(`${tag}: gain tax ${fmt(f.gainTax)} on a ${fmt(f.brokerageSale)} sale`);
       // Savings used for the tax can't exceed the taxable bucket left after spending draws.
       const leftAfterSpend = r.startBalances.taxable - r.fromTaxable;

@@ -277,7 +277,7 @@ export function SpendingPowerCard() {
           )}
           <Info q="What does &quot;self-sustaining&quot; mean here?">
             We re-run the full year-by-year forecast at many spending levels and find the highest one where your
-            money lasts <em>and</em> your ending balance still matches today&apos;s — either inflation-adjusted
+            money lasts <em>and</em>{" "}your ending balance still matches today&apos;s — either inflation-adjusted
             (keeps your buying power) or in raw dollars. At or below that level, investment growth covers your
             withdrawals, so the assets essentially fund themselves. It assumes the steady {percent(settings.returnRate, 1)}{" "}
             return shown; real markets bounce around, so leave a cushion.

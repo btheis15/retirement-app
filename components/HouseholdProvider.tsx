@@ -1,26 +1,59 @@
 "use client";
 
 /**
- * Client-side store for the household + planner settings, persisted per-device
- * in localStorage. There's no backend — everything you type stays in your
- * browser. You can flip between the built-in $5M example and your own numbers.
+ * Client-side store for plans (household + planner settings), persisted
+ * per-device in localStorage. There's no backend: everything you type stays in
+ * your browser.
+ *
+ * You can keep any number of your own plans, each with its own accounts, people,
+ * settings, choices and freshness dates, next to the built-in example. Exactly
+ * one is on screen at a time, and every page reads that one. Nothing is shared
+ * between plans (the example has its own settings too), so trying something in
+ * one never changes another.
  */
 
-import { createContext, useCallback, useContext, useEffect, useMemo, useState } from "react";
+import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
 import { Account, Household, syncAccountFromHoldings } from "@/lib/accounts";
 import { demoHousehold } from "@/lib/demo";
 import { syncHouseholdDividends } from "@/lib/dividends";
 import { emptyHousehold, DEFAULT_SETTINGS, PlannerSettings } from "@/lib/defaults";
+import { NO_YEAR_EDITS } from "@/lib/yearEdits";
 import { returnModel } from "@/lib/returns";
 import { matchReturnChoice, resolveReturnRate } from "@/lib/returnOptions";
 
 type Mode = "demo" | "own";
 
+/** One of your own plans. */
+export interface SavedPlan {
+  id: string;
+  name: string;
+  household: Household;
+  settings: PlannerSettings;
+  /** When the plan was last touched / its balances last edited (epoch ms). */
+  touchedAt: number | null;
+  balancesAt: number | null;
+}
+
 interface Store {
   ready: boolean;
+  /** "demo" = the example is on screen; "own" = one of your plans is. */
   mode: Mode;
   household: Household;
   settings: PlannerSettings;
+  /** Your own plans, in the order they were made (the example isn't one). */
+  plans: SavedPlan[];
+  /** The plan on screen: "demo" for the example, else the plan's id. Use it to
+   *  key anything stored per plan. */
+  planKey: string;
+  planName: string;
+  /** Goes up each time a different plan is picked (components/PlanSwitcher). */
+  switches: number;
+  /** Put a plan (or "demo") on screen. */
+  selectPlan: (key: string) => void;
+  /** Make a new plan and put it on screen: blank, or a copy of the one on screen. */
+  createPlan: (from: "blank" | "copy", name?: string) => void;
+  renamePlan: (id: string, name: string) => void;
+  deletePlan: (id: string) => void;
   setMode: (m: Mode) => void;
   /** Re-roll the example to a fresh randomized household (different size, account
    *  mix, Social Security claim ages, spending). Switches into demo mode if needed.
@@ -32,6 +65,7 @@ interface Store {
   removeAccount: (id: string) => void;
   /** `quiet` saves without marking the plan as touched (for automatic bookkeeping). */
   updateSettings: (patch: Partial<PlannerSettings>, opts?: { quiet?: boolean }) => void;
+  /** Clear the plan on screen (its people, accounts and hand-set years). */
   resetOwn: () => void;
   /** When the user last touched the plan / last edited account balances (own
    *  mode; epoch ms; null until first known). Drives the "plan ages" nudges. */
@@ -40,15 +74,13 @@ interface Store {
   markReviewed: () => void;
   /** "My balances are current" — clears the stale-balances nudge. */
   markBalancesCurrent: () => void;
-  /** Apply fresh per-symbol prices to your own holdings (re-values balances).
-   *  No-op in demo mode so the example stays fixed; only ticker symbols were
-   *  ever sent to fetch these — never amounts. */
   applyLivePrices: (priceBySymbol: Record<string, number>) => void;
   /** Apply fresh per-symbol dividend data (DPS + growth) to your own holdings,
    *  skipping any the user has hand-edited. Feeds the dividend-income model. */
   applyLiveDividends: (divBySymbol: Record<string, { dps: number; growth: number | null }>) => void;
-  /** Replace your own data wholesale (used when importing a backup file). */
-  loadOwn: (household: Household, settings?: Partial<PlannerSettings>) => void;
+  /** Load a backup file. Fills the current plan if it has no accounts yet, else
+   *  becomes a new plan, so loading never overwrites anything. */
+  loadOwn: (household: Household, settings?: Partial<PlannerSettings>, name?: string) => void;
 }
 
 // Household fields that are "explore the example" levers: editing them in demo mode
@@ -58,151 +90,329 @@ interface Store {
 const EXPLORATORY_KEYS = new Set<string>(["self", "spouse", "annualSpending", "retirementYear"]);
 
 const KEY_MODE = "rto-mode";
-const KEY_OWN = "rto-own-household";
-const KEY_SETTINGS = "rto-settings";
+const KEY_PLANS = "rto-plans"; // { active, list: [{ id, name }] }
+const keyPlan = (id: string) => `rto-plan:${id}`; // { household, settings, touchedAt, balancesAt }
+const KEY_DEMO_SETTINGS = "rto-demo-settings";
 const KEY_DEMO_SEED = "rto-demo-seed";
-const KEY_META = "rto-meta";
+// From when there was one own plan and one settings object. Read once to make the
+// first plan, then left alone (removed only if that plan is cleared or deleted).
+const OLD_OWN = "rto-own-household";
+const OLD_SETTINGS = "rto-settings";
+const OLD_META = "rto-meta";
+/** The id given to the plan made from the old single-plan save. It matches the
+ *  old per-mode keys ("rto-reviews-own"), so its history carries on. */
+const FIRST_ID = "own";
+const FIRST_NAME = "My plan";
+
+interface State {
+  ready: boolean;
+  mode: Mode;
+  plans: SavedPlan[];
+  activeId: string;
+  demoSettings: PlannerSettings;
+  /** Some fields are *exploratory* levers on the example — birth years, the planned
+   *  retirement year, Social Security, and spending. Tweaking them changes the
+   *  example in place, NOT silently into "your own numbers" (only entering real
+   *  account balances does that). A patch layered over the example (null = as
+   *  generated); not saved, so a reload shows it pristine. */
+  demoOverrides: Partial<Household> | null;
+  /** Which example: null = the classic fixed $5M example; a number = a randomized
+   *  example deterministic in that seed. */
+  demoSeed: number | null;
+  /** Times a different plan was picked this visit (not saved). */
+  switches: number;
+}
+
+const blankPlan = (id: string, name: string): SavedPlan => ({
+  id,
+  name,
+  household: emptyHousehold(),
+  settings: DEFAULT_SETTINGS,
+  touchedAt: null,
+  balancesAt: null,
+});
+
+const INITIAL: State = {
+  ready: false,
+  mode: "demo",
+  plans: [blankPlan(FIRST_ID, FIRST_NAME)],
+  activeId: FIRST_ID,
+  demoSettings: DEFAULT_SETTINGS,
+  demoOverrides: null,
+  demoSeed: null,
+  switches: 0,
+};
+
+const readJson = <T,>(key: string): T | null => {
+  try {
+    const raw = localStorage.getItem(key);
+    return raw ? (JSON.parse(raw) as T) : null;
+  } catch {
+    return null;
+  }
+};
+const write = (key: string, value: string | null) => {
+  try {
+    if (value == null) localStorage.removeItem(key);
+    else localStorage.setItem(key, value);
+  } catch {
+    /* storage unavailable: this visit still works */
+  }
+};
+
+/** Save only what changed between two states. */
+function persist(prev: State, next: State) {
+  if (prev.mode !== next.mode) write(KEY_MODE, next.mode);
+  if (prev.demoSeed !== next.demoSeed && next.demoSeed != null) write(KEY_DEMO_SEED, String(next.demoSeed));
+  if (prev.demoSettings !== next.demoSettings) write(KEY_DEMO_SETTINGS, JSON.stringify(next.demoSettings));
+  if (prev.plans !== next.plans || prev.activeId !== next.activeId) {
+    for (const p of next.plans) {
+      if (prev.plans.find((x) => x.id === p.id) === p) continue;
+      const { id: _id, name: _name, ...doc } = p;
+      write(keyPlan(p.id), JSON.stringify(doc));
+    }
+    write(KEY_PLANS, JSON.stringify({ active: next.activeId, list: next.plans.map((p) => ({ id: p.id, name: p.name })) }));
+    for (const p of prev.plans) if (!next.plans.some((x) => x.id === p.id)) forget(p.id);
+  }
+}
+
+/** Remove everything stored for a plan. */
+function forget(id: string) {
+  write(keyPlan(id), null);
+  write(`rto-reviews-${id}`, null);
+  write(`rto-last-visit-${id}`, null);
+  if (id === FIRST_ID) for (const k of [OLD_OWN, OLD_SETTINGS, OLD_META]) write(k, null);
+}
+
+/** What's saved on this device (or the single-plan save from before). */
+function loadState(): State {
+  const next: State = { ...INITIAL, ready: true };
+  const m = typeof localStorage !== "undefined" ? localStorage.getItem(KEY_MODE) : null;
+  if (m === "own" || m === "demo") next.mode = m;
+  const seed = Number(localStorage.getItem(KEY_DEMO_SEED));
+  if (Number.isFinite(seed) && seed !== 0) next.demoSeed = seed;
+
+  const index = readJson<{ active: string; list: { id: string; name: string }[] }>(KEY_PLANS);
+  const plans = (Array.isArray(index?.list) ? index!.list : []).flatMap(({ id, name }) => {
+    const doc = readJson<Partial<SavedPlan>>(keyPlan(id));
+    if (!doc?.household) return [];
+    return [{ ...blankPlan(id, name || FIRST_NAME), ...doc, id, name: name || FIRST_NAME, settings: { ...DEFAULT_SETTINGS, ...doc.settings } }];
+  });
+  const demo = readJson<Partial<PlannerSettings>>(KEY_DEMO_SETTINGS);
+  if (demo) next.demoSettings = { ...DEFAULT_SETTINGS, ...demo };
+  if (plans.length) {
+    next.plans = plans;
+    next.activeId = plans.some((p) => p.id === index!.active) ? index!.active : plans[0].id;
+    return next;
+  }
+
+  const own = readJson<Household>(OLD_OWN);
+  const old = readJson<Partial<PlannerSettings> & { decidedDemo?: Record<string, number> }>(OLD_SETTINGS);
+  if (!own && !old) return next;
+  const { decidedDemo, ...oldSettings } = { ...DEFAULT_SETTINGS, ...old } as PlannerSettings & { decidedDemo?: Record<string, number> };
+  // Saves from before walkthroughDone existed: someone with their own accounts
+  // already set up has been through the walkthrough — open them on their plan,
+  // not on "How do you want to start?".
+  if (!oldSettings.walkthroughDone && own?.accounts?.length) oldSettings.walkthroughDone = { own: Date.now() };
+  const oldMeta = readJson<{ touchedAt?: number; balancesAt?: number }>(OLD_META);
+  // Existing data with no freshness record: baseline it as "current now" so the
+  // nudges measure from today instead of nagging immediately.
+  const now = own ? Date.now() : null;
+  next.plans = [
+    {
+      ...blankPlan(FIRST_ID, FIRST_NAME),
+      ...(own ? { household: own } : {}),
+      settings: oldSettings,
+      touchedAt: oldMeta ? (oldMeta.touchedAt ?? null) : now,
+      balancesAt: oldMeta ? (oldMeta.balancesAt ?? null) : now,
+    },
+  ];
+  if (!demo) next.demoSettings = { ...oldSettings, ...NO_YEAR_EDITS, conversionTaxPlans: undefined, decided: decidedDemo };
+  return next;
+}
 
 const Ctx = createContext<Store | null>(null);
 
 export function HouseholdProvider({ children }: { children: React.ReactNode }) {
-  const [ready, setReady] = useState(false);
-  const [mode, setModeState] = useState<Mode>("demo");
-  const [ownHousehold, setOwnHousehold] = useState<Household>(() => emptyHousehold());
-  const [settings, setSettings] = useState<PlannerSettings>(DEFAULT_SETTINGS);
-  // Some fields are *exploratory* levers on the example — birth years, the planned
-  // retirement year, Social Security, and spending. Tweaking them should change the
-  // example in place, NOT silently turn it into "your own numbers" (only entering
-  // real account balances does that). Held as a patch layered over the example so
-  // the demo stays the demo while you explore it. (null = the example as generated.)
-  const [demoOverrides, setDemoOverrides] = useState<Partial<Household> | null>(null);
-  // Which example to show: null = the classic fixed $5M example (the familiar
-  // first-load picture); any number = a randomized example deterministic in that
-  // seed. "New example" hands a fresh seed; it persists so the example stays put
-  // across navigation/reload until you re-roll.
-  const [demoSeed, setDemoSeed] = useState<number | null>(null);
-  // "Plan ages" bookkeeping: when the plan was last touched and balances last
-  // confirmed. Not part of the household data — it's about the DATA's freshness.
-  const [meta, setMeta] = useState<{ touchedAt: number | null; balancesAt: number | null }>({
-    touchedAt: null,
-    balancesAt: null,
-  });
+  const [state, setState] = useState<State>(INITIAL);
+  // The latest state, so callbacks can stay stable and several edits in one tick
+  // each build on the one before.
+  const latest = useRef(state);
+  const commit = useCallback((fn: (s: State) => State) => {
+    const prev = latest.current;
+    const next = fn(prev);
+    if (next === prev) return;
+    latest.current = next;
+    setState(next);
+    persist(prev, next);
+  }, []);
 
   // Hydrate from localStorage after mount (avoids SSR mismatch).
   useEffect(() => {
+    let loaded: State;
     try {
-      const m = localStorage.getItem(KEY_MODE) as Mode | null;
-      if (m === "own" || m === "demo") setModeState(m);
-      const own = localStorage.getItem(KEY_OWN);
-      if (own) setOwnHousehold(JSON.parse(own));
-      const s = localStorage.getItem(KEY_SETTINGS);
-      if (s) {
-        const loaded: PlannerSettings = { ...DEFAULT_SETTINGS, ...JSON.parse(s) };
-        // Saves from before walkthroughDone existed: someone with their own
-        // accounts already set up has been through the walkthrough — open them
-        // on their plan, not on "How do you want to start?".
-        if (!loaded.walkthroughDone && own) {
-          try {
-            if ((JSON.parse(own) as Household).accounts?.length) loaded.walkthroughDone = { own: Date.now() };
-          } catch {
-            /* ignore */
-          }
-        }
-        setSettings(loaded);
-      }
-      const seed = localStorage.getItem(KEY_DEMO_SEED);
-      if (seed != null) {
-        const n = Number(seed);
-        if (Number.isFinite(n) && n !== 0) setDemoSeed(n);
-      }
-      const rawMeta = localStorage.getItem(KEY_META);
-      if (rawMeta) {
-        const parsed = JSON.parse(rawMeta);
-        setMeta({ touchedAt: parsed.touchedAt ?? null, balancesAt: parsed.balancesAt ?? null });
-      } else if (own) {
-        // Existing data with no freshness record: baseline it as "current now" so
-        // the nudges measure from today instead of nagging immediately.
-        const now = Date.now();
-        setMeta({ touchedAt: now, balancesAt: now });
-        localStorage.setItem(KEY_META, JSON.stringify({ touchedAt: now, balancesAt: now }));
-      }
+      loaded = loadState();
+      // A single-plan save from before is written out in the new form once.
+      if (loaded.plans !== INITIAL.plans && localStorage.getItem(KEY_PLANS) == null) persist({ ...INITIAL, mode: loaded.mode, demoSeed: loaded.demoSeed }, loaded);
     } catch {
-      /* ignore */
+      loaded = { ...INITIAL, ready: true };
     }
-    setReady(true);
-  }, []);
-
-  const stampMeta = useCallback((patch: { touchedAt?: number; balancesAt?: number }) => {
-    setMeta((prev) => {
-      const next = { ...prev, ...patch };
+    latest.current = loaded;
+    setState(loaded);
+    // Another tab changed the plans: take its version, so two open tabs never
+    // write an old list over a new one. What this tab shows stays put.
+    const onStorage = (e: StorageEvent) => {
+      if (e.key != null && !e.key.startsWith(KEY_PLANS) && !e.key.startsWith("rto-plan:")) return;
       try {
-        localStorage.setItem(KEY_META, JSON.stringify(next));
+        const other = loadState();
+        const cur = latest.current;
+        const activeId = other.plans.some((p) => p.id === cur.activeId) ? cur.activeId : other.activeId;
+        latest.current = { ...cur, plans: other.plans, activeId };
+        setState(latest.current);
       } catch {
-        /* ignore */
+        /* unreadable: keep what's on screen */
       }
-      return next;
-    });
+    };
+    window.addEventListener("storage", onStorage);
+    return () => window.removeEventListener("storage", onStorage);
   }, []);
 
-  const persistOwn = useCallback((h: Household) => {
-    setOwnHousehold(h);
-    try {
-      localStorage.setItem(KEY_OWN, JSON.stringify(h));
-    } catch {
-      /* ignore */
-    }
-  }, []);
+  const { ready, mode, plans, activeId, demoSettings, demoOverrides, demoSeed, switches } = state;
+  const active = plans.find((p) => p.id === activeId) ?? plans[0];
+  const settings = mode === "demo" ? demoSettings : active.settings;
 
-  const setMode = useCallback((m: Mode) => {
-    setModeState(m);
-    if (m === "demo") setDemoOverrides(null); // returning to the example shows it pristine
-    try {
-      localStorage.setItem(KEY_MODE, m);
-    } catch {
-      /* ignore */
-    }
-  }, []);
+  /** Change the active own plan (never the example). */
+  const patchPlan = useCallback(
+    (fn: (p: SavedPlan) => SavedPlan) =>
+      commit((s) => {
+        const cur = s.plans.find((p) => p.id === s.activeId) ?? s.plans[0];
+        const next = fn(cur);
+        return next === cur ? s : { ...s, plans: s.plans.map((p) => (p === cur ? next : p)) };
+      }),
+    [commit],
+  );
+  /** Automatic price/dividend updates: your own plan only, never the example. */
+  const patchOwn = useCallback(
+    (fn: (h: Household) => Household) => {
+      if (latest.current.mode !== "own") return;
+      patchPlan((p) => {
+        const household = fn(p.household);
+        return household === p.household ? p : { ...p, household };
+      });
+    },
+    [patchPlan],
+  );
+
+  const showPlan = useCallback(
+    (key: string) =>
+      commit((s) => {
+        if (key === "demo") return { ...s, mode: "demo", demoOverrides: null }; // the example comes back pristine
+        return s.plans.some((p) => p.id === key) ? { ...s, mode: "own", activeId: key } : s;
+      }),
+    [commit],
+  );
+  const setMode = useCallback((m: Mode) => showPlan(m === "demo" ? "demo" : latest.current.activeId), [showPlan]);
+  /** A pick from the plan list: the page starts fresh on it. */
+  const selectPlan = useCallback(
+    (key: string) => {
+      showPlan(key);
+      commit(bump);
+    },
+    [showPlan, commit],
+  );
+
+  const createPlan = useCallback(
+    (from: "blank" | "copy", name?: string) =>
+      commit((s) => {
+        const cur = s.plans.find((p) => p.id === s.activeId) ?? s.plans[0];
+        const now = Date.now();
+        const copy = from === "copy";
+        const example = s.mode === "demo";
+        const plan: SavedPlan = !copy
+          ? blankPlan(newId(), uniqueName(s.plans, name?.trim() || "New plan"))
+          : {
+              id: newId(),
+              name: uniqueName(s.plans, name?.trim() || `Copy of ${example ? "the example" : cur.name}`),
+              household: structuredClone(example ? exampleOf(s) : cur.household),
+              settings: structuredClone(example ? fromExample(s.demoSettings) : cur.settings),
+              touchedAt: now,
+              balancesAt: example ? now : cur.balancesAt,
+            };
+        return bump(addPlan(s, plan));
+      }),
+    [commit],
+  );
+
+  const renamePlan = useCallback(
+    (id: string, name: string) =>
+      commit((s) => {
+        const clean = name.trim().slice(0, 60);
+        const p = s.plans.find((x) => x.id === id);
+        if (!p || !clean || p.name === clean) return s;
+        return { ...s, plans: s.plans.map((x) => (x === p ? { ...x, name: uniqueName(s.plans.filter((y) => y !== p), clean) } : x)) };
+      }),
+    [commit],
+  );
+
+  const deletePlan = useCallback(
+    (id: string) =>
+      commit((s) => {
+        if (!s.plans.some((p) => p.id === id)) return s;
+        const left = s.plans.filter((p) => p.id !== id);
+        const plansNext = left.length ? left : [blankPlan(newId(), FIRST_NAME)];
+        const next = { ...s, plans: plansNext, activeId: s.activeId === id ? plansNext[0].id : s.activeId };
+        return s.mode === "own" && s.activeId === id ? bump(next) : next;
+      }),
+    [commit],
+  );
 
   // Re-roll the example. A fresh nonzero seed → a new randomized household; the
   // generator is deterministic in the seed, so the new example is reproducible and
   // stays put until the next re-roll. Math.random is fine here (browser UI event).
-  const newExample = useCallback(() => {
-    const seed = (Math.floor(Math.random() * 0x7fffffff) || 1) + 1; // nonzero
-    setDemoSeed(seed);
-    setDemoOverrides(null); // a new example starts from its own built-in values
-    setModeState("demo");
-    try {
-      localStorage.setItem(KEY_DEMO_SEED, String(seed));
-      localStorage.setItem(KEY_MODE, "demo");
-    } catch {
-      /* ignore */
-    }
-  }, []);
+  // Amounts set by hand for the last example's years don't fit a new one.
+  const newExample = useCallback(
+    () =>
+      commit((s) => ({
+        ...s,
+        mode: "demo",
+        demoSeed: (Math.floor(Math.random() * 0x7fffffff) || 1) + 1,
+        demoOverrides: null,
+        demoSettings: { ...s.demoSettings, ...NO_YEAR_EDITS },
+      })),
+    [commit],
+  );
 
-  // The demo household is read-only; editing while in demo mode silently forks
-  // your edits into "own" mode so the example stays pristine. Memoized so it keeps
-  // a STABLE reference across renders (demoHousehold() deep-copies on each call) —
-  // otherwise every settings change would hand consumers a brand-new household
-  // object and needlessly rerun the heavy engines (Monte Carlo, projections).
+  // Memoized so it keeps a STABLE reference across renders (demoHousehold()
+  // deep-copies on each call) — otherwise every settings change would hand
+  // consumers a brand-new household object and needlessly rerun the heavy
+  // engines (Monte Carlo, projections).
+  const ownHousehold = active.household;
   const household = useMemo(() => {
     // Derive taxable dividend totals from per-holding data (when present) so the
     // tax engine and every view agree on the same per-share-based numbers.
-    if (mode !== "demo") return syncHouseholdDividends(ownHousehold);
-    const h = demoHousehold(demoSeed);
-    return syncHouseholdDividends(demoOverrides ? { ...h, ...demoOverrides } : h);
+    return syncHouseholdDividends(mode === "demo" ? exampleOf({ demoSeed, demoOverrides }) : ownHousehold);
   }, [mode, ownHousehold, demoOverrides, demoSeed]);
 
-  const editApply = useCallback(
-    (next: Household) => {
-      if (mode === "demo") {
-        setMode("own");
-        persistOwn(next);
-      } else {
-        persistOwn(next);
-      }
-      stampMeta({ touchedAt: Date.now() });
-    },
-    [mode, persistOwn, setMode, stampMeta],
+  /** Edit the household on screen. Entering real numbers on the example starts a
+   *  plan of your own from it (your existing plans are never touched). */
+  const edit = useCallback(
+    (fn: (h: Household) => Household, balances: boolean) =>
+      commit((s) => {
+        const now = Date.now();
+        const cur = s.plans.find((p) => p.id === s.activeId) ?? s.plans[0];
+        const stamp = { touchedAt: now, ...(balances ? { balancesAt: now } : {}) };
+        if (s.mode === "own") {
+          const next = { ...cur, household: fn(cur.household), ...stamp };
+          return { ...s, plans: s.plans.map((p) => (p === cur ? next : p)) };
+        }
+        const made = { household: fn(exampleOf(s)), settings: fromExample(s.demoSettings), touchedAt: now, balancesAt: now };
+        // The first plan, still empty, takes it; otherwise it's a new plan.
+        if (isEmpty(cur)) {
+          return { ...s, mode: "own", demoOverrides: null, plans: s.plans.map((p) => (p === cur ? { ...cur, ...made } : p)) };
+        }
+        return addPlan(s, { id: newId(), name: uniqueName(s.plans, "Copy of the example"), ...made });
+      }),
+    [commit],
   );
 
   const updateHousehold = useCallback(
@@ -212,75 +422,48 @@ export function HouseholdProvider({ children }: { children: React.ReactNode }) {
       // fork) — these are "what if?" dials, not data entry. Entering real account
       // balances is what forks you into "your own numbers".
       const keys = Object.keys(patch);
-      if (mode === "demo" && keys.length > 0 && keys.every((k) => EXPLORATORY_KEYS.has(k))) {
-        setDemoOverrides((prev) => ({ ...(prev ?? {}), ...patch }));
+      if (latest.current.mode === "demo" && keys.length > 0 && keys.every((k) => EXPLORATORY_KEYS.has(k))) {
+        commit((s) => ({ ...s, demoOverrides: { ...(s.demoOverrides ?? {}), ...patch } }));
         return;
       }
-      const base = mode === "demo" ? { ...demoHousehold(demoSeed), ...(demoOverrides ?? {}) } : ownHousehold;
-      editApply({ ...base, ...patch });
+      edit((h) => ({ ...h, ...patch }), false);
     },
-    [mode, ownHousehold, demoOverrides, demoSeed, editApply],
+    [commit, edit],
   );
 
-  const setAccounts = useCallback(
-    (accounts: Account[]) => {
-      const base = mode === "demo" ? demoHousehold(demoSeed) : ownHousehold;
-      editApply({ ...base, accounts });
-      stampMeta({ balancesAt: Date.now() });
-    },
-    [mode, ownHousehold, demoSeed, editApply, stampMeta],
-  );
+  const setAccounts = useCallback((accounts: Account[]) => edit((h) => ({ ...h, accounts }), true), [edit]);
 
   const upsertAccount = useCallback(
-    (a: Account) => {
-      const base = mode === "demo" ? demoHousehold(demoSeed) : ownHousehold;
-      const exists = base.accounts.some((x) => x.id === a.id);
-      const accounts = exists ? base.accounts.map((x) => (x.id === a.id ? a : x)) : [...base.accounts, a];
-      editApply({ ...base, accounts });
-      stampMeta({ balancesAt: Date.now() });
-    },
-    [mode, ownHousehold, demoSeed, editApply, stampMeta],
+    (a: Account) =>
+      edit((h) => {
+        const exists = h.accounts.some((x) => x.id === a.id);
+        return { ...h, accounts: exists ? h.accounts.map((x) => (x.id === a.id ? a : x)) : [...h.accounts, a] };
+      }, true),
+    [edit],
   );
 
   const removeAccount = useCallback(
-    (id: string) => {
-      const base = mode === "demo" ? demoHousehold(demoSeed) : ownHousehold;
-      editApply({ ...base, accounts: base.accounts.filter((x) => x.id !== id) });
-      stampMeta({ balancesAt: Date.now() });
-    },
-    [mode, ownHousehold, demoSeed, editApply, stampMeta],
+    (id: string) => edit((h) => ({ ...h, accounts: h.accounts.filter((x) => x.id !== id) }), true),
+    [edit],
   );
 
+  // The example has its own settings, so choices made while exploring it never
+  // count as (or change) the user's own.
   const updateSettings = useCallback(
     (patch: Partial<PlannerSettings>, opts?: { quiet?: boolean }) => {
-      // Decisions made on the example household are the example's, not the
-      // user's: record them apart so they never mark the user's own plan chosen.
-      if (mode === "demo" && patch.decided) {
-        const { decided, ...rest } = patch;
-        patch = { ...rest, decidedDemo: decided };
+      if (latest.current.mode === "demo") {
+        commit((s) => ({ ...s, demoSettings: { ...s.demoSettings, ...patch } }));
+        return;
       }
-      setSettings((prev) => {
-        const next = { ...prev, ...patch };
-        try {
-          localStorage.setItem(KEY_SETTINGS, JSON.stringify(next));
-        } catch {
-          /* ignore */
-        }
-        return next;
-      });
-      if (!opts?.quiet) stampMeta({ touchedAt: Date.now() });
+      patchPlan((p) => ({ ...p, settings: { ...p.settings, ...patch }, ...(opts?.quiet ? {} : { touchedAt: Date.now() }) }));
     },
-    [stampMeta, mode],
-  );
-  // What every screen reads: in demo mode, the example's own decisions.
-  const exposedSettings = useMemo(
-    () => (mode === "demo" ? { ...settings, decided: settings.decidedDemo } : settings),
-    [mode, settings],
+    [commit, patchPlan],
   );
 
   const resetOwn = useCallback(() => {
-    persistOwn(emptyHousehold());
-  }, [persistOwn]);
+    if (latest.current.activeId === FIRST_ID) for (const k of [OLD_OWN, OLD_SETTINGS, OLD_META]) write(k, null);
+    patchPlan((p) => ({ ...p, household: emptyHousehold(), settings: { ...p.settings, ...NO_YEAR_EDITS } }));
+  }, [patchPlan]);
 
   // ── Return-assumption reconciler — the ONE place the rate follows the mix. ──
   // A chosen card (settings.returnChoice) is a standing choice like "Expected for
@@ -300,15 +483,15 @@ export function HouseholdProvider({ children }: { children: React.ReactNode }) {
     if (!choice) return;
     const rate = resolveReturnRate(rm, choice);
     if (settings.returnChoice !== choice || Math.abs(rate - settings.returnRate) > 0.0005) {
-      updateSettings({ returnChoice: choice, returnRate: rate });
+      // Automatic bookkeeping, not an edit: it doesn't mark the plan as touched.
+      updateSettings({ returnChoice: choice, returnRate: rate }, { quiet: true });
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [ready, household.accounts, settings.returnChoice, settings.returnRate, updateSettings]);
 
   const applyLivePrices = useCallback(
     (prices: Record<string, number>) => {
-      if (mode !== "own") return; // never mutate the static demo
-      setOwnHousehold((prev) => {
+      patchOwn((prev) => {
         let changed = false;
         const accounts = prev.accounts.map((a) => {
           if (!a.holdings || a.holdings.length === 0) return a;
@@ -328,16 +511,10 @@ export function HouseholdProvider({ children }: { children: React.ReactNode }) {
           return accChanged ? syncAccountFromHoldings({ ...a, holdings }) : a;
         });
         if (!changed) return prev;
-        const next = { ...prev, accounts };
-        try {
-          localStorage.setItem(KEY_OWN, JSON.stringify(next));
-        } catch {
-          /* ignore */
-        }
-        return next;
+        return { ...prev, accounts };
       });
     },
-    [mode],
+    [patchOwn],
   );
 
   // Apply fresh per-symbol dividend data (DPS + growth) to your own holdings,
@@ -345,8 +522,7 @@ export function HouseholdProvider({ children }: { children: React.ReactNode }) {
   // the per-holding dividend-income model in the engine.
   const applyLiveDividends = useCallback(
     (divBySymbol: Record<string, { dps: number; growth: number | null; capGainDps?: number }>) => {
-      if (mode !== "own") return; // never mutate the static demo
-      setOwnHousehold((prev) => {
+      patchOwn((prev) => {
         let changed = false;
         const accounts = prev.accounts.map((a) => {
           if (!a.holdings || a.holdings.length === 0) return a;
@@ -374,47 +550,48 @@ export function HouseholdProvider({ children }: { children: React.ReactNode }) {
           return accChanged ? { ...a, holdings } : a;
         });
         if (!changed) return prev;
-        const next = { ...prev, accounts };
-        try {
-          localStorage.setItem(KEY_OWN, JSON.stringify(next));
-        } catch {
-          /* ignore */
-        }
-        return next;
+        return { ...prev, accounts };
       });
     },
-    [mode],
+    [patchOwn],
   );
 
   const loadOwn = useCallback(
-    (h: Household, s?: Partial<PlannerSettings>) => {
-      setMode("own");
-      persistOwn(h);
-      stampMeta({ touchedAt: Date.now(), balancesAt: Date.now() });
-      if (s) {
-        setSettings((prev) => {
-          // A restored backup REPLACES the settings: nothing from the session
-          // before it (an older choice, a decision mark) carries into it. Its
-          // own decisions come with it; anything it predates reads "not chosen".
-          const next = { ...DEFAULT_SETTINGS, ...s, decidedDemo: prev.decidedDemo };
-          try {
-            localStorage.setItem(KEY_SETTINGS, JSON.stringify(next));
-          } catch {
-            /* ignore */
-          }
-          return next;
-        });
-      }
-    },
-    [setMode, persistOwn, stampMeta],
+    (h: Household, s?: Partial<PlannerSettings>, name?: string) =>
+      commit((st) => {
+        const cur = st.plans.find((p) => p.id === st.activeId) ?? st.plans[0];
+        const now = Date.now();
+        // A restored backup brings its own settings and nothing else: no choice
+        // from another plan carries into it. Anything it predates reads "not chosen".
+        const { decidedDemo: _old, ...saved } = (s ?? {}) as Partial<PlannerSettings> & { decidedDemo?: unknown };
+        const made = { household: h, settings: { ...DEFAULT_SETTINGS, ...saved }, touchedAt: now, balancesAt: now };
+        if (isEmpty(cur)) {
+          const plan = { ...cur, ...made, name: name ? uniqueName(st.plans.filter((p) => p !== cur), name) : cur.name };
+          return { ...st, mode: "own", plans: st.plans.map((p) => (p === cur ? plan : p)) };
+        }
+        return addPlan(st, { id: newId(), name: uniqueName(st.plans, name || "From backup file"), ...made });
+      }),
+    [commit],
   );
+
+  const planKey = mode === "demo" ? "demo" : active.id;
+  const planName = mode === "demo" ? "Example" : active.name;
+  const meta = useMemo(() => ({ touchedAt: active.touchedAt, balancesAt: active.balancesAt }), [active.touchedAt, active.balancesAt]);
 
   const value = useMemo<Store>(
     () => ({
       ready,
       mode,
       household,
-      settings: exposedSettings,
+      settings,
+      plans,
+      planKey,
+      planName,
+      switches,
+      selectPlan,
+      createPlan,
+      renamePlan,
+      deletePlan,
       setMode,
       newExample,
       updateHousehold,
@@ -424,16 +601,40 @@ export function HouseholdProvider({ children }: { children: React.ReactNode }) {
       updateSettings,
       resetOwn,
       meta,
-      markReviewed: () => stampMeta({ touchedAt: Date.now() }),
-      markBalancesCurrent: () => stampMeta({ balancesAt: Date.now() }),
+      markReviewed: () => patchPlan((p) => ({ ...p, touchedAt: Date.now() })),
+      markBalancesCurrent: () => patchPlan((p) => ({ ...p, balancesAt: Date.now() })),
       applyLivePrices,
       applyLiveDividends,
       loadOwn,
     }),
-    [ready, mode, household, exposedSettings, setMode, newExample, updateHousehold, setAccounts, upsertAccount, removeAccount, updateSettings, resetOwn, meta, stampMeta, applyLivePrices, applyLiveDividends, loadOwn],
+    [ready, mode, household, settings, plans, planKey, planName, switches, selectPlan, createPlan, renamePlan, deletePlan, setMode, newExample, updateHousehold, setAccounts, upsertAccount, removeAccount, updateSettings, resetOwn, meta, patchPlan, applyLivePrices, applyLiveDividends, loadOwn],
   );
 
   return <Ctx.Provider value={value}>{children}</Ctx.Provider>;
+}
+
+/** The example household as it stands on screen. */
+function exampleOf(s: Pick<State, "demoSeed" | "demoOverrides">): Household {
+  const h = demoHousehold(s.demoSeed);
+  return s.demoOverrides ? { ...h, ...s.demoOverrides } : h;
+}
+
+/** Settings for a plan started from the example: its numbers, but none of its
+ *  decisions (those were made for the example, not for the user's money). */
+function fromExample(s: PlannerSettings): PlannerSettings {
+  return { ...s, decided: undefined, walkthroughDone: undefined, planCustomized: false, doneActions: undefined };
+}
+
+const isEmpty = (p: SavedPlan) => p.household.accounts.length === 0;
+const addPlan = (s: State, plan: SavedPlan): State => ({ ...s, mode: "own", demoOverrides: null, plans: [...s.plans, plan], activeId: plan.id });
+const bump = (s: State): State => ({ ...s, switches: s.switches + 1 });
+const newId = () => `p${Date.now().toString(36)}${Math.floor(Math.random() * 1296).toString(36)}`;
+
+/** `name`, or "name 2", "name 3"… when another plan already has it. */
+function uniqueName(plans: SavedPlan[], name: string): string {
+  const taken = new Set(plans.map((p) => p.name.toLowerCase()));
+  if (!taken.has(name.toLowerCase())) return name;
+  for (let n = 2; ; n++) if (!taken.has(`${name} ${n}`.toLowerCase())) return `${name} ${n}`;
 }
 
 export function useStore(): Store {

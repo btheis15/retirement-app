@@ -7,7 +7,7 @@
  * advice. Confirm with a tax professional before acting.
  */
 
-import { Household, sumBuckets, bucketOf } from "./accounts";
+import { Household, sumBuckets, bucketOf, spouseIsReal } from "./accounts";
 import { YearPlan, BracketTarget } from "./optimizer";
 import { ordinaryBracketCeiling, ltcgZeroCeiling } from "./tax/engine";
 import { FILING_CONSTANTS, rmdStartAge } from "./tax/constants";
@@ -121,7 +121,7 @@ export function detectOpportunities(
   // 3b) ACA premium-tax-credit cliff — for pre-Medicare (under-65) households, a big
   //     conversion / high MAGI can wipe out health-insurance subsidies. Mirrors the
   //     IRMAA cliff warning, but for the years before Medicare.
-  const youngerAge = Math.min(selfAge, plan.spouseAge);
+  const youngerAge = spouseIsReal(household) ? Math.min(selfAge, plan.spouseAge) : selfAge;
   if (youngerAge < 65) {
     // ~400% of the 2026 federal poverty level (rough): ~$62k single / ~$85k couple.
     const aca400 = (status === "single" ? 62_600 : 84_600) * plan.inflationFactor;
@@ -144,7 +144,7 @@ export function detectOpportunities(
 
   // 4) QCD from age 70½ — available BEFORE RMDs begin (a pure AGI-management tool),
   //    and once RMDs start it also counts toward satisfying them.
-  if (selfAge >= 70 || plan.spouseAge >= 70) {
+  if (selfAge >= 70 || (spouseIsReal(household) && plan.spouseAge >= 70)) {
     out.push({
       id: "qcd",
       icon: "❤️",

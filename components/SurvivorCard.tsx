@@ -85,7 +85,7 @@ export function SurvivorCard({
         </p>
         <Info q="Why do these numbers change?">
           <p>
-            <strong>Social Security:</strong> the survivor keeps the larger of the two checks. The smaller one stops, so the
+            <strong>Social Security:</strong>{" "}the survivor keeps the larger of the two checks. The smaller one stops, so the
             household&apos;s Social Security drops.
           </p>
           <p className="mt-2">

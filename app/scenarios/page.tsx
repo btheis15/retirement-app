@@ -13,7 +13,8 @@ import { planGist } from "@/lib/goals";
 import { whyRecommended, whySummary } from "@/lib/recommendationWhy";
 import { buildScenarios, LabAssumptions, PlanConfig } from "@/lib/scenarioLab";
 import { returnModel } from "@/lib/returns";
-import { GoalId, conversionPickFor } from "@/lib/defaults";
+import { GoalId } from "@/lib/defaults";
+import { hasYearEdits, NO_YEAR_EDITS, yearEditsPhrase } from "@/lib/yearEdits";
 import { projectLifetime } from "@/lib/projection";
 import { activeAssumptions } from "@/lib/planContext";
 import { ReturnMethodInfo } from "@/components/ReturnMethodInfo";
@@ -49,12 +50,12 @@ export default function ScenariosPage() {
     convertMode: settings.convertMode,
   };
   const activeSig = sigOf(activeConfig);
-  // Your plan exactly as the rest of the app runs it (your window and this
-  // year's own conversion amount included). When none of the cards above is
+  // Your plan exactly as the rest of the app runs it (your window and any
+  // years you set by hand included). When none of the cards above is
   // exactly that, it gets its own card, so "your plan" is always on the page.
-  const thisYearPick = conversionPickFor(settings);
+  const edited = hasYearEdits(settings);
   const cardIsYours = (c: PlanConfig) =>
-    sigOf(c) === activeSig && (!c.useConversions || (settings.convertUntilAge === base.convertUntilAge && thisYearPick == null));
+    !edited && sigOf(c) === activeSig && (!c.useConversions || settings.convertUntilAge === base.convertUntilAge);
   const yoursShown = scenarios.some((sc) => cardIsYours(sc.config));
   const allScenarios = useMemo(
     () =>
@@ -66,7 +67,7 @@ export default function ScenariosPage() {
               id: "yours",
               label: "Your plan",
               how: `${planGist(activeConfig)}${activeConfig.useConversions ? `, converting until age ${settings.convertUntilAge}` : ""}${
-                thisYearPick ? (thisYearPick.skipped ? ", no conversion this year (your choice)" : `, converting your own amount this year (${moneyCompact(thisYearPick.amount)})`) : ""
+                edited ? `, with ${yearEditsPhrase(settings)}` : ""
               }. Run with all of your choices, exactly as the rest of the app shows it.`,
               config: activeConfig,
               projection: projectLifetime(household, activeAssumptions(settings)),
@@ -75,9 +76,14 @@ export default function ScenariosPage() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [yoursShown, scenarios, household, settings],
   );
+  // The head-to-head and the data tables run your plan exactly, years set by hand included.
+  const labScenarios = useMemo(
+    () => allScenarios.map((s) => (s.id === "yours" ? { ...s, config: { ...s.config, exact: activeAssumptions(settings) } } : s)),
+    [allScenarios, settings],
+  );
   const recSig = sigOf(recommended);
   const activeIsRecommended =
-    activeSig === recSig && (!recommended.useConversions || settings.convertUntilAge === recState.targetWindow);
+    !edited && activeSig === recSig && (!recommended.useConversions || settings.convertUntilAge === recState.targetWindow);
   // The plan is the user's decision: the recommendation is never applied for them.
   const chosen = planChosen(settings);
 
@@ -179,7 +185,7 @@ export default function ScenariosPage() {
               <>Tapping <em>&ldquo;Use this plan&rdquo;</em> on any option below switches the whole app to that plan instead.</>
             ) : (
               <>
-                Your plan is <strong>{planGist(activeConfig).toLowerCase()}</strong>, your choice.{" "}
+                Your plan is <strong>{planGist(activeConfig).toLowerCase()}</strong>{edited ? <>, with {yearEditsPhrase(settings)}</> : null}, your choice.{" "}
                 <button onClick={resetToRecommended} className="font-semibold text-primary underline decoration-primary/30 underline-offset-2">
                   Use the recommendation instead
                 </button>
@@ -242,7 +248,7 @@ export default function ScenariosPage() {
 
       {/* ───── The options, with Use this plan ───── */}
       <SectionTitle>Your options, side by side</SectionTitle>
-      <Explainer>A tight, advisor-style set — your recommended plan plus the meaningful alternatives. &quot;Use this plan&quot; makes it the active plan across the whole app (overriding your goal&apos;s pick until you reset).</Explainer>
+      <Explainer>A tight, advisor-style set — your recommended plan plus the meaningful alternatives. &quot;Use this plan&quot; makes it the active plan across the whole app.{edited ? <> It also clears {yearEditsPhrase(settings)}, so you get exactly the card&apos;s numbers.</> : null}</Explainer>
       <div className="space-y-2 lg:grid lg:grid-cols-2 lg:gap-3 lg:space-y-0">
         {ranked.map((p) => {
           const isActive = p.id === "yours" || cardIsYours(p.config);
@@ -296,6 +302,7 @@ export default function ScenariosPage() {
                     // The window this card was projected with, so the plan you
                     // get is the one whose numbers you just compared.
                     ...(p.config.useConversions ? { convertUntilAge: base.convertUntilAge } : {}),
+                    ...NO_YEAR_EDITS,
                     planCustomized: p.id !== "recommended",
                     decided: { ...settings.decided, plan: Date.now() },
                   })
@@ -325,7 +332,7 @@ export default function ScenariosPage() {
         }
       >
         <SectionTitle>The evidence</SectionTitle>
-        <ScenarioLab household={household} base={base} model={model} scenarios={scenarios} endAge={settings.endAge} />
+        <ScenarioLab household={household} base={base} model={model} scenarios={labScenarios} endAge={settings.endAge} />
       </DesktopOnly>
 
       <Link

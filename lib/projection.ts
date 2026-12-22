@@ -10,9 +10,9 @@
  * assumptions, not predictions.
  */
 
-import { Account, Household, bucketOf, splitTaxableDraw, taxableOrderFor, TaxableOrder, SurplusTo, SURPLUS_TO_UNCHOSEN } from "./accounts";
-import { planYear, StrategyId, BracketTarget, YearPlan, ConversionTaxSource, ConversionTaxPick, ConversionFunding, pretaxTakes } from "./optimizer";
-import { adjustedAnnualBenefit, fullRetirementAge, earningsTestEndYear, arfAdjustedClaimAge } from "./socialSecurity";
+import { Account, Household, bucketOf, splitTaxableDraw, taxableOrderFor, TaxableOrder, SurplusTo, SURPLUS_TO_UNCHOSEN, spouseIsReal } from "./accounts";
+import { planYear, StrategyId, BracketTarget, YearPlan, ConversionTaxSource, ConversionTaxPick, ConversionFunding, ConversionParam, RmdDetail, pretaxTakes } from "./optimizer";
+import { adjustedAnnualBenefit, fullRetirementAge, earningsTestEndYear, arfAdjustedClaimAge, ssBenefitFactor, survivorBenefitFactor, SURVIVOR_MIN_AGE } from "./socialSecurity";
 import { dividendBreakdown, bucketGrowthFactor } from "./dividends";
 
 export interface ProjectionAssumptions {
@@ -33,9 +33,15 @@ export interface ProjectionAssumptions {
   convert?: {
     untilAge: number;
     mode: "recommended" | "fillBracket";
-    /** The user's own dollar pick for one year (the current one); other years follow `mode`. */
-    yearAmount?: { year: number; amount: number } | null;
+    /** Years the user set themselves: a dollar amount (0 = none that year), or
+     *  "plan" (follow `mode` that year even when `others` is "none"). A dollar
+     *  amount applies whatever the age. */
+    yearAmounts?: Record<string, number | "plan">;
+    /** What the years the user didn't set do: follow `mode` (default) or nothing. */
+    others?: "plan" | "none";
   } | null;
+  /** The user's own total pre-tax withdrawal (RMD included) for given years. */
+  pretaxByYear?: Record<string, number>;
   /**
    * Model the surviving-spouse years (widow's penalty). After the spouse who
    * passes first (`firstWho`, else the older) reaches `firstDeathAge`, the survivor files SINGLE (half-width brackets),
@@ -78,7 +84,59 @@ export interface ProjectionAssumptions {
 /** Every assumption except the plan itself (strategy, bracket, conversions):
  *  the user's other choices, which every plan is run with. Built in one place
  *  (planContext.baseAssumptions) so a new choice can't be left out anywhere. */
-export type BaseAssumptions = Omit<ProjectionAssumptions, "strategy" | "bracketTarget" | "convert">;
+export type BaseAssumptions = Omit<ProjectionAssumptions, "strategy" | "bracketTarget" | "convert" | "pretaxByYear">;
+
+/** The conversion one year does under a plan. The single rule both the forecast
+ *  and every this-year view use, so they can't disagree. */
+export function conversionParamFor(
+  convert: ProjectionAssumptions["convert"],
+  year: number,
+  selfAge: number,
+  futureRate: number,
+  bracketTarget: BracketTarget,
+): ConversionParam {
+  if (!convert) return null;
+  const own = convert.yearAmounts?.[String(year)];
+  if (typeof own === "number") return { mode: "fixed", amount: own };
+  if (own == null && convert.others === "none") return null;
+  if (selfAge > convert.untilAge) return null;
+  return convert.mode === "recommended" ? { mode: "recommended", futureRate } : { mode: "fillBracket", toBracket: bracketTarget };
+}
+
+/** Every number behind one year, for the views that show the math. Two sums
+ *  hold exactly:
+ *   income + withdrawals − tax on spending − payroll tax = netCash
+ *   start − money out + leftover saved + growth = end */
+export interface YearMath {
+  filingStatus: "mfj" | "single";
+  /** Who has passed away by this year (survivor years). */
+  deceased: "self" | "spouse" | null;
+  /** Each living person's own RMD: their balance ÷ their divisor. */
+  rmd: RmdDetail[];
+  pretaxBy: { self: number; spouse: number };
+  conversionBy: { self: number; spouse: number };
+  ssBy: { self: number; spouse: number };
+  pension: number;
+  dividends: number;
+  interest: number;
+  /** Whether dividends & interest were taken as cash (else they stay invested). */
+  investmentIncomeSpent: boolean;
+  saleGains: number;
+  agi: number;
+  deductions: number;
+  taxableIncome: number;
+  federalTax: number;
+  stateTax: number;
+  ficaTax: number;
+  /** The conversion's part of the year's tax (already in `tax`). */
+  conversionTax: number;
+  /** Conversion tax taken out of the accounts (cash, brokerage sale, withheld). */
+  conversionTaxPaid: number;
+  /** Medicare surcharge paid from savings (what leftover cash didn't cover). */
+  premiumFromSavings: number;
+  growth: number;
+  endBuckets: { pretax: number; roth: number; taxable: number };
+}
 
 export interface ProjectionRow {
   year: number;
@@ -136,6 +194,7 @@ export interface ProjectionRow {
   startBalances: { pretax: number; roth: number; taxable: number; total: number };
   endTotal: number;
   shortfall: boolean;
+  math: YearMath;
 }
 
 export interface ProjectionResult {
@@ -282,7 +341,7 @@ function drawPretax(h: Household, year: number, amount: number, rmd: { owner: "s
 export function applyConversion(h: Household, plan: YearPlan) {
   const accounts = h.accounts;
   const gross = plan.conversion;
-  if (gross <= 0) return;
+  if (gross <= 0) return { self: 0, spouse: 0 };
   const f = plan.conversionFunding;
   const byOwner = drawPretax(h, plan.year, gross);
   for (const p of f?.byAccount ?? []) {
@@ -296,8 +355,9 @@ export function applyConversion(h: Household, plan: YearPlan) {
   // out of each conversion in proportion to its size.
   const toRoth = f ? f.toRoth : gross;
   const drawn = byOwner.self + byOwner.spouse;
-  if (drawn <= 0) return creditRoth(accounts, toRoth, "self");
-  for (const o of ["self", "spouse"] as const) creditRoth(accounts, (toRoth * byOwner[o]) / drawn, o);
+  if (drawn <= 0) creditRoth(accounts, toRoth, "self");
+  else for (const o of ["self", "spouse"] as const) creditRoth(accounts, (toRoth * byOwner[o]) / drawn, o);
+  return byOwner;
 }
 
 /**
@@ -395,7 +455,7 @@ export function projectLifetime(household: Household, assumptions: ProjectionRes
   // Without this, a single retiree is silently taxed on the MFJ curve for life
   // (double-width brackets, 2× standard deduction, 2× IRMAA headroom), which
   // overstates the estate by hundreds of thousands and understates lifetime tax.
-  const isSingle = !(household.spouse && household.spouse.birthYear > 1900);
+  const isSingle = !spouseIsReal(household);
   const startYear = new Date().getFullYear();
   const rows: ProjectionRow[] = [];
   let lifetimeTax = 0;
@@ -442,6 +502,7 @@ export function projectLifetime(household: Household, assumptions: ProjectionRes
         ...assumptions,
         strategy: "conventional",
         convert: null,
+        pretaxByYear: undefined, // the user's own withdrawals aren't the "do nothing" baseline
         returnFor: null,
       });
       futureRate = baseline.rows.reduce((m, r) => (r.rmd > 0 ? Math.max(m, r.effMarginalRate) : m), 0);
@@ -455,7 +516,9 @@ export function projectLifetime(household: Household, assumptions: ProjectionRes
   // who passes first.)
   const olderWho = survivor?.firstWho ?? (h.self.birthYear <= h.spouse.birthYear ? "self" : "spouse");
   const survivorWho = olderWho === "self" ? "spouse" : "self";
-  const firstDeathYear = survivor ? h[olderWho].birthYear + survivor.firstDeathAge : Infinity;
+  // Both people are here today, so the first passing is never before next year
+  // (someone already past the assumed age would otherwise be counted as gone now).
+  const firstDeathYear = survivor ? Math.max(startYear + 1, h[olderWho].birthYear + survivor.firstDeathAge) : Infinity;
   let survivorApplied = false;
   let survivorYear = 0;
 
@@ -514,6 +577,7 @@ export function projectLifetime(household: Household, assumptions: ProjectionRes
   // Carlo), so every inflation-sensitive site moves together off one number.
   const inflationFor = assumptions.inflationFor;
   let priceLevel = 1;
+  const bucketNow = (b: "pretax" | "roth" | "taxable") => h.accounts.reduce((s, a) => (bucketOf(a.kind) === b ? s + a.balance : s), 0);
 
   for (let year = startYear; year <= startYear + 60; year++) {
     const selfAge = year - h.self.birthYear;
@@ -565,20 +629,36 @@ export function projectLifetime(household: Household, assumptions: ProjectionRes
       survivorYear = year;
       const selfBenefit = adjustedAnnualBenefit(h.self.socialSecurityAnnual, h.self.birthYear, h.self.ssClaimAge);
       const spouseBenefit = adjustedAnnualBenefit(h.spouse.socialSecurityAnnual, h.spouse.birthYear, h.spouse.ssClaimAge);
-      const keptBenefit = Math.max(selfBenefit, spouseBenefit);
       const sv = h[survivorWho];
+      const svAge = year - sv.birthYear;
       // Survivor's benefit becomes the larger check, with a neutral (FRA) claim
       // factor so adjustedAnnualBenefit returns it directly; the deceased's stops.
       // EXACT (possibly fractional) FRA — rounding it gave 1955–59 birth years a
       // spurious ±few-% claim adjustment on the kept benefit for life.
       // The kept check simply continues: never prorated as a new claim year.
       const svFra = fullRetirementAge(sv.birthYear);
-      h[survivorWho] = {
-        ...sv,
-        socialSecurityAnnual: keptBenefit,
-        ssClaimAge: svFra,
-        ssFirstCheck: { year: sv.birthYear + svFra, month: 1 },
-      };
+      const ownBenefit = survivorWho === "self" ? selfBenefit : spouseBenefit;
+      const deceasedBenefit = survivorWho === "self" ? spouseBenefit : selfBenefit;
+      if (svAge >= svFra) {
+        h[survivorWho] = {
+          ...sv,
+          socialSecurityAnnual: Math.max(ownBenefit, deceasedBenefit),
+          ssClaimAge: svFra,
+          ssFirstCheck: { year: sv.birthYear + svFra, month: 1 },
+        };
+      } else if (deceasedBenefit > ownBenefit) {
+        // Younger than full retirement age: a survivor's check can start at 60,
+        // reduced for starting early. It never pays less than their own check.
+        const start = Math.max(SURVIVOR_MIN_AGE, svAge);
+        const kept = Math.max(ownBenefit, deceasedBenefit * survivorBenefitFactor(sv.birthYear, start));
+        // Stored so the claim-age formula (which floors at 62) returns `kept`.
+        h[survivorWho] = {
+          ...sv,
+          socialSecurityAnnual: kept / ssBenefitFactor(sv.birthYear, start),
+          ssClaimAge: start,
+          ssFirstCheck: { year: sv.birthYear + start, month: 1 },
+        };
+      } // else their own check is the larger one: it carries on as they planned.
       // The deceased's wages stop with them (the survivor's own work continues).
       // Household-level other-income streams (rental, annuity…) pass to the
       // survivor UNCHANGED — a stated simplification: real annuities/pensions
@@ -603,14 +683,7 @@ export function projectLifetime(household: Household, assumptions: ProjectionRes
       }
     }
 
-    const convertThisYear = convert != null && selfAge <= convert.untilAge;
-    const conversionParam = !convertThisYear
-      ? null
-      : convert!.yearAmount != null && year === convert!.yearAmount.year
-        ? ({ mode: "fixed", amount: convert!.yearAmount.amount } as const)
-      : convert!.mode === "recommended"
-        ? ({ mode: "recommended", futureRate } as const)
-        : ({ mode: "fillBracket", toBracket: bracketTarget } as const);
+    const conversionParam = conversionParamFor(convert, year, selfAge, futureRate, bracketTarget);
     const plan: YearPlan = planYear(h, {
       strategy,
       bracketTarget,
@@ -618,6 +691,8 @@ export function projectLifetime(household: Household, assumptions: ProjectionRes
       conversion: conversionParam,
       inflationFactor,
       filingStatus,
+      survivor: isSurvivorYear ? survivorWho : undefined,
+      pretaxDraw: assumptions.pretaxByYear?.[String(year)],
       irmaaMagi: magiByYear.get(year - 2), // IRMAA's 2-year MAGI lookback
       dividendMode: assumptions.dividendMode,
       conversionTaxSource: assumptions.conversionTaxByYear?.[String(year)]?.source ?? assumptions.conversionTaxSource,
@@ -629,7 +704,7 @@ export function projectLifetime(household: Household, assumptions: ProjectionRes
     for (const e of plan.earningsTest) monthsWithheld[e.who] += e.monthsWithheldEquivalent;
 
     // Apply withdrawals. pretax draw includes the RMD.
-    drawPretax(h, plan.year, plan.withdrawals.pretax, plan.rmdDetails);
+    const pretaxBy = drawPretax(h, plan.year, plan.withdrawals.pretax, plan.rmdDetails);
     // Track how much of the dividend-paying (non-cash) position the taxable draw
     // actually sells — cash-first means small draws sell zero brokerage, so they
     // don't cut the dividend. Price growth never moves shareFraction.
@@ -640,8 +715,9 @@ export function projectLifetime(household: Household, assumptions: ProjectionRes
     drawFromBucket(h.accounts, "roth", plan.withdrawals.roth);
 
     // Roll pre-tax → Roth, paying its tax the way the user chose. Shrinks future RMDs.
+    let conversionBy = { self: 0, spouse: 0 };
     if (plan.conversion > 0) {
-      applyConversion(h, plan);
+      conversionBy = applyConversion(h, plan);
       totalConverted += plan.conversion;
     }
 
@@ -654,6 +730,8 @@ export function projectLifetime(household: Household, assumptions: ProjectionRes
     const leftover = plan.netCash - plan.spendingTarget; // forced-RMD surplus, before the premium
     const reinvestAmt = Math.max(0, leftover - irmaaCost);
     const premiumFromSavings = Math.max(0, irmaaCost - Math.max(0, leftover));
+    const totalNow = () => h.accounts.reduce((s, a) => s + a.balance, 0);
+    const beforePremium = totalNow();
     if (reinvestAmt > 0) {
       const brokBeforeReinvest = useDivModel ? brokBalNow() : 0;
       reinvestSurplus(h.accounts, reinvestAmt, h.surplusTo ?? SURPLUS_TO_UNCHOSEN);
@@ -678,6 +756,7 @@ export function projectLifetime(household: Household, assumptions: ProjectionRes
     if (plan.rmd > 0) peakRmdMarginal = Math.max(peakRmdMarginal, plan.tax.marginalOrdinaryRate);
     peakMarginalRate = Math.max(peakMarginalRate, plan.tax.marginalOrdinaryRate);
 
+    const beforeGrowth = totalNow();
     growAll(h.accounts, returnFor ? returnFor(year - startYear) : returnRate);
     // In "spend" mode the brokerage's dividends/interest were received as cash this
     // year (funding spending), so carve them out of its total-return growth — leaving
@@ -763,6 +842,36 @@ export function projectLifetime(household: Household, assumptions: ProjectionRes
       startBalances,
       endTotal,
       shortfall: plan.shortfall > 1,
+      math: {
+        filingStatus,
+        deceased: isSurvivorYear ? olderWho : null,
+        rmd: plan.rmdDetails.filter((d) => !(isSurvivorYear && d.owner === olderWho)),
+        pretaxBy,
+        conversionBy,
+        ssBy: plan.fixed.socialSecurityBy,
+        pension: plan.fixed.pension,
+        dividends: plan.income.qualifiedDividends + plan.income.ordinaryDividends + plan.income.capGainDistributions,
+        interest: plan.income.taxableInterest + plan.income.taxExemptInterest,
+        investmentIncomeSpent: assumptions.dividendMode === "spend",
+        saleGains: plan.income.saleGains,
+        agi: plan.tax.agi,
+        deductions: plan.tax.deductions,
+        taxableIncome: plan.tax.taxableIncome,
+        federalTax: plan.tax.totalTax - plan.tax.stateTax, // any early-withdrawal penalty is federal
+        stateTax: plan.tax.stateTax,
+        ficaTax: plan.ficaTax,
+        conversionTax: plan.conversionTax,
+        conversionTaxPaid: plan.conversionFunding
+          ? plan.conversionFunding.fromCash + plan.conversionFunding.brokerageSale + plan.conversionFunding.withheld
+          : 0,
+        premiumFromSavings: reinvestAmt > 0 ? 0 : beforePremium - beforeGrowth,
+        growth: endTotal - beforeGrowth,
+        endBuckets: {
+          pretax: bucketNow("pretax"),
+          roth: bucketNow("roth"),
+          taxable: bucketNow("taxable"),
+        },
+      },
     });
 
     if (plan.shortfall > 1 && !depleted) depleted = true;

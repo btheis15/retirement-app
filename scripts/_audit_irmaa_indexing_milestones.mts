@@ -52,7 +52,7 @@ const mkRow = (year: number, irmaaTier: number, irmaaLabel: string, irmaaAnnual:
   fromRoth: 0, conversion: 0, tax: 0, taxableSS: 0, marginalRate: 0.22, effMarginalRate: 0.22,
   magi: 0, inflationFactor: 1, irmaa: irmaaAnnual, irmaaTier, irmaaLabel, netCash: 0,
   spendingTarget: 0, startBalances: { pretax: 0, roth: 0, taxable: 0, total: 0 },
-  endTotal: 1, shortfall: false,
+  endTotal: 1, shortfall: false, math: { deceased: null },
 });
 const proj = {
   rows: [

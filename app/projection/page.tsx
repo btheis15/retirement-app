@@ -5,6 +5,7 @@ import Link from "next/link";
 import { TAX_SOURCE_META } from "@/lib/conversionTaxText";
 import { useStore } from "@/components/HouseholdProvider";
 import { adjustedAnnualBenefit } from "@/lib/socialSecurity";
+import { YearTable } from "@/components/YearTable";
 import { Card, PageTitle, SectionTitle, Stat, Pill, Disclaimer, Callout, Explainer, Info, PageSkeleton, DesktopOnly, Collapsible, AdjustLink } from "@/components/ui";
 import { StackedArea, Bars, CompareBars, AnimatedNumber, FanChart } from "@/components/charts";
 import { projectLifetime } from "@/lib/projection";
@@ -18,7 +19,7 @@ import { STRATEGY_META } from "@/lib/optimizer";
 import { returnModel } from "@/lib/returns";
 import { convertFromSettings, survivorFromSettings, SURVIVOR_SPENDING_FACTOR, PlannerSettings, taxPlanFor, taxSourceChosenFor } from "@/lib/defaults";
 import { survivalCurve, planningHorizonAge, probReachAge, lifeExpectancy, paramsFor, MORTALITY_META, Sex } from "@/lib/mortality";
-import { Household } from "@/lib/accounts";
+import { Household, spouseIsReal } from "@/lib/accounts";
 import { ReturnMethodInfo } from "@/components/ReturnMethodInfo";
 import { SpendingPowerCard } from "@/components/SpendingPowerCard";
 import { SurvivorCard } from "@/components/SurvivorCard";
@@ -76,6 +77,7 @@ export default function ProjectionPage() {
     // stale second opinion can never sit next to a freshly recomputed main number.
     setBoot(null);
     setRegime(null);
+    setSafe(null);
     let cancelled = false;
     computeMonteCarlo({
       kind: "mc",
@@ -132,7 +134,7 @@ export default function ProjectionPage() {
   // arriving once both have claimed — so this matches every other SS figure shown.
   const guaranteedAnnual =
     adjustedAnnualBenefit(household.self.socialSecurityAnnual, household.self.birthYear, household.self.ssClaimAge) +
-    adjustedAnnualBenefit(household.spouse.socialSecurityAnnual, household.spouse.birthYear, household.spouse.ssClaimAge) +
+    (spouseIsReal(household) ? adjustedAnnualBenefit(household.spouse.socialSecurityAnnual, household.spouse.birthYear, household.spouse.ssClaimAge) : 0) +
     household.pensionAnnual;
   const guaranteedMonthly = guaranteedAnnual / 12;
 
@@ -330,7 +332,12 @@ export default function ProjectionPage() {
             percentiles" note. Advanced/reassurance, desktop-only so the mobile
             flow stays headline → will-it-last → safe range → longevity. */}
         <DesktopOnly>
-        <p className="mt-4 text-[11px] font-semibold uppercase tracking-wide text-foreground/65">Second opinions (optional) — when all three models agree, you can trust the number</p>
+        <Collapsible
+          title="Second opinions (optional)"
+          summary="Check the number against real market history and a tougher model. When all three agree, you can trust it"
+          defaultOpenDesktop={false}
+          className="mt-3"
+        >
         {/* Historical block-bootstrap — a "second opinion" from real market history. */}
         <div className="mt-2 rounded-xl border border-border p-3">
           <div className="flex flex-wrap items-center justify-between gap-2">
@@ -346,7 +353,7 @@ export default function ProjectionPage() {
           {!boot && !bootLoading && (
             <p className="mt-1 text-[11px] leading-relaxed text-foreground/65">
               The check above draws returns from a statistical model. This re-runs your plan through random multi-year
-              blocks of <strong>actual 1928–2024 market history</strong> (a &ldquo;block bootstrap,&rdquo; like cFIREsim) —
+              blocks of <strong>actual 1928–2024 market history</strong>{" "}(a &ldquo;block bootstrap,&rdquo; like cFIREsim) —
               capturing real crashes, the 1970s stagflation, and how stocks, bonds &amp; inflation truly moved together.
               Detrended to the same long-run averages, so only the <em>shape</em> differs.
             </p>
@@ -414,7 +421,7 @@ export default function ProjectionPage() {
             more than 100%.
           </p>
           <p className="mb-1.5">
-            But the <em>outcome</em> — money left after decades of compounding and withdrawals — is heavily right-skewed, so a
+            But the <em>outcome</em>{" "}— money left after decades of compounding and withdrawals — is heavily right-skewed, so a
             plain &ldquo;mean ± SD&rdquo; would misstate it (it implies a symmetric bell curve and can even suggest negative
             wealth). That&apos;s why professional planning tools report <strong>percentiles</strong>: the 50th is the median
             outcome, the 25th–75th is the likely range, and the 10th–90th brackets the unlucky-to-lucky span — the same
@@ -424,7 +431,7 @@ export default function ProjectionPage() {
             It captures sequence-of-returns risk (a bad early stretch hurts more), fat tails (crash-sized years), and
             stocks &amp; bonds falling together. The main model draws each year independently; for the two effects it
             doesn&apos;t build in — serial correlation and regime shifts — use the <strong>real-history</strong> and{" "}
-            <strong>regime-switching</strong> cross-checks above, which re-run your exact plan under those dynamics. When
+            <strong>regime-switching</strong>{" "}cross-checks above, which re-run your exact plan under those dynamics. When
             all three land in the same neighborhood (they typically do), the result is robust to how returns are
             modeled — not an artifact of one model&apos;s shape. Treat the percentage as a directional confidence check,
             not a guarantee; a concentrated single-stock portfolio is riskier than the volatility shown. Lowering
@@ -438,8 +445,13 @@ export default function ProjectionPage() {
             on the Learn tab.
           </p>
         </Info>
+        </Collapsible>
         </DesktopOnly>
       </Card>
+
+      {/* ---------- Every year's math, editable, right under the answer. ---------- */}
+      <SectionTitle hint="change any year here">Year by year</SectionTitle>
+      <YearTable household={household} projection={chosen} />
 
       {/* ---------- How long to plan for — an input to the answer above, so it
            follows it. ---------- */}
@@ -574,14 +586,14 @@ export default function ProjectionPage() {
 
       {/* ---------- Deep analytics — desktop-only. On a phone the Forecast stays
            focused on "will it last / how much can I spend"; the full charts, the
-           rollover comparison, milestones, and the year-by-year table live on the
+           rollover comparison and milestones live on the
            larger screen where there's room to study them. ---------- */}
       <DesktopOnly
         mobileNote={
           <Card className="mt-2">
             <p className="text-[13px] leading-relaxed text-foreground/65">
               📊 The full detail — balances over time, your RMD schedule, the conversion comparison, smart-vs-conventional,
-              key milestones, and the year-by-year table — is on the <strong>desktop version</strong>, where there&apos;s room
+              and key milestones — is on the <strong>desktop version</strong>, where there&apos;s room
               to lay it out. Open this on a laptop to dig in. Roth conversions are turned on and tuned in the{" "}
               <strong>walkthrough</strong>.
             </p>
@@ -609,7 +621,7 @@ export default function ProjectionPage() {
         <Callout tone="info" icon="📌" title={`RMDs begin in ${firstRmd.year} (age ${firstRmd.selfAge})`}>
           Your first required withdrawal is about <strong>{money(firstRmd.rmd)}</strong>, rising to roughly{" "}
           <strong>{money(peakRmd)}</strong> at the peak as the IRS divisor shrinks. RMDs are taxed as ordinary
-          income whether you need the cash or not. <strong>The plan always takes at least the RMD</strong> (it
+          income whether you need the cash or not. <strong>The plan always takes at least the RMD</strong>{" "}(it
           comes out first), so you&apos;ll never under-withdraw — the year-by-year table below shows the pre-tax
           column meeting or exceeding it.
         </Callout>
@@ -790,60 +802,6 @@ export default function ProjectionPage() {
         ))}
       </div>
 
-      {/* Year table */}
-      <SectionTitle>Year by year</SectionTitle>
-      <Explainer>
-        The <strong className="text-deferred">RMD</strong> column is the minimum the IRS forces out of pre-tax
-        that year — it&apos;s already included in the Pre-tax withdrawal, shown separately so you can see the
-        mandatory floor. <strong className="text-roth">→Roth</strong> is the amount converted that year; when part of its tax
-        is paid out of the converted money (your tax-payment choice, or savings running short), that part is shown under
-        it and doesn&apos;t reach the Roth. <strong className="text-tax">Tax</strong> is the year&apos;s full bill,
-        conversion included.
-      </Explainer>
-      <Card className="overflow-x-auto p-0">
-        <table className="w-full text-right text-[12px]">
-          <thead className="text-foreground/65">
-            <tr className="border-b border-border">
-              <th className="px-2 py-2 text-left">Yr / age</th>
-              <th className="px-2 py-2">Pre-tax</th>
-              <th className="px-2 py-2">RMD min</th>
-              <th className="px-2 py-2">Broker</th>
-              <th className="px-2 py-2">Roth</th>
-              <th className="px-2 py-2">→Roth</th>
-              <th className="px-2 py-2">Tax</th>
-              <th className="px-2 py-2">Assets</th>
-            </tr>
-          </thead>
-          <tbody className="tabular">
-            {rows.map((r) => {
-              const d = defAt(r.year);
-              return (
-              <tr key={r.year} className="border-b border-border/50">
-                <td className="px-2 py-1.5 text-left text-foreground/65">
-                  {r.year} · {r.selfAge}
-                </td>
-                <td className="px-2 py-1.5 text-deferred">{r.fromPretax > 0 ? moneyCompact(r.fromPretax * d) : "—"}</td>
-                <td className={`px-2 py-1.5 ${r.rmd > 0 ? "font-semibold text-deferred" : "text-foreground/65"}`}>
-                  {r.rmd > 0 ? moneyCompact(r.rmd * d) : "—"}
-                </td>
-                <td className="px-2 py-1.5 text-taxable">{r.fromTaxable > 0 ? moneyCompact(r.fromTaxable * d) : "—"}</td>
-                <td className="px-2 py-1.5 text-roth">{r.fromRoth > 0 ? moneyCompact(r.fromRoth * d) : "—"}</td>
-                <td className={`px-2 py-1.5 ${r.conversion > 0 ? "font-semibold text-roth" : "text-foreground/65"}`}>
-                  {r.conversion > 0 ? moneyCompact(r.conversion * d) : "—"}
-                  {r.conversion > 0 && (r.conversionFunding?.withheld ?? 0) > 0.5 && (
-                    <span className="block text-[10px] font-normal text-foreground/60">
-                      {moneyCompact((r.conversionFunding?.withheld ?? 0) * d)} to tax
-                    </span>
-                  )}
-                </td>
-                <td className="px-2 py-1.5 text-tax">{moneyCompact(r.tax * d)}</td>
-                <td className="px-2 py-1.5">{moneyCompact(r.endTotal * d)}</td>
-              </tr>
-              );
-            })}
-          </tbody>
-        </table>
-      </Card>
       </DesktopOnly>
 
       <div className="mt-6">
@@ -1124,7 +1082,7 @@ function LongevityCard({
         {spouseInfo && (
           <p className="mt-2">
             For a couple, the &quot;either of you alive&quot; curve treats the two lives as{" "}
-            <strong>independent</strong> (no &quot;broken-heart&quot; correlation, where one spouse&apos;s death raises
+            <strong>independent</strong>{" "}(no &quot;broken-heart&quot; correlation, where one spouse&apos;s death raises
             the other&apos;s near-term risk). Real couples&apos; lifespans are mildly correlated, so this slightly
             overstates the odds at least one of you is alive at the oldest ages — and nudges the suggested plan-to age a
             touch older, i.e. it errs on the conservative side.

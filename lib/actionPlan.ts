@@ -10,7 +10,7 @@
  * ⚠️ Educational estimates only — not tax advice.
  */
 
-import { Household, taxableOrderFor, taxableOrderPhrase } from "./accounts";
+import { Household, spouseIsReal, taxableOrderFor, taxableOrderPhrase } from "./accounts";
 import { ProjectionResult, ProjectionRow } from "./projection";
 import { rmdStartAge } from "./tax/constants";
 import { money } from "./format";
@@ -24,7 +24,8 @@ export interface PlanAction {
 export interface PlanYear {
   year: number;
   selfAge: number;
-  spouseAge: number;
+  /** Null when there is no spouse (or they've passed away by this year). */
+  spouseAge: number | null;
   /** Notable events that begin THIS year (claim SS, RMDs start). */
   events: string[];
   actions: PlanAction[];
@@ -34,14 +35,19 @@ export interface PlanYear {
   coveredByIncome: boolean;
 }
 
+/** Who is in the plan this year: no placeholder spouse, nobody who has passed. */
+function livingPeople(household: Household, row: ProjectionRow): ("self" | "spouse")[] {
+  return (["self", "spouse"] as const).filter((w) => (w === "self" || spouseIsReal(household)) && row.math.deceased !== w);
+}
+
 function eventsForYear(household: Household, row: ProjectionRow): string[] {
   const events: string[] = [];
-  for (const who of ["self", "spouse"] as const) {
+  for (const who of livingPeople(household, row)) {
     const p = household[who];
     if (p.socialSecurityAnnual > 0 && p.birthYear + p.ssClaimAge === row.year) {
       events.push(`${p.label} starts Social Security`);
     }
-    if (p.birthYear + rmdStartAge(p.birthYear) === row.year) {
+    if (p.birthYear + rmdStartAge(p.birthYear) === row.year && row.rmdByOwner.some((d) => d.owner === who)) {
       events.push(`${p.label}'s RMDs begin`);
     }
   }
@@ -113,7 +119,7 @@ export function buildActionPlan(household: Household, proj: ProjectionResult, ye
     return {
       year: row.year,
       selfAge: row.selfAge,
-      spouseAge: row.spouseAge,
+      spouseAge: livingPeople(household, row).includes("spouse") ? row.spouseAge : null,
       events: eventsForYear(household, row),
       actions: actionsForRow(household, row, i === 0),
       tax: row.tax,

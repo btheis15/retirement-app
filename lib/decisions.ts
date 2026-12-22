@@ -8,7 +8,7 @@
  * you haven't made yet" card and the walkthrough's finale read it).
  */
 import { Household, bucketOf, pretaxOrderChosen, pretaxOrderFor, taxableOrderChosen, taxableOrderFor, taxableOrderPhrase, SURPLUS_TO_UNCHOSEN } from "./accounts";
-import { PlannerSettings, isDecided, taxSourceChosenFor, conversionPickFor, taxPlanFor, taxPaymentFor, SURVIVOR_SPENDING_FACTOR } from "./defaults";
+import { PlannerSettings, isDecided, taxSourceChosenFor, conversionPickFor, taxPlanFor, taxPaymentFor, conversionPicksOf, SURVIVOR_SPENDING_FACTOR } from "./defaults";
 import { GOAL_META, planGist } from "./goals";
 import { TAX_SOURCE_META } from "./conversionTaxText";
 
@@ -35,7 +35,7 @@ export function planChosen(s: PlannerSettings): boolean {
 /** Whether this year's conversion amount (take the plan's amount, your own, or
  *  skip) was chosen. */
 export function conversionChosen(s: PlannerSettings, year: number): boolean {
-  return isDecided(s, `conversion:${year}`) || conversionPickFor(s, year) != null;
+  return isDecided(s, `conversion:${year}`) || conversionPicksOf(s)[String(year)] != null || conversionPickFor(s, year) != null;
 }
 
 export function decisionList(household: Household, settings: PlannerSettings, year: number): DecisionStatus[] {

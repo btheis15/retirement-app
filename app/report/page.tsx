@@ -22,7 +22,7 @@ import { loadReviews, previousReview, saveReview } from "@/components/reviewHist
  *  globals.css). Viewing it records this quarter's snapshot so next quarter's
  *  report can show what changed. Nothing is uploaded. */
 export default function ReportPage() {
-  const { ready, mode, household, settings } = useStore();
+  const { ready, mode, planKey, household, settings } = useStore();
   const now = useMemo(() => new Date(), []);
   const data = useMemo(() => (ready && household.accounts.length > 0 ? buildReport(household, settings, now) : null), [ready, household, settings, now]);
 
@@ -103,9 +103,9 @@ export default function ReportPage() {
   const [prev, setPrev] = useState<ReviewSnapshot | null>(null);
   useEffect(() => {
     if (!data || !mc || !snapshot) return;
-    setPrev(previousReview(loadReviews(mode), data.quarter.key));
-    saveReview(mode, snapshot);
-  }, [data, mc, snapshot, mode]);
+    setPrev(previousReview(loadReviews(planKey), data.quarter.key));
+    saveReview(planKey, snapshot);
+  }, [data, mc, snapshot, planKey]);
   const changes = prev && snapshot ? compareSnapshots(prev, snapshot) : [];
 
   // The saved PDF's file name comes from the document title; the running

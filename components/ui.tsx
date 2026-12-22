@@ -13,7 +13,7 @@ export function AdjustLink({ step, label = "Adjust", className = "" }: { step: s
   return (
     <Link
       href={`/?step=${step}`}
-      className={`press inline-flex shrink-0 items-center gap-1 min-h-[40px] rounded-full border border-primary/30 bg-primary/5 px-3.5 py-2 text-[14px] font-semibold text-primary ${className}`}
+      className={`press inline-flex shrink-0 items-center gap-1 min-h-[40px] rounded-full border border-primary/30 bg-primary/5 px-3.5 py-2 text-[14px] font-semibold text-primary lg:min-h-0 lg:px-2.5 lg:py-1 lg:text-[13px] ${className}`}
     >
       {label} →
     </Link>
@@ -71,7 +71,7 @@ export function Collapsible({
       <button
         onClick={() => setToggled(!open)}
         aria-expanded={open}
-        className="press flex w-full items-center justify-between gap-2 px-4 py-3 text-left"
+        className="press flex w-full items-center justify-between gap-2 px-4 py-3 text-left lg:py-2.5"
       >
         <span className="min-w-0">
           {eyebrow && <span className="block text-[11px] font-semibold uppercase tracking-wide text-primary">{eyebrow}</span>}
@@ -115,7 +115,7 @@ export function PageSkeleton() {
 
 export function SectionTitle({ children, hint }: { children: ReactNode; hint?: string }) {
   return (
-    <div className="mb-2 mt-6 flex items-baseline justify-between">
+    <div className="mb-2 mt-6 flex items-baseline lg:mb-1.5 lg:mt-5 justify-between">
       <h2 className="text-xs font-semibold uppercase tracking-wide text-foreground/65">{children}</h2>
       {hint && <span className="text-[11px] text-foreground/65">{hint}</span>}
     </div>
@@ -176,8 +176,8 @@ export function Pill({
 export function PageTitle({ title, subtitle }: { title: string; subtitle?: string }) {
   // iOS "large title" treatment: big, tight, confident — the page's anchor.
   return (
-    <header className="mb-2 pt-2">
-      <h1 className="text-[28px] font-bold leading-tight tracking-tight text-foreground">{title}</h1>
+    <header className="mb-2 pt-2 lg:pt-4">
+      <h1 className="text-[28px] font-bold leading-tight tracking-tight text-foreground lg:text-[24px]">{title}</h1>
       {subtitle && <p className="mt-1 text-sm leading-snug text-foreground/65">{subtitle}</p>}
     </header>
   );

@@ -444,6 +444,13 @@ export function gainFraction(accounts: Account[]): number {
   return t.taxable > 0 ? Math.min(1, t.taxableGain / t.taxable) : 0;
 }
 
+/** Whether there is a real second person ("just me" plans keep a placeholder
+ *  spouse whose birthYear is <= 1900). The placeholder never has an age, Social
+ *  Security, wages, or RMDs. */
+export function spouseIsReal(h: Pick<Household, "spouse">): boolean {
+  return !!h.spouse && h.spouse.birthYear > 1900;
+}
+
 export function ageInYear(birthYear: number, year: number): number {
   return year - birthYear;
 }

@@ -242,6 +242,8 @@ export function ClientReport({
 
   // ---- Safe spending (same definition as the Plan tab) ----
   const couple = d.hasSpouse;
+  const agesOf = (r: (typeof d.rows)[number]) =>
+    couple ? `${r.math.deceased === "self" ? "–" : r.selfAge}/${r.math.deceased === "spouse" ? "–" : r.spouseAge}` : r.selfAge;
   const who = couple ? "both of you" : "you";
   const baseSpend = household.annualSpending;
   const safeAmt = safe?.safe ?? null;
@@ -529,7 +531,7 @@ export function ClientReport({
           </>
         )}
         <Note>
-          These odds assume you <strong>don&apos;t adjust</strong> your spending along the way. A lower figure doesn&apos;t mean you&apos;d go broke &mdash; it means that in a bad stretch of markets
+          These odds assume you <strong>don&apos;t adjust</strong>{" "}your spending along the way. A lower figure doesn&apos;t mean you&apos;d go broke &mdash; it means that in a bad stretch of markets
           you would most likely trim spending for a few years. This is a planning estimate, not a guarantee.
         </Note>
       </Page>
@@ -1091,7 +1093,7 @@ export function ClientReport({
               align={["l", "l", "l", "r"]}
               rows={d.lookAhead.map((y) => [
                 y.year,
-                d.hasSpouse ? `${y.selfAge}/${y.spouseAge}` : y.selfAge,
+                y.spouseAge != null ? `${y.selfAge}/${y.spouseAge}` : y.selfAge,
                 <span key="a">
                   {y.events.length > 0 && <strong className="block">{y.events.join(" · ")}</strong>}
                   {y.actions.map((a) => a.text).join("; ")}
@@ -1173,7 +1175,7 @@ export function ClientReport({
           align={["l", "l", "r", "r", "r", "r", "r", "r", "r", "r", "l", "r"]}
           rows={d.rows.map((r) => [
             r.year,
-            d.hasSpouse ? `${r.selfAge}/${r.spouseAge}` : r.selfAge,
+            agesOf(r),
             moneyCompact(r.spendingTarget),
             r.socialSecurity > 0.5 ? moneyCompact(r.socialSecurity) : "—",
             r.fromPretax > 0.5 ? moneyCompact(r.fromPretax) : "—",
@@ -1185,6 +1187,28 @@ export function ClientReport({
             shortTier(r.irmaaLabel),
             <span key="e" style={{ color: r.shortfall ? "#b3361f" : undefined }}>{moneyCompact(r.endTotal)}</span>,
           ])}
+        />
+        <H3>How each year&apos;s RMDs and tax are figured</H3>
+        <Table
+          compact
+          head={[
+            "Year",
+            ...(d.hasSpouse ? [`${household.self.label || "You"}: IRA ÷ divisor`, "RMD", `${household.spouse.label || "Spouse"}: IRA ÷ divisor`, "RMD"] : ["IRA ÷ divisor", "RMD"]),
+            "AGI", "Deductions", "Taxable", "Federal", "State", "From conv.", "Growth",
+          ]}
+          align={["l", "r", "r", ...(d.hasSpouse ? (["r", "r"] as const) : []), "r", "r", "r", "r", "r", "r", "r"]}
+          rows={d.rows.map((r) => {
+            const amt = (n: number) => (Math.abs(n) > 0.5 ? moneyCompact(n) : "—");
+            return [
+              r.year,
+              ...(d.hasSpouse ? (["self", "spouse"] as const) : (["self"] as const)).flatMap((w) => {
+                const x = r.math.rmd.find((q) => q.owner === w);
+                return x && x.factor > 0 && x.amount > 0.5 ? [`${moneyCompact(x.pretaxBalance)} ÷ ${x.factor.toFixed(1)}`, moneyCompact(x.amount)] : ["—", "—"];
+              }),
+              amt(r.math.agi), amt(r.math.deductions), amt(r.math.taxableIncome), amt(r.math.federalTax), amt(r.math.stateTax),
+              amt(r.math.conversionTax), amt(r.math.growth),
+            ];
+          })}
         />
       </Page>
 

@@ -65,6 +65,17 @@ export function ssBenefitFactor(birthYear: number, claimAge: number): number {
   return 1;
 }
 
+/** Survivor benefits can start at 60. Started before full retirement age they are
+ *  reduced: 71.5% of the deceased's check at 60, rising evenly to 100% at the
+ *  survivor's full retirement age. */
+export const SURVIVOR_MIN_AGE = 60;
+export function survivorBenefitFactor(birthYear: number, startAge: number): number {
+  const fra = fullRetirementAge(birthYear);
+  if (startAge >= fra) return 1;
+  if (startAge <= SURVIVOR_MIN_AGE) return 0.715;
+  return 0.715 + (0.285 * (startAge - SURVIVOR_MIN_AGE)) / (fra - SURVIVOR_MIN_AGE);
+}
+
 /** Annual benefit at a claim age, given the PIA (full-retirement-age) benefit. */
 export function adjustedAnnualBenefit(piaAnnual: number, birthYear: number, claimAge: number): number {
   return Math.max(0, piaAnnual) * ssBenefitFactor(birthYear, claimAge);
